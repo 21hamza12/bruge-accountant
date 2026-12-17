@@ -1,0 +1,701 @@
+"""« Bilan des ventes » (phase H, slice H1): the figures of a period and their breakdowns, as the
+application's own database role (on Postgres: both roles, under row-level security).
+
+The property-style test keeps its own plain model of every sale it makes, edits, moves or cancels,
+and compares the report with it. Synthetic data only.
+"""
+
+from __future__ import annotations
+
+import random
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import insert, select
+from sqlalchemy.orm import Session
+
+from app import approvals, flags, partners, sales, sales_report
+from app.db import make_engine, make_session_factory
+from app.ingest import ingest_report
+from app.models import (
+    ROLE_ACCOUNTANT,
+    AmadeusLine,
+    ComparisonFlag,
+    ReportDay,
+    Sale,
+    SaleVersion,
+    Upload,
+    User,
+)
+from app.sales import SaleInput, TicketInput
+from app.sales_report import CUSTOM, Figures, Line, Period, Report, make_period
+from app.tenancy import bind_tenant, rebind_tenant
+from tests.builders import amadeus_line, build_amadeus_xlsx
+from tests.page_support import Env
+from tests.test_query_plans import Hot, Scope, World, explain, facts, record_sql
+from tests.web_support import T0, WebDb, add_user, owner_session
+
+TODAY = T0.date()  # 18 October 2026, a Sunday
+D = Decimal
+SEP_1, SEP_30 = date(2026, 9, 1), date(2026, 9, 30)
+OCT_1, OCT_18, OCT_31 = date(2026, 10, 1), date(2026, 10, 18), date(2026, 10, 31)
+SIGN, SIGN2, SIGN3 = "0004SV", "0006AC", "0007AA"
+
+
+@pytest.fixture
+def env(web_db: WebDb) -> Env:
+    e = Env(web_db)
+    e.link(e.seeded.staff_a, SIGN)
+    return e
+
+
+class Books:
+    """The manager's session of one agency, with shortcuts to write sales and read the report."""
+
+    def __init__(self, env: Env, db: Session, manager_id: int, agency_id: int) -> None:
+        self.env, self.db, self.agency_id = env, db, agency_id
+        self.manager = db.scalars(select(User).where(User.id == manager_id)).one()
+        self._next_doc = 3_940_000_000 + agency_id * 1_000_000
+
+    def doc(self) -> str:
+        self._next_doc += 1
+        return str(self._next_doc)
+
+    def ticket(self, cost: str = "1000", **kw: Any) -> TicketInput:
+        fields: dict[str, Any] = {
+            "doc_number": kw.pop("doc", None) or self.doc(),
+            "airline": "199",
+            "total_doc": cost,
+            "pax_name": "SYNTH01/PAX",
+            "pax_type": "ADT",
+            "rloc": "ABC123",
+            "trnc": "TKTT",
+        }
+        return TicketInput(**{**fields, **kw})
+
+    def partner(self, name: str, fee: str) -> int:
+        row = partners.create_partner(self.db, self.manager, name, now=T0)
+        partners.set_fee(self.db, row, D(fee), date(2025, 1, 1), self.manager, now=T0)
+        self.db.commit()
+        return row.id
+
+    def sell(
+        self,
+        day: date,
+        *tickets: TicketInput,
+        pb: str | None = "1500",
+        partner_id: int | None = None,
+        sign: str = SIGN,
+    ) -> int:
+        data = self.data(tickets, pb, partner_id, sign)
+        sale = sales.create_sale(self.db, self.manager, data, day=day, now=T0).sale
+        self.db.commit()
+        return sale.id
+
+    @staticmethod
+    def data(
+        tickets: Sequence[TicketInput], pb: str | None, partner_id: int | None, sign: str
+    ) -> SaleInput:
+        return SaleInput(
+            tickets=tickets,
+            ag_kind="direct" if partner_id is None else "partner",
+            partner_id=partner_id,
+            pb=pb if partner_id is None else None,
+            clt="Client Synth",
+            payment_method="cash",
+            staff_sign=sign,
+        )
+
+    def upload(self, day: date, *lines: dict[str, Any]) -> int:
+        data = build_amadeus_xlsx(
+            lines,
+            range_raw=day.strftime("%d%b").upper(),
+            current=(day + timedelta(days=1)).strftime("%d-%b-%Y").upper(),
+        )
+        upload_id = ingest_report(self.db, self.agency_id, data, "r.xlsx").upload_id
+        self.db.commit()
+        return upload_id
+
+    def close_days(self, *keep_open: date) -> None:
+        for row in self.db.scalars(select(ReportDay).where(ReportDay.agency_id == self.agency_id)):
+            if row.day not in keep_open:
+                row.status, row.closed_at = "closed", T0
+                row.closed_by_user_id = self.manager.id
+        self.db.commit()
+
+    def report(self, start: date = OCT_1, end: date = OCT_18) -> Report:
+        return sales_report.build_report(
+            self.db, self.manager, Period(CUSTOM, start, end), today=TODAY
+        )
+
+
+@pytest.fixture
+def open_books(env: Env) -> Iterator[Callable[..., Books]]:
+    engine = make_engine(env.db.app_url)
+    sessions: list[Session] = []
+
+    def make(*, b: bool = False) -> Books:
+        s = make_session_factory(engine)()
+        sessions.append(s)
+        seeded = env.seeded
+        agency = seeded.agency_b if b else seeded.agency_a
+        bind_tenant(s, agency)
+        return Books(env, s, seeded.manager_b if b else seeded.manager_a, agency)
+
+    try:
+        yield make
+    finally:
+        for s in sessions:
+            s.close()
+        engine.dispose()
+
+
+@pytest.fixture
+def books(open_books: Callable[..., Books]) -> Books:
+    return open_books()
+
+
+def total(lines: Sequence[Line]) -> Figures:
+    return sum((line.figures for line in lines), Figures())
+
+
+def assert_adds_up(report: Report) -> None:
+    for lines in (
+        report.by_day,
+        report.by_agent,
+        report.by_airline,
+        (report.direct, report.partners),
+        (report.direct, *report.by_partner),
+    ):
+        assert total(lines) == report.totals
+    assert total(report.by_partner) == report.partners.figures
+
+
+# --- the period -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "start", "end", "before_start", "before_end"),
+    [
+        ("today", OCT_18, OCT_18, date(2026, 10, 17), date(2026, 10, 17)),
+        ("week", date(2026, 10, 12), OCT_18, date(2026, 10, 5), date(2026, 10, 11)),
+        ("month", OCT_1, OCT_31, SEP_1, SEP_30),
+        ("last_month", SEP_1, SEP_30, date(2026, 8, 1), date(2026, 8, 31)),
+    ],
+)
+def test_the_named_periods_and_the_one_before(
+    kind: str, start: date, end: date, before_start: date, before_end: date
+) -> None:
+    period = make_period(kind, TODAY)
+    assert (period.start, period.end) == (start, end)
+    previous = period.previous()
+    assert (previous.start, previous.end) == (before_start, before_end)
+
+
+def test_january_is_compared_with_december() -> None:
+    previous = make_period("month", date(2026, 1, 5)).previous()
+    assert (previous.start, previous.end) == (date(2025, 12, 1), date(2025, 12, 31))
+    assert make_period("last_month", date(2026, 1, 5)).start == date(2025, 12, 1)
+
+
+def test_chosen_dates_compare_with_as_many_days_before() -> None:
+    previous = make_period("custom", TODAY, date(2026, 10, 6), date(2026, 10, 15)).previous()
+    assert (previous.start, previous.end) == (date(2026, 9, 26), date(2026, 10, 5))
+    # a whole month chosen by its dates is a month
+    month = make_period("custom", TODAY, SEP_1, SEP_30).previous()
+    assert (month.start, month.end) == (date(2026, 8, 1), date(2026, 8, 31))
+
+
+@pytest.mark.parametrize(
+    ("kind", "start", "end", "message"),
+    [
+        ("year", None, None, sales_report.BAD_PERIOD),
+        ("custom", None, OCT_1, sales_report.DATES_REQUIRED),
+        ("custom", OCT_18, OCT_1, sales_report.END_BEFORE_START),
+        ("custom", OCT_1, date(2026, 10, 19), "Cette date est dans le futur."),
+        ("custom", date(2015, 1, 1), date(2015, 1, 2), "Cette date est trop ancienne."),
+        ("custom", date(2025, 10, 17), OCT_18, sales_report.TOO_LONG),
+    ],
+)
+def test_a_period_that_makes_no_sense_is_refused(
+    kind: str, start: date | None, end: date | None, message: str
+) -> None:
+    with pytest.raises(sales_report.ReportError) as caught:
+        make_period(kind, TODAY, start, end)
+    assert str(caught.value) == message
+
+
+def test_the_longest_period_is_366_days() -> None:
+    period = make_period("custom", TODAY, date(2025, 10, 18), OCT_18)
+    assert (period.end - period.start).days + 1 == 366
+
+
+# --- the figures ----------------------------------------------------------------------------------
+
+
+def test_the_margin_is_profit_over_revenue_and_a_dash_without_revenue() -> None:
+    assert Figures(1, 1, D("3000"), D("2000")).margin == D("0.333")
+    assert Figures(1, 1, D("3000"), D("2000")).margin_text == "33,3\u202f%"
+    assert Figures(1, 1, D("1000"), D("1100")).margin_text == "-10,0\u202f%"
+    assert Figures().margin is None and Figures().margin_text == "—"
+    assert Figures(1, 1, D("0"), D("10")).margin_text == "—"
+
+
+def test_totals_and_the_period_before(books: Books) -> None:
+    books.sell(date(2026, 10, 3), books.ticket("1000.10"), pb="1500.35")
+    books.sell(date(2026, 10, 4), books.ticket("2000"), books.ticket("500"), pb="2400")
+    books.sell(date(2026, 9, 20), books.ticket("700"), pb="1000")  # 13 to 30 September
+    books.sell(date(2026, 9, 12), books.ticket("9999"), pb="99999")  # before both
+    r = books.report()
+    assert r.totals == Figures(2, 3, D("3900.35"), D("3500.10"))
+    assert r.totals.profit == D("400.25") and r.totals.margin == D("0.103")
+    assert r.previous_totals == Figures(1, 1, D("1000"), D("700"))
+    assert_adds_up(r)
+    by_label = {row.label: row for row in sales_report.compare_rows(r)}
+    assert "Commission des compagnies" not in by_label and "P.B − coût" not in by_label
+    assert (by_label["Billets"].now, by_label["Billets"].change) == ("3", "+2")
+    assert by_label["Billets"].percent == "+200,0\u202f%"
+    assert by_label["Profit"].change == "+100,25"
+    assert by_label["Marge"].before == "30,0\u202f%"
+
+
+def test_a_sale_of_several_airlines_is_not_split(books: Books) -> None:
+    books.sell(OCT_1, books.ticket("100"), books.ticket("200", airline="147"), pb="9000")
+    books.sell(OCT_1, books.ticket("300", airline="147"), books.ticket("1", airline="147"))
+    books.sell(OCT_1, books.ticket("400"), pb="450")
+    r = books.report()
+    assert [(x.label, x.figures.revenue) for x in r.by_airline] == [
+        ("Royal Air Maroc", D("1500")),
+        ("Tunisair", D("450")),
+        ("Plusieurs compagnies", D("9000")),  # last, whatever its amount
+    ]
+    assert_adds_up(r)
+
+
+def test_agents_are_named_and_partners_have_a_line_each(books: Books) -> None:
+    one, two = books.partner("Partenaire Un", "300"), books.partner("Partenaire Deux", "50")
+    books.sell(OCT_1, books.ticket("1000"), books.ticket("1000"), partner_id=one)
+    books.sell(OCT_1, books.ticket("5000"), partner_id=two, sign=SIGN2)
+    books.sell(OCT_1, books.ticket("100"), pb="150")
+    r = books.report()
+    assert {(x.key, x.label) for x in r.by_agent} == {(SIGN, "Staff A"), (SIGN2, "Non attribué")}
+    assert [(x.label, x.figures.revenue, x.figures.profit) for x in r.by_partner] == [
+        ("Partenaire Deux", D("5050"), D("50")),
+        ("Partenaire Un", D("2600"), D("600")),
+    ]
+    assert r.direct.figures.revenue == D("150")
+    assert_adds_up(r)
+
+
+def test_a_renamed_partner_keeps_one_line(books: Books) -> None:
+    pid = books.partner("Ancien Nom", "300")
+    books.sell(OCT_1, books.ticket(), partner_id=pid)
+    partner = partners.get_partner(books.db, books.agency_id, pid)
+    assert partner is not None
+    partner.name, partner.name_key = "Nouveau Nom", "nouveau nom"
+    books.db.commit()
+    books.sell(OCT_1, books.ticket(), partner_id=pid)
+    assert [(x.label, x.figures.sales) for x in books.report().by_partner] == [("Nouveau Nom", 2)]
+
+
+def test_a_cancelled_ticket_counts_for_nothing(books: Books) -> None:
+    pid = books.partner("Partenaire Un", "300")
+    canx = {"trnc": "CANX"}
+    books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), partner_id=pid)
+    books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), pb="2000")
+    books.sell(OCT_1, books.ticket("800", **canx), pb="900")  # nothing left: not a sale
+    r = books.report()
+    assert r.partners.figures == Figures(1, 1, D("1300"), D("1000"))  # its own price is gone too
+    assert r.direct.figures == Figures(1, 1, D("2000"), D("1000"))  # one price, never split
+    assert r.kept_prices == 1
+    assert_adds_up(r)
+
+
+def test_nobody_but_the_manager_builds_it(env: Env, books: Books) -> None:
+    accountant = add_user(
+        env.db.owner_url, books.agency_id, "+22212345691", role=ROLE_ACCOUNTANT
+    )  # fmt: skip
+    for user_id in (accountant, env.seeded.staff_a):
+        user = books.db.scalars(select(User).where(User.id == user_id)).one()
+        with pytest.raises(sales_report.ReportForbidden):
+            sales_report.build_report(books.db, user, make_period("month", TODAY), today=TODAY)
+
+
+def test_an_agency_never_sees_another_ones_sales(open_books: Callable[..., Books]) -> None:
+    ours, theirs = open_books(), open_books(b=True)
+    doc = ours.doc()
+    ours.sell(OCT_1, ours.ticket("1000", doc=doc), pb="1500")
+    pid = theirs.partner("Partenaire Voisin", "10")
+    theirs.sell(OCT_1, theirs.ticket("77", doc=doc), partner_id=pid)
+    theirs.upload(OCT_1, amadeus_line(doc=doc, total=77, COMM="5"))
+    r = ours.report()
+    assert r.totals == Figures(1, 1, D("1500"), D("1000"))  # nor their commission
+    assert r.by_partner == ()
+    assert theirs.report().totals == Figures(1, 1, D("87"), D("77"), D("5"))
+
+
+# --- provisional ----------------------------------------------------------------------------------
+
+
+def test_the_days_not_closed_make_it_provisional(books: Books) -> None:
+    for n in (1, 2, 3, 7, 9):
+        books.sell(date(2026, 10, n), books.ticket())
+    books.close_days(date(2026, 10, 2), date(2026, 10, 3), date(2026, 10, 7))
+    r = books.report(OCT_1, date(2026, 10, 10))
+    assert r.provisional
+    assert r.open_days_text == "du 2 octobre 2026 au 3 octobre 2026, 7 octobre 2026"
+    closed = books.report(date(2026, 10, 8), date(2026, 10, 10))
+    assert not closed.provisional and closed.open_days == ()
+
+
+def test_today_is_provisional_until_it_is_closed(books: Books) -> None:
+    assert books.report(OCT_18, OCT_18).open_days == (OCT_18,)  # before the first sale too
+    books.sell(OCT_18, books.ticket())
+    books.close_days()
+    assert not books.report(OCT_18, OCT_18).provisional
+
+
+# --- the commission -------------------------------------------------------------------------------
+
+
+def comm(doc: str, amount: Any, **kw: Any) -> dict[str, Any]:
+    return amadeus_line(doc=doc, **{"COMM": amount, **kw})
+
+
+def test_the_commission_is_added_to_the_profit(books: Books) -> None:
+    a, b = books.doc(), books.doc()
+    books.sell(OCT_1, books.ticket("1000", doc=a), books.ticket("1000", doc=b), pb="2100")
+    books.upload(OCT_1, comm(a, "40.50"), comm(b, "10"), comm("3940999999", "999"))
+    r = books.report()
+    assert r.has_commission
+    assert r.totals.commission == D("50.50")  # the ticket nobody entered gives nothing
+    assert r.totals.gross == D("100") and r.totals.profit == D("150.50")
+    assert r.totals.margin == D("0.072")
+    labels = [row.label for row in sales_report.compare_rows(r)]
+    assert labels[4:7] == ["P.B − coût", "Commission des compagnies", "Profit"]
+    assert_adds_up(r)
+
+
+def test_a_report_uploaded_several_times_counts_once_with_its_newest_version(books: Books) -> None:
+    doc = books.doc()
+    books.sell(OCT_1, books.ticket(doc=doc))
+    books.upload(OCT_1, comm(doc, "40"))
+    assert books.report().totals.commission == D("40")
+    books.upload(OCT_1, comm(doc, "40"))  # the same bytes again: no second set of lines
+    assert books.report().totals.commission == D("40")
+    books.upload(OCT_1, comm(doc, "25"))  # a corrected report
+    assert books.report().totals.commission == D("25")
+    books.upload(OCT_1, comm(doc, "40"))  # the first file again: it is the newest now
+    assert books.report().totals.commission == D("40")
+
+
+def test_a_later_refund_or_cancellation_line_does_not_touch_the_commission(books: Books) -> None:
+    doc = books.doc()
+    books.sell(OCT_1, books.ticket(doc=doc))
+    books.upload(OCT_1, comm(doc, "40"))
+    books.upload(date(2026, 10, 5), comm(doc, "-40", trnc="RFND"))
+    books.upload(date(2026, 10, 6), comm(doc, "7", trnc="CANX"))
+    assert books.report().totals.commission == D("40")
+
+
+def test_the_commission_is_found_in_the_report_of_another_day(books: Books) -> None:
+    """A sale is filed under its newest ticket; the other one is in an earlier report, here from
+    before both periods. A ticket sold late can also be in the next day's report."""
+    old, new, late = books.doc(), books.doc(), books.doc()
+    books.sell(
+        OCT_18,
+        books.ticket(doc=old, issue_date=date(2026, 8, 3)),
+        books.ticket(doc=new, issue_date=OCT_18),
+    )
+    books.sell(date(2026, 10, 17), books.ticket(doc=late))
+    books.upload(date(2026, 8, 3), comm(old, "3"))
+    books.upload(OCT_18, comm(new, "5"), comm(late, "11"))
+    assert books.report(OCT_18, OCT_18).totals.commission == D("8")
+    assert books.report(OCT_18, OCT_18).previous_totals.commission == D("11")
+
+
+def test_a_thirteen_digit_number_of_the_report_is_the_same_ticket(books: Books) -> None:
+    doc = books.doc()
+    books.sell(OCT_1, books.ticket(doc=doc))
+    books.upload(OCT_1, comm(f"199{doc}", "12"))
+    books.upload(date(2026, 10, 2), comm(doc, "12"))
+    assert books.report().totals.commission == D("12")
+
+
+def test_a_ticket_set_aside_counts_for_nothing(env: Env, books: Books) -> None:
+    sold, aside = books.doc(), books.doc()
+    books.sell(OCT_1, books.ticket("1000", doc=sold), pb="1500")
+    books.upload(OCT_1, comm(sold, "10"), comm(aside, "99"))
+    day = books.db.scalars(select(ReportDay).where(ReportDay.day == OCT_1)).one()
+    flags.run_comparison(books.db, books.manager, day, now=T0)
+    books.db.commit()
+    (flag,) = books.db.scalars(
+        select(ComparisonFlag).where(
+            ComparisonFlag.doc_number == aside, ComparisonFlag.kind == "not_sent"
+        )
+    )
+    approvals.answer_flag(
+        books.db, books.manager, flag.id, "not_a_sale", "Billet jamais vendu", now=T0
+    )
+    books.db.commit()
+    accountant_id = add_user(
+        env.db.owner_url, books.agency_id, "+22212345691", role=ROLE_ACCOUNTANT
+    )  # fmt: skip
+    accountant = books.db.scalars(select(User).where(User.id == accountant_id)).one()
+    approvals.validate_flag(books.db, accountant, flag.id, True, None, now=T0)
+    books.db.commit()
+    assert books.report().totals == Figures(1, 1, D("1500"), D("1000"), D("10"))
+
+
+# --- every breakdown adds up, whatever the sales --------------------------------------------------
+
+
+@dataclass
+class Model:
+    """What the test knows of one sale: the report must agree with it."""
+
+    day: date
+    sign: str
+    partner_id: int | None
+    pb: Decimal  # typed, direct sales only
+    tickets: list[tuple[str, str, Decimal, bool]] = field(default_factory=list)
+    active: bool = True
+
+
+FEES = {"Partenaire Un": "300", "Partenaire Deux": "0", "Partenaire Trois": "125.55"}
+
+
+def expected(models: Sequence[Model], fees: dict[int, Decimal], comms: dict[str, Decimal]) -> Any:
+    """Figures per (day, sign, airline key, partner), computed the long way."""
+    found: dict[tuple[date, str, str, int | None], Figures] = defaultdict(Figures)
+    for m in models:
+        live = [t for t in m.tickets if not t[3]]
+        if not m.active or not live:
+            continue
+        cost = sum((t[2] for t in live), D(0))
+        pb = m.pb if m.partner_id is None else cost + fees[m.partner_id] * len(live)
+        airlines = {t[1] for t in live}
+        key = (m.day, m.sign, airlines.pop() if len(airlines) == 1 else "", m.partner_id)
+        found[key] += Figures(
+            1, len(live), pb, cost, sum((comms.get(t[0], D(0)) for t in live), D(0))
+        )
+    return found
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_every_breakdown_adds_up_to_the_totals(books: Books, seed: int) -> None:
+    rng = random.Random(seed)  # noqa: S311 - made-up sales, not a secret
+    fees = {books.partner(name, fee): D(fee) for name, fee in FEES.items()}
+
+    def money(top: int) -> Decimal:
+        return D(rng.randrange(0, top * 100)) / 100
+
+    def some_day() -> date:
+        return SEP_1 + timedelta(days=rng.randrange(0, 47))  # to 17 October
+
+    def content() -> tuple[list[TicketInput], list[tuple[str, str, Decimal, bool]]]:
+        inputs, known = [], []
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            doc, airline, cost = books.doc(), rng.choice(["199", "147", "495", "999"]), money(50000)
+            cancelled = rng.random() < 0.1
+            trnc = "CANX" if cancelled else rng.choice(["TKTT", "EMDA"])
+            inputs.append(books.ticket(str(cost), doc=doc, airline=airline, trnc=trnc))
+            known.append((doc, airline, cost, cancelled))
+        return inputs, known
+
+    models: list[Model] = []
+    for _ in range(45):
+        tickets, known = content()
+        partner_id = rng.choice([None, None, *fees])
+        model = Model(some_day(), rng.choice([SIGN, SIGN2, SIGN3]), partner_id, money(90000), known)
+        models.append(model)
+        sale_id = books.sell(
+            model.day, *tickets, pb=str(model.pb), partner_id=partner_id, sign=model.sign
+        )
+        action = rng.choice(["keep", "keep", "edit", "move", "void"])
+        if action == "edit":
+            tickets, model.tickets = content()
+            model.partner_id, model.pb = rng.choice([None, *fees]), money(90000)
+            data = Books.data(tickets, str(model.pb), model.partner_id, model.sign)
+            sales.edit_sale(books.db, books.manager, sale_id, data, "prix revu", now=T0)
+        elif action == "move":
+            while (new_day := some_day()) == model.day:
+                pass
+            sales.move_sale_day(books.db, books.manager, sale_id, new_day, "mauvais jour", now=T0)
+            model.day = new_day
+        elif action == "void":
+            sales.void_sale(books.db, books.manager, sale_id, "vente annulée", now=T0)
+            model.active = False
+        books.db.commit()
+
+    # Two versions of each day's report: only the second one counts. Each also lists a ticket that
+    # is in no sale (forgotten or set aside): its commission counts for nothing.
+    comms: dict[str, Decimal] = {}
+    for day in sorted({m.day for m in models}):
+        docs = [t[0] for m in models if m.day == day for t in m.tickets]
+        unsold = comm(books.doc(), "999.99")
+        books.upload(day, *(comm(doc, "77.77") for doc in docs), unsold)
+        final = {doc: money(500) for doc in docs}
+        books.upload(day, *(comm(doc, str(amount)) for doc, amount in final.items()), unsold)
+        comms.update(final)
+
+    report = books.report()
+    found = expected(models, fees, comms)
+    now = {k: f for k, f in found.items() if k[0] >= OCT_1}
+    before = {k: f for k, f in found.items() if date(2026, 9, 13) <= k[0] < OCT_1}
+    assert report.totals == sum(now.values(), Figures())
+    assert report.previous_totals == sum(before.values(), Figures())
+    assert report.totals.sales > 5 and report.totals.commission > 0  # not vacuous
+    assert_adds_up(report)
+
+    def grouped(position: int) -> dict[str, Figures]:
+        out: dict[str, Figures] = defaultdict(Figures)
+        for key, figures in now.items():
+            if key[position] is not None:
+                out[str(key[position])] += figures
+        return dict(out)
+
+    for position, lines in enumerate(
+        (report.by_day, report.by_agent, report.by_airline, report.by_partner)
+    ):
+        assert {line.key: line.figures for line in lines} == grouped(position)
+    for line in (*report.by_day, *report.by_agent, *report.by_airline, *report.by_partner):
+        for amount in (line.figures.revenue, line.figures.cost, line.figures.commission):
+            assert isinstance(amount, Decimal)
+
+
+def test_without_a_cancelled_ticket_it_agrees_with_the_day_page(books: Books) -> None:
+    pid = books.partner("Partenaire Un", "300")
+    books.sell(OCT_1, books.ticket("1000.55"), books.ticket("20"), partner_id=pid)
+    books.sell(OCT_1, books.ticket("400"), pb="399.99")
+    totals = sales.day_totals(sales.sales_for_day_for(books.db, books.manager, OCT_1))
+    found = books.report(OCT_1, OCT_1).totals
+    assert (found.sales, found.tickets, found.revenue, found.cost, found.profit) == (
+        totals.sales, totals.tickets, totals.revenue, totals.cost, totals.profit,
+    )  # fmt: skip
+
+
+# --- the plans, on Postgres only (CI) -------------------------------------------------------------
+
+
+def _pad_sales(w: World) -> None:
+    """400 days of 20 sales per agency and one report a day with 30 lines, then fresh statistics."""
+    for agency_id, manager_id in (
+        (w.seeded.agency_a, w.seeded.manager_a),
+        (w.seeded.agency_b, w.seeded.manager_b),
+    ):
+        with owner_session(w.db.owner_url) as s:
+            rebind_tenant(s, agency_id)
+            report_days = [
+                ReportDay(agency_id=agency_id, day=OCT_18 - timedelta(days=n), status="open")
+                for n in range(400)
+            ]
+            uploads = [
+                Upload(
+                    agency_id=agency_id,
+                    filename="pad.xlsx",
+                    sha256=f"{n:064d}",
+                    report_range_raw="01OCT",
+                    report_date=OCT_18 - timedelta(days=n),
+                    generated_on=OCT_18,
+                    ticket_count=30,
+                    warnings=[],
+                )
+                for n in range(400)
+            ]
+            s.add_all([*report_days, *uploads])
+            s.flush()
+            heads = [
+                Sale(
+                    agency_id=agency_id,
+                    report_day_id=day.id,
+                    staff_sign=f"{n % 5:04d}PD",
+                    created_by_user_id=manager_id,
+                )
+                for day in report_days
+                for n in range(20)
+            ]
+            s.add_all(heads)
+            s.flush()
+            s.execute(
+                insert(SaleVersion),
+                [
+                    {
+                        "agency_id": agency_id, "sale_id": head.id, "version_no": 1,
+                        "report_day_id": head.report_day_id, "staff_sign": head.staff_sign,
+                        "ag_kind": "direct", "ag_label": "BRUGE", "pb": D("1500"),
+                        "cost_total": D("1000"), "clt": "CLIENT", "payment_method": "cash",
+                        "tickets": [], "source": "form", "actor_user_id": manager_id,
+                    }
+                    for head in heads
+                ],
+            )  # fmt: skip
+            s.execute(
+                insert(AmadeusLine),
+                [
+                    {
+                        "agency_id": agency_id, "upload_id": upload.id, "seq_no": str(n),
+                        "seq_order": n, "doc_number": f"{upload.id:06d}{n:04d}", "airline": "199",
+                        "total_doc": D("1000"), "comm": D("5"), "pax_name": "PAD/PAX",
+                        "pax_type": "ADT", "staff_sign": "0000PD", "rloc": "ABC123",
+                        "trnc": "TKTT", "flags": [], "source_row": n,
+                    }
+                    for upload in uploads
+                    for n in range(1, 31)
+                ],
+            )  # fmt: skip
+            s.commit()
+    engine = make_engine(w.db.owner_url)
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+            connection.exec_driver_sql("ANALYZE")
+    finally:
+        engine.dispose()
+
+
+def test_the_reads_of_the_report_use_their_indexes(web_db: WebDb) -> None:
+    if web_db.mode != "app-role":
+        pytest.skip("the plans are checked as the separate application role on Postgres")
+    w = World(web_db)
+    try:
+        _pad_sales(w)
+        a = w.seeded.agency_a
+        week = (date(2026, 10, 12), OCT_18)
+        cases = [
+            (
+                "JOIN sale_versions",
+                lambda s: sales_report._sales_between(s, a, *week),
+                (
+                    {"uq_report_days_agency_day"},
+                    {"ix_sales_agency_day_sign"},
+                    {"uq_sale_versions_agency_sale_version"},
+                ),
+            ),
+            (
+                "JOIN amadeus_lines",
+                lambda s: sales_report._commissions(s, a, *week),
+                (
+                    {"ix_uploads_agency_report_date"},
+                    {"ix_amadeus_lines_agency_upload_order", "uq_amadeus_lines_agency_upload_doc"},
+                ),
+            ),
+            (
+                "FROM report_days",
+                lambda s: sales_report._open_days(s, a, Period(CUSTOM, *week), OCT_18),
+                ({"uq_report_days_agency_day"},),
+            ),
+        ]
+        for marker, run, wanted in cases:
+            hot = Hot(marker, Scope(agency_id=a), run, marker, frozenset())
+            [(statement, parameters)] = record_sql(w, hot)
+            used, node_types = facts(explain(w, hot, statement, parameters))
+            for one_of in wanted:
+                assert used & one_of, f"{marker}: plan used {sorted(used)}, wanted {one_of}"
+            assert "Seq Scan" not in node_types, f"{marker}: sequential scan in {node_types}"
+    finally:
+        w.close()

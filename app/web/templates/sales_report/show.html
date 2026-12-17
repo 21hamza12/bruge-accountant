@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Bilan des ventes") }}{% endblock %}
+
+{% macro figure_cells(f, commission) %}
+          <td class="num col-end">{{ f.sales }}</td>
+          <td class="num col-end">{{ f.tickets }}</td>
+          <td class="num col-end">{{ f.revenue | money_fr }}</td>
+          <td class="num col-end">{{ f.cost | money_fr }}</td>
+          {% if commission %}<td class="num col-end">{{ f.commission | money_fr }}</td>{% endif %}
+          <td class="num col-end">{{ f.profit | money_fr }}</td>
+          <td class="num col-end">{{ f.margin_text }}</td>
+{% endmacro %}
+
+{% macro breakdown(id, title, region, head, lines, total, total_label, commission, kind="") %}
+<section class="card" aria-labelledby="{{ id }}-title">
+  <h2 class="card-title" id="{{ id }}-title">{{ title }}</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ region }}">
+    <table class="table" id="{{ id }}" aria-labelledby="{{ id }}-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ head }}</th>
+          <th scope="col" class="col-end">{{ _("Ventes") }}</th>
+          <th scope="col" class="col-end">{{ _("Billets") }}</th>
+          <th scope="col" class="col-end">{{ _("P.B") }}</th>
+          <th scope="col" class="col-end">{{ _("Coût") }}</th>
+          {% if commission %}<th scope="col" class="col-end">{{ _("Commission") }}</th>{% endif %}
+          <th scope="col" class="col-end">{{ _("Profit") }}</th>
+          <th scope="col" class="col-end">{{ _("Marge") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for line in lines %}
+        <tr>
+          <td>{% if kind == "day" %}<a href="/days/{{ line.key }}">{{ line.label }}</a>{% else %}{{ line.label }}{% endif %}{% if kind == "agent" %} <span class="agent-code">{{ line.key }}</span>{% endif %}</td>
+          {{ figure_cells(line.figures, commission) }}
+        </tr>
+      {% endfor %}
+        <tr class="row-total">
+          <td>{{ total_label }}</td>
+          {{ figure_cells(total, commission) }}
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endmacro %}
+
+{% block content %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<div class="toolbar">
+  <nav class="tabs" aria-label="{{ _('Période') }}">
+    {% for key, label in presets %}
+    <a class="tab-link" href="/sales-report?period={{ key }}"{% if report and report.period.kind == key %} aria-current="true"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form class="date-form" method="get" action="/sales-report">
+    <input type="hidden" name="period" value="custom">
+    <label for="start">{{ _("Du") }}</label>
+    <input id="start" name="start" type="date" value="{{ start }}" max="{{ today.isoformat() }}" required{% if error %} aria-describedby="form-error"{% endif %}>
+    <label for="end">{{ _("au") }}</label>
+    <input id="end" name="end" type="date" value="{{ end }}" max="{{ today.isoformat() }}" required{% if error %} aria-describedby="form-error"{% endif %}>
+    <button class="btn" type="submit">{{ _("Afficher") }}</button>
+  </form>
+</div>
+
+{% if report %}
+{% set period, previous, commission = report.period, report.previous, report.has_commission %}
+<section class="card" aria-labelledby="totals-title">
+  <div class="card-head">
+    <h2 class="card-title" id="totals-title">{% if period.start == period.end %}{{ _("Ventes du %(date)s", date=period.start | date_fr) }}{% else %}{{ _("Ventes du %(start)s au %(end)s", start=period.start | date_fr, end=period.end | date_fr) }}{% endif %}</h2>
+    {% if report.provisional %}<span class="pill pill-amber">{{ _("Provisoire") }}</span>{% endif %}
+  </div>
+  {% if report.provisional %}
+  <p id="open-days">{{ _("Journées non clôturées : %(days)s. Les chiffres peuvent encore changer.", days=report.open_days_text) }}</p>
+  {% endif %}
+  {% if report.kept_prices %}
+  <p id="kept-prices">{{ ngettext("%(num)d vente directe contient un billet annulé : son P.B est compté en entier, vérifiez-le.", "%(num)d ventes directes contiennent un billet annulé : leur P.B est compté en entier, vérifiez-le.", report.kept_prices) }}</p>
+  {% endif %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Totaux et comparaison (défilement horizontal)') }}">
+    <table class="table" id="totals" aria-labelledby="totals-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ _("Montants en %(currency)s", currency=agency.currency) }}</th>
+          <th scope="col" class="col-end">{{ _("Cette période") }}</th>
+          <th scope="col" class="col-end">{{ _("Période précédente") }}</th>
+          <th scope="col" class="col-end">{{ _("Écart") }}</th>
+          <th scope="col" class="col-end">{{ _("Évolution") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td>{{ row.label }}</td>
+          <td class="num col-end">{{ row.now }}</td>
+          <td class="num col-end">{{ row.before }}</td>
+          <td class="num col-end">{{ row.change }}</td>
+          <td class="num col-end">{{ row.percent }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">{% if previous.start == previous.end %}{{ _("Période précédente : %(date)s.", date=previous.start | date_fr) }}{% else %}{{ _("Période précédente : du %(start)s au %(end)s.", start=previous.start | date_fr, end=previous.end | date_fr) }}{% endif %}{% if report.running %} {{ _("La période choisie n'est pas terminée : elle est comparée à une période entière.") }}{% endif %}</p>
+  <p><a class="btn" href="/sales-report/export.xlsx?period={{ period.kind }}{% if period.kind == 'custom' %}&amp;start={{ period.start.isoformat() }}&amp;end={{ period.end.isoformat() }}{% endif %}">{{ _("Télécharger le bilan (Excel)") }}</a></p>
+</section>
+
+{% if report.totals.sales %}
+{% if report.bars %}
+<section class="card" aria-labelledby="chart-title">
+  <h2 class="card-title" id="chart-title">{{ _("P.B par jour") }}</h2>
+  <div class="chart" tabindex="0" role="region" aria-label="{{ _('P.B par jour (défilement horizontal)') }}">
+    <div class="chart-group" role="group" aria-labelledby="chart-title">
+      <div class="chart-bars">
+        {% for bar in report.bars %}
+        <svg class="chart-plot" role="img" aria-label="{{ _('%(day)s : %(amount)s %(currency)s', day=bar.label, amount=bar.revenue | money_fr, currency=agency.currency) }}">
+          <text class="bar-value" x="50%" y="{{ bar.top }}%" dy="-6" text-anchor="middle">{{ bar.revenue | money_fr }}</text>
+          <rect class="bar{% if bar.highest %} bar-top{% endif %}" x="15%" width="70%" y="{{ bar.top }}%" height="{{ bar.height }}%" rx="6"/>
+        </svg>
+        {% endfor %}
+      </div>
+      <div class="chart-names" aria-hidden="true">
+        {% for bar in report.bars %}
+        <span class="chart-name">{{ bar.short_label }}</span>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+{{ breakdown("by-day", _("Par jour"), _("Par jour (défilement horizontal)"), _("Jour"), report.by_day, report.totals, _("Total"), commission, "day") }}
+{{ breakdown("by-agent", _("Par agent"), _("Par agent (défilement horizontal)"), _("Agent"), report.by_agent, report.totals, _("Total"), commission, "agent") }}
+{{ breakdown("by-airline", _("Par compagnie"), _("Par compagnie (défilement horizontal)"), _("Compagnie"), report.by_airline, report.totals, _("Total"), commission) }}
+{{ breakdown("by-kind", _("Direct et partenaires"), _("Direct et partenaires (défilement horizontal)"), _("Type"), (report.direct, report.partners), report.totals, _("Total"), commission) }}
+{% if report.by_partner %}
+{{ breakdown("by-partner", _("Par partenaire"), _("Par partenaire (défilement horizontal)"), _("Partenaire"), report.by_partner, report.partners.figures, report.partners.label, commission) }}
+{% endif %}
+{% else %}
+<section class="card"><p class="muted">{{ _("Aucune vente pour cette période.") }}</p></section>
+{% endif %}
+{% endif %}
+{% endblock %}

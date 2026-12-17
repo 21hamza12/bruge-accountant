@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import approvals, export_apres, flags, partner_refunds
+from app import approvals, days, export_apres, flags, partner_refunds, sales
 from app.db import make_engine, make_session_factory
 from app.models import AmadeusLine, AuditEvent, ComparisonFlag, PartnerEntry, Sale, User
 from app.tenancy import rebind_tenant
@@ -286,6 +286,51 @@ def test_a_changed_report_line_reopens_the_question(w: FlagWorld) -> None:
     w.run()
     (fresh,) = w.live()
     assert fresh.id != flag.id and fresh.status == "open"  # another ticket state: asked again
+
+
+def superseded(w: FlagWorld) -> list[list[int]]:
+    return [
+        e.details["flag_ids"]
+        for e in w.db.scalars(select(AuditEvent).order_by(AuditEvent.id))
+        if e.event_type == "comparison_flags_superseded"
+    ]
+
+
+def test_entering_the_ticket_after_all_ends_the_set_aside_and_is_audited(w: FlagWorld) -> None:
+    flag, missing = not_sent_world(w)
+    answer(w, w.staff, flag.id, "not_a_sale", REASON)
+    validate(w, w.accountant, flag.id, True)
+    sale = w.sell([w.ticket_of(missing)], sign=missing.staff_sign)
+    w.run()
+    assert status_of(w, flag.id) == "superseded"
+    assert superseded(w) == [[flag.id]]  # a validated decision never disappears silently
+    assert approvals.set_aside_for_day(w.db, w.manager, w.day()) == ()
+    report = export_apres.apres_rows(w.db, w.manager, D20)
+    assert report is not None
+    assert missing.doc_number in [line.doc_number for line in report.lines]
+    # the sale voided, the ticket is asked about again: the old decision does not come back
+    sales.void_sale(w.db, w.manager, sale.id, "Saisie par erreur", now=NOW)
+    w.db.commit()
+    w.run()
+    (fresh,) = w.live()
+    assert (fresh.kind, fresh.status) == ("not_sent", "open") and fresh.id != flag.id
+    assert gate(w) == ["1 écart bloquant reste à traiter."]
+
+
+def test_the_decision_survives_a_reopened_day(w: FlagWorld) -> None:
+    flag, _ = not_sent_world(w)
+    answer(w, w.staff, flag.id, "not_a_sale", REASON)
+    validate(w, w.accountant, flag.id, True)
+    assert gate(w) == []
+    approvals.close_day(w.db, w.accountant, w.day(), now=NOW)
+    w.db.commit()
+    days.reopen_day(w.db, w.manager, w.day(), "Erreur de saisie", now=NOW)
+    w.db.commit()
+    w.run()
+    (kept,) = w.live()
+    assert (kept.id, kept.status) == (flag.id, "resolved")
+    assert superseded(w) == []
+    assert gate(w) == []
 
 
 # --- the lists and the audit ----------------------------------------------------------------------

@@ -10,7 +10,8 @@ Used by ``app/flags.py``; the callers hold the day lock (``FOR UPDATE``) and own
   decision made for one state of the ticket is never carried over to another. Otherwise the old flag
   becomes ``superseded`` and a new ``open`` one replaces it. A key that no longer appears is
   ``superseded``. Nothing is deleted.
-* Superseding a BLOCKING flag is audited (ids only): a decision never disappears silently.
+* Superseding a BLOCKING flag is audited (ids only): a decision never disappears silently. A
+  resolved ``not_sent`` flag is a ticket set aside as « Pas une vente » (decision 27): audited too.
 * ``settle_day``: ``compared`` while a blocking flag is open or answered; ``approved`` only when the
   actor may approve (manager, accountant: ``can_run_comparison``). A run by anybody else never
   approves: it keeps the day ``compared`` (an already approved day with nothing blocking stays so).
@@ -40,7 +41,9 @@ from app.models import (
     DAY_COMPARED,
     FLAG_ANSWERED,
     FLAG_LIVE_STATUSES,
+    FLAG_NOT_SENT,
     FLAG_OPEN,
+    FLAG_RESOLVED,
     FLAG_SUPERSEDED,
     ComparisonFlag,
     ComparisonRun,
@@ -114,7 +117,8 @@ def _live_flags(db: Session, agency_id: int, day_id: int) -> dict[Key, list[Comp
 
 
 def _supersede(row: ComparisonFlag, now: datetime, dropped: list[int]) -> None:
-    if row.blocking and row.status in (FLAG_OPEN, FLAG_ANSWERED):
+    set_aside = row.kind == FLAG_NOT_SENT and row.status == FLAG_RESOLVED
+    if row.blocking and (row.status in (FLAG_OPEN, FLAG_ANSWERED) or set_aside):
         dropped.append(row.id)
     row.status, row.updated_at = FLAG_SUPERSEDED, now
 

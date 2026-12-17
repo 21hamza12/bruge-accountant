@@ -15,7 +15,13 @@ she sees today, plus what clients and partners owe. Agents see nothing new (deci
   shown **apart** when there is any, then added to the profit (decision 13).
 - Source: the current version of every **active** sale, on the day it is filed under. A cancelled,
   voided or set-aside ticket counts for nothing.
-- A period that holds a day not closed yet is marked **« provisoire »**.
+- **A direct sale holding a cancelled ticket** (decision 31) is left out of every figure and listed
+  apart, « Ventes à corriger », until the agent enters the right price: its one P.B covers every
+  ticket, and the agency gives the client the money back.
+- **Refunds** (decision 30): an `RFND` line of the report lowers the revenue **and** the cost by its
+  Amadeus amount (what the airline gives back, not what the client got), so the profit does not
+  move. Shown on its own line « Remboursements », with its count and amount.
+- A period that holds a day not closed yet is marked **« provisoire »**; so is the period before.
 - **By airline:** a sale has one price for all its tickets. If they are all of one airline the sale
   counts there; otherwise it goes on a line « Plusieurs compagnies ». No price is split by guesswork.
 - `Decimal` only, and every breakdown adds up exactly to the total of the period.
@@ -39,34 +45,52 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
 - **Periods:** today; this week (Monday to Sunday); this month and last month (calendar months);
   chosen dates (366 days at most, none in the future). Compared with the same number of days just
   before; a whole calendar month with the calendar month before. A period that is not over is
-  compared with a whole one, and the page says so.
+  compared with a whole one, and the page says so. The download link carries the dates the page
+  shows, so a file fetched after midnight holds the same days.
 - **Profit** = P.B − cost + commission; **margin** = that profit / P.B (decision 13). When a
   commission exists, the totals show « P.B − coût », « Commission des compagnies » and « Profit »;
   when there is none, only « Profit ».
 - **Commission** = `COMM` of the report line of each ticket sold in the period. Of each report date
   only the newest upload is read; `CANX` and `RFND` lines are ignored; a ticket number keeps one
-  line, the newest. The line is looked for from the oldest issue date of the tickets to 31 days after
-  the period, since a sale of two tickets can be spread over two reports. A ticket of the report
-  without a sale (forgotten, or « Pas une vente ») gives no commission.
-  Ticket numbers are compared as the comparison does (`normalise_doc`: 13 digits with the airline
-  prefix are the same ticket as 10).
+  line, the newest. The reports read run from 31 days before the period before to 31 days after the
+  period; a ticket issued earlier is looked for in the reports of its issue date and the day after
+  only, so an old or mistyped issue date never widens the read. A ticket of the report without a
+  sale (forgotten, or « Pas une vente ») gives no commission, and neither does a refund entered as
+  a sale. Ticket numbers are compared as the comparison does (`normalise_doc`: 13 digits with the
+  airline prefix are the same ticket as 10).
 - **A `CANX` ticket inside an active sale** is left out of the tickets and of the cost. A partner
-  sale also loses its price (cost + fee, exact). A direct sale keeps its whole P.B, since one price is
-  never split, and the page says how many sales to check. The day page and the partner accounts
-  still count such a ticket, so they can differ from this page on those sales only.
-- **Refunds** (`RFND` lines of the report or of a partner account) are not deducted: the plan says
-  nothing about them.
+  sale also loses its price (cost + fee, exact). A **direct** sale is left out of every figure
+  (decision 31) and listed under « Ventes à corriger » with a link to the sale, its P.B and the
+  sentence that the agent must enter the right price; the period before gives its own count. It
+  counts again once corrected: the sale's edit form, the cancelled ticket removed and the P.B
+  fixed (tested). The rule is in one place (`direct_sale_with_cancelled_ticket` and
+  `KEEP_DIRECT_PRICE_WITH_CANCELLED`).
+- **Refunds** (decision 30): every `RFND` line, counted on the date of the report that lists it, once
+  per ticket (the newest upload wins; a ticket listed again in a later report counts there only),
+  whether the ticket was sold in the application, set aside as « Pas une vente » or sold before it.
+  Revenue and cost both lose its Amadeus amount; « Remboursements » (count) and « Montant remboursé
+  (Amadeus) » are shown in the totals, and a « Remboursé (Amadeus) » column in every table. Its line
+  of each breakdown: the day of the report, the sign and the airline of the report line, and the
+  side of the active sale that holds the ticket (that partner, or direct), else « Vente d'origine
+  inconnue ». A ticket entered as a refund sale of its own (TRNC `RFND`) is counted by that sale,
+  not twice.
 - **By agent:** one line per sign, with the name of its person (« Non attribué » without one).
-  **By partner:** one line per partner, under its name of today.
+  **By partner:** one line per partner, under its name of today (« Partenaire inconnu » if it
+  cannot be read).
 - **« Provisoire »:** a day of the period that somebody wrote to (a sale or a report) and that is not
-  closed, or today. A past day with neither is not listed.
-- **Speed:** five statements for the report whatever the number of sales, added up in Python with
-  `Decimal`, on existing indexes. Measured on SQLite: 1.9 s for a year and the year before
-  (29 280 sales, 39 595 report lines). The plans are checked on Postgres in CI.
-- **Excel:** six sheets (totals, then one per table), `sales_report_downloaded` in the audit log with
-  the two dates only; 60 downloads and 300 page views an hour for each user.
+  closed, or today. A past day with neither is not listed. The page also says when the period before
+  is provisional, and which days.
+- **Speed:** seven statements at most for the report (sales, commission lines, refund lines, the
+  sales holding the refunded tickets, days, signs, partners) whatever the number of sales, added up
+  in Python with `Decimal`, on existing indexes. The page sends 18 statements at most, a number a
+  test checks does not grow with the sales. The query plans are checked on Postgres in CI.
+- **Proof that it adds up:** a property-style test over 45 random sales per seed (partners, several
+  tickets and airlines, cancelled tickets, edited, moved, voided), reports uploaded twice, tickets in
+  no sale, and refunds of sold, voided and unknown tickets: every breakdown equals the totals, and
+  the totals equal a plain model of the sales.
+- **Excel:** the same tables (the « Ventes à corriger » sheet when there is any),
+  `sales_report_downloaded` in the audit log with the two dates only; 60 downloads and 300 page
+  views an hour for each user.
 - The application has one (light) theme; the page uses its colour tokens only. Each bar of the
   chart (31 days at most) is also said in words (`aria-label`), and the « Par jour » table holds
   the same amounts.
-- **Page:** 18 statements at most per request, whatever the number of sales (a test adds sales and
-  partners and counts them again).

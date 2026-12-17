@@ -55,12 +55,9 @@ def _iso_or_blank(raw: str | None) -> str:
 
 
 def _period(kind: str | None, start: str | None, end: str | None, today: date) -> Period:
-    """The period of the query string (this month by default). The dates only matter for
-    ``custom``."""
-    wanted = kind or sales_report.MONTH
-    if wanted != sales_report.CUSTOM:
-        return sales_report.make_period(wanted, today)
-    return sales_report.make_period(wanted, today, _date(start), _date(end))
+    """The period of the query string (this month by default). A named period with dates (the
+    download link of a page) keeps them; without, it is computed from today."""
+    return sales_report.make_period(kind or sales_report.MONTH, today, _date(start), _date(end))
 
 
 def _page(

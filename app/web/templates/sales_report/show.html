@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{{ _("Bilan des ventes") }}{% endblock %}
 
-{% macro figure_cells(f, commission) %}
+{% macro figure_cells(f, commission, refunds) %}
           <td class="num col-end">{{ f.sales }}</td>
           <td class="num col-end">{{ f.tickets }}</td>
+          {% if refunds %}<td class="num col-end">{{ f.refunded | money_fr }}</td>{% endif %}
           <td class="num col-end">{{ f.revenue | money_fr }}</td>
           <td class="num col-end">{{ f.cost | money_fr }}</td>
           {% if commission %}<td class="num col-end">{{ f.commission | money_fr }}</td>{% endif %}
@@ -11,7 +12,7 @@
           <td class="num col-end">{{ f.margin_text }}</td>
 {% endmacro %}
 
-{% macro breakdown(id, title, region, head, lines, total, total_label, commission, kind="") %}
+{% macro breakdown(id, title, region, head, lines, total, total_label, commission, refunds, kind="") %}
 <section class="card" aria-labelledby="{{ id }}-title">
   <h2 class="card-title" id="{{ id }}-title">{{ title }}</h2>
   <div class="table-wrap" tabindex="0" role="region" aria-label="{{ region }}">
@@ -21,6 +22,7 @@
           <th scope="col">{{ head }}</th>
           <th scope="col" class="col-end">{{ _("Ventes") }}</th>
           <th scope="col" class="col-end">{{ _("Billets") }}</th>
+          {% if refunds %}<th scope="col" class="col-end">{{ _("Remboursé (Amadeus)") }}</th>{% endif %}
           <th scope="col" class="col-end">{{ _("P.B") }}</th>
           <th scope="col" class="col-end">{{ _("Coût") }}</th>
           {% if commission %}<th scope="col" class="col-end">{{ _("Commission") }}</th>{% endif %}
@@ -32,12 +34,12 @@
       {% for line in lines %}
         <tr>
           <td>{% if kind == "day" %}<a href="/days/{{ line.key }}">{{ line.label }}</a>{% else %}{{ line.label }}{% endif %}{% if kind == "agent" %} <span class="agent-code">{{ line.key }}</span>{% endif %}</td>
-          {{ figure_cells(line.figures, commission) }}
+          {{ figure_cells(line.figures, commission, refunds) }}
         </tr>
       {% endfor %}
         <tr class="row-total">
           <td>{{ total_label }}</td>
-          {{ figure_cells(total, commission) }}
+          {{ figure_cells(total, commission, refunds) }}
         </tr>
       </tbody>
     </table>
@@ -64,7 +66,7 @@
 </div>
 
 {% if report %}
-{% set period, previous, commission = report.period, report.previous, report.has_commission %}
+{% set period, previous, commission, refunds = report.period, report.previous, report.has_commission, report.has_refunds %}
 <section class="card" aria-labelledby="totals-title">
   <div class="card-head">
     <h2 class="card-title" id="totals-title">{% if period.start == period.end %}{{ _("Ventes du %(date)s", date=period.start | date_fr) }}{% else %}{{ _("Ventes du %(start)s au %(end)s", start=period.start | date_fr, end=period.end | date_fr) }}{% endif %}</h2>
@@ -73,8 +75,14 @@
   {% if report.provisional %}
   <p id="open-days">{{ _("Journées non clôturées : %(days)s. Les chiffres peuvent encore changer.", days=report.open_days_text) }}</p>
   {% endif %}
-  {% if report.kept_prices %}
-  <p id="kept-prices">{{ ngettext("%(num)d vente directe contient un billet annulé : son P.B est compté en entier, vérifiez-le.", "%(num)d ventes directes contiennent un billet annulé : leur P.B est compté en entier, vérifiez-le.", report.kept_prices) }}</p>
+  {% if report.previous_provisional %}
+  <p id="previous-open-days">{{ _("La période précédente est provisoire aussi. Journées non clôturées : %(days)s.", days=report.previous_open_days_text) }}</p>
+  {% endif %}
+  {% if report.to_correct %}
+  <p id="to-correct-note"><a href="#to-correct-title">{{ ngettext("%(num)d vente à corriger", "%(num)d ventes à corriger", report.to_correct | length) }}</a>{{ _(" : hors des chiffres jusqu'à la correction de leur prix.") }}</p>
+  {% endif %}
+  {% if report.previous_to_correct %}
+  <p id="previous-to-correct">{{ ngettext("La période précédente a aussi %(num)d vente à corriger, hors de ses chiffres.", "La période précédente a aussi %(num)d ventes à corriger, hors de ses chiffres.", report.previous_to_correct) }}</p>
   {% endif %}
   <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Totaux et comparaison (défilement horizontal)') }}">
     <table class="table" id="totals" aria-labelledby="totals-title">
@@ -100,11 +108,43 @@
       </tbody>
     </table>
   </div>
-  <p class="muted">{% if previous.start == previous.end %}{{ _("Période précédente : %(date)s.", date=previous.start | date_fr) }}{% else %}{{ _("Période précédente : du %(start)s au %(end)s.", start=previous.start | date_fr, end=previous.end | date_fr) }}{% endif %}{% if report.running %} {{ _("La période choisie n'est pas terminée : elle est comparée à une période entière.") }}{% endif %}</p>
-  <p><a class="btn" href="/sales-report/export.xlsx?period={{ period.kind }}{% if period.kind == 'custom' %}&amp;start={{ period.start.isoformat() }}&amp;end={{ period.end.isoformat() }}{% endif %}">{{ _("Télécharger le bilan (Excel)") }}</a></p>
+  {% if refunds %}
+  <p id="refunds-note">{{ _("Remboursements : le montant Amadeus, rendu par la compagnie, pas ce que le client a reçu. Il est déduit du P.B et du coût : le profit ne change pas.") }}</p>
+  {% endif %}
+  <p class="muted">{% if previous.start == previous.end %}{{ _("Période précédente : %(date)s.", date=previous.start | date_fr) }}{% else %}{{ _("Période précédente : du %(start)s au %(end)s.", start=previous.start | date_fr, end=previous.end | date_fr) }}{% endif %}{% if report.previous_provisional %} {{ _("(provisoire)") }}{% endif %}{% if report.running %} {{ _("La période choisie n'est pas terminée : elle est comparée à une période entière.") }}{% endif %}</p>
+  <p><a class="btn" href="/sales-report/export.xlsx?period={{ period.kind }}&amp;start={{ period.start.isoformat() }}&amp;end={{ period.end.isoformat() }}">{{ _("Télécharger le bilan (Excel)") }}</a></p>
 </section>
 
-{% if report.totals.sales %}
+{% if report.to_correct %}
+<section class="card" aria-labelledby="to-correct-title">
+  <h2 class="card-title" id="to-correct-title">{{ _("Ventes à corriger") }}</h2>
+  <p>{{ _("Ces ventes directes contiennent un billet annulé. Leur P.B couvre tous les billets et l'application ne sait pas ce qui a été rendu au client : elles sont laissées hors de tous les chiffres. L'agent doit saisir le bon prix : modifier la vente, retirer le billet annulé et corriger le P.B.") }}</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Ventes à corriger (défilement horizontal)') }}">
+    <table class="table" id="to-correct" aria-labelledby="to-correct-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ _("Vente") }}</th>
+          <th scope="col">{{ _("Jour") }}</th>
+          <th scope="col">{{ _("Agent") }}</th>
+          <th scope="col" class="col-end">{{ _("P.B saisi") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for sale in report.to_correct %}
+        <tr>
+          <td><a href="/sales/{{ sale.sale_id }}">{{ _("Vente n° %(id)s", id=sale.sale_id) }}</a></td>
+          <td>{{ sale.day | date_fr }}</td>
+          <td>{{ sale.agent }} <span class="agent-code">{{ sale.sign }}</span></td>
+          <td class="num col-end">{{ sale.pb | money_fr }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if report.has_figures %}
 {% if report.bars %}
 <section class="card" aria-labelledby="chart-title">
   <h2 class="card-title" id="chart-title">{{ _("P.B par jour") }}</h2>
@@ -127,15 +167,15 @@
   </div>
 </section>
 {% endif %}
-{{ breakdown("by-day", _("Par jour"), _("Par jour (défilement horizontal)"), _("Jour"), report.by_day, report.totals, _("Total"), commission, "day") }}
-{{ breakdown("by-agent", _("Par agent"), _("Par agent (défilement horizontal)"), _("Agent"), report.by_agent, report.totals, _("Total"), commission, "agent") }}
-{{ breakdown("by-airline", _("Par compagnie"), _("Par compagnie (défilement horizontal)"), _("Compagnie"), report.by_airline, report.totals, _("Total"), commission) }}
-{{ breakdown("by-kind", _("Direct et partenaires"), _("Direct et partenaires (défilement horizontal)"), _("Type"), (report.direct, report.partners), report.totals, _("Total"), commission) }}
+{{ breakdown("by-day", _("Par jour"), _("Par jour (défilement horizontal)"), _("Jour"), report.by_day, report.totals, _("Total"), commission, refunds, "day") }}
+{{ breakdown("by-agent", _("Par agent"), _("Par agent (défilement horizontal)"), _("Agent"), report.by_agent, report.totals, _("Total"), commission, refunds, "agent") }}
+{{ breakdown("by-airline", _("Par compagnie"), _("Par compagnie (défilement horizontal)"), _("Compagnie"), report.by_airline, report.totals, _("Total"), commission, refunds) }}
+{{ breakdown("by-kind", _("Direct et partenaires"), _("Direct et partenaires (défilement horizontal)"), _("Type"), report.kinds, report.totals, _("Total"), commission, refunds) }}
 {% if report.by_partner %}
-{{ breakdown("by-partner", _("Par partenaire"), _("Par partenaire (défilement horizontal)"), _("Partenaire"), report.by_partner, report.partners.figures, report.partners.label, commission) }}
+{{ breakdown("by-partner", _("Par partenaire"), _("Par partenaire (défilement horizontal)"), _("Partenaire"), report.by_partner, report.partners.figures, report.partners.label, commission, refunds) }}
 {% endif %}
 {% else %}
-<section class="card"><p class="muted">{{ _("Aucune vente pour cette période.") }}</p></section>
+{% if not report.to_correct %}<section class="card"><p class="muted">{{ _("Aucune vente pour cette période.") }}</p></section>{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

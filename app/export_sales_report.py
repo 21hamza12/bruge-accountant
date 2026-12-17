@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
@@ -27,6 +28,14 @@ TITLE: Final = "BILAN DES VENTES"
 DATE_FORMAT: Final = "dd/mm/yyyy"
 PERCENT_FORMAT: Final = "0.0%"
 COUNT_FORMAT: Final = "#,##0"
+REFUNDS_NOTE: Final = (
+    "montant Amadeus (rendu par la compagnie, pas ce que le client a reçu), déduit du P.B et du "
+    "coût : le profit ne change pas"
+)
+TO_CORRECT_NOTE: Final = (
+    "Ventes directes avec un billet annulé, hors de tous les chiffres : l'agent doit saisir le "
+    "bon prix (modifier la vente, retirer le billet annulé et corriger le P.B)."
+)
 _BOLD = Font(bold=True)
 _FILL_HEAD = PatternFill("solid", fgColor="FFD9D9D9")
 
@@ -62,28 +71,47 @@ def _head(ws: Worksheet, row: int, titles: Sequence[str]) -> None:
         cell.alignment = Alignment(horizontal="center")
 
 
-def _columns(commission: bool) -> tuple[str, ...]:
-    extra = ("P.B − coût", "Commission") if commission else ()
-    return ("Ventes", "Billets", "P.B", "Coût", *extra, "Profit", "Marge")
+@dataclass(frozen=True)
+class _Shape:
+    """Which optional columns the workbook has: the same in every sheet."""
+
+    commission: bool
+    refunds: bool
+
+
+def _columns(shape: _Shape) -> tuple[str, ...]:
+    refunds = ("Remboursements", "Remboursé (Amadeus)") if shape.refunds else ()
+    extra = ("P.B − coût", "Commission") if shape.commission else ()
+    return ("Ventes", "Billets", *refunds, "P.B", "Coût", *extra, "Profit", "Marge")
 
 
 def _figures(
-    ws: Worksheet, row: int, col: int, f: Figures, commission: bool, *, bold: bool = False
+    ws: Worksheet, row: int, col: int, f: Figures, shape: _Shape, *, bold: bool = False
 ) -> None:
-    _number(ws, row, col, f.sales, COUNT_FORMAT, bold=bold)
-    _number(ws, row, col + 1, f.tickets, COUNT_FORMAT, bold=bold)
-    amounts = [f.revenue, f.cost, *((f.gross, f.commission) if commission else ()), f.profit]
-    for n, amount in enumerate(amounts, start=col + 2):
+    counts = [f.sales, f.tickets, *((f.refunds,) if shape.refunds else ())]
+    for n, count in enumerate(counts, start=col):
+        _number(ws, row, n, count, COUNT_FORMAT, bold=bold)
+    amounts = [
+        *((f.refunded,) if shape.refunds else ()),
+        f.revenue,
+        f.cost,
+        *((f.gross, f.commission) if shape.commission else ()),
+        f.profit,
+    ]
+    start = col + len(counts)
+    for n, amount in enumerate(amounts, start=start):
         _number(ws, row, n, amount, MONEY_FORMAT, bold=bold)
-    last = col + 2 + len(amounts)
+    last = start + len(amounts)
     if f.margin is None:
         _text(ws, row, last, NOT_AVAILABLE, bold=bold)
     else:
         _number(ws, row, last, f.margin, PERCENT_FORMAT, bold=bold)
 
 
-def _widths(ws: Worksheet, labels: Sequence[int], commission: bool) -> None:
-    for n, width in enumerate((*labels, 10, 10, *([16] * (5 if commission else 3)), 10)):
+def _widths(ws: Worksheet, labels: Sequence[int], shape: _Shape) -> None:
+    counts = [10] * (3 if shape.refunds else 2)
+    amounts = [16] * (3 + (2 if shape.commission else 0) + (1 if shape.refunds else 0))
+    for n, width in enumerate((*labels, *counts, *amounts, 10)):
         ws.column_dimensions[chr(ord("A") + n)].width = width
 
 
@@ -93,14 +121,14 @@ def _table(
     head: str,
     lines: Sequence[Line],
     total: Line,
-    commission: bool,
+    shape: _Shape,
     code: str = "",
 ) -> None:
     """One sheet: the label (and, with ``code``, the sign or the airline code in a second column),
     the figures, then the total."""
     ws = wb.create_sheet(title)
     first = 3 if code else 2  # where the figures start
-    _head(ws, 1, (head, *((code,) if code else ()), *_columns(commission)))
+    _head(ws, 1, (head, *((code,) if code else ()), *_columns(shape)))
     ws.freeze_panes = "A2"
     row = 1
     for line in lines:
@@ -112,11 +140,27 @@ def _table(
             _text(ws, row, 1, line.label)
         if code and line.key:
             _text(ws, row, 2, line.key)
-        _figures(ws, row, first, line.figures, commission)
+        _figures(ws, row, first, line.figures, shape)
     row += 1
     _text(ws, row, 1, total.label, bold=True)
-    _figures(ws, row, first, total.figures, commission, bold=True)
-    _widths(ws, (30, 12) if code else (30,), commission)
+    _figures(ws, row, first, total.figures, shape, bold=True)
+    _widths(ws, (30, 12) if code else (30,), shape)
+
+
+def _to_correct(wb: openpyxl.Workbook, report: Report) -> None:
+    """The direct sales with a cancelled ticket, left out of the figures (decision 31)."""
+    ws = wb.create_sheet("Ventes à corriger")
+    _text(ws, 1, 1, TO_CORRECT_NOTE)
+    _head(ws, 2, ("Vente", "Jour", "Agent", "Signe", "P.B saisi"))
+    for row, sale in enumerate(report.to_correct, start=3):
+        _number(ws, row, 1, sale.sale_id, "0")
+        cell = ws.cell(row=row, column=2)
+        cell.value, cell.number_format = sale.day, DATE_FORMAT
+        _text(ws, row, 3, sale.agent)
+        _text(ws, row, 4, sale.sign)
+        _number(ws, row, 5, sale.pb, MONEY_FORMAT)
+    for n, width in enumerate((12, 12, 30, 12, 16)):
+        ws.column_dimensions[chr(ord("A") + n)].width = width
 
 
 def _span(period: Period) -> str:
@@ -129,15 +173,19 @@ def build_report_xlsx(report: Report, *, agency_name: str, currency: str) -> byt
     ws = wb.active
     assert ws is not None  # noqa: S101 - a new workbook always has an active sheet
     ws.title = "Bilan"
-    commission = report.has_commission
+    shape = _Shape(report.has_commission, report.has_refunds)
     _text(ws, 1, 1, agency_name, bold=True)
     _text(ws, 2, 1, f"{TITLE} — {PROVISIONAL}" if report.provisional else TITLE, bold=True)
     facts = [("Période", _span(report.period)), ("Période précédente", _span(report.previous))]
     if report.provisional:
         facts.append(("Journées non clôturées", report.open_days_text))
-    if report.kept_prices:
-        note = f"{report.kept_prices} (P.B compté en entier, à vérifier)"
-        facts.append(("Ventes directes avec un billet annulé", note))
+    if report.previous_provisional:
+        facts.append(("Période précédente provisoire", report.previous_open_days_text))
+    if report.to_correct or report.previous_to_correct:
+        note = f"{len(report.to_correct)} (période précédente : {report.previous_to_correct})"
+        facts.append(("Ventes à corriger, hors des chiffres", note))
+    if report.has_refunds:
+        facts.append(("Remboursements", REFUNDS_NOTE))
     facts += [("Édité le", date_fr(report.today)), ("Devise", currency)]
     row = 2
     for label, value in facts:
@@ -145,19 +193,21 @@ def build_report_xlsx(report: Report, *, agency_name: str, currency: str) -> byt
         _text(ws, row, 1, label, bold=True)
         _text(ws, row, 2, value)
     row += 2
-    _head(ws, row, ("Totaux", *_columns(commission)))
+    _head(ws, row, ("Totaux", *_columns(shape)))
     _text(ws, row + 1, 1, "Cette période", bold=True)
-    _figures(ws, row + 1, 2, report.totals, commission)
+    _figures(ws, row + 1, 2, report.totals, shape)
     _text(ws, row + 2, 1, "Période précédente", bold=True)
-    _figures(ws, row + 2, 2, report.previous_totals, commission)
-    _widths(ws, (36,), commission)
+    _figures(ws, row + 2, 2, report.previous_totals, shape)
+    _widths(ws, (36,), shape)
 
     total = Line("", "Total", report.totals)
-    _table(wb, "Par jour", "Jour", report.by_day, total, commission)
-    _table(wb, "Par agent", "Agent", report.by_agent, total, commission, code="Signe")
-    _table(wb, "Par compagnie", "Compagnie", report.by_airline, total, commission, code="Code")
-    _table(wb, "Direct et partenaires", "Type", (report.direct, report.partners), total, commission)
-    _table(wb, "Par partenaire", "Partenaire", report.by_partner, report.partners, commission)
+    _table(wb, "Par jour", "Jour", report.by_day, total, shape)
+    _table(wb, "Par agent", "Agent", report.by_agent, total, shape, code="Signe")
+    _table(wb, "Par compagnie", "Compagnie", report.by_airline, total, shape, code="Code")
+    _table(wb, "Direct et partenaires", "Type", report.kinds, total, shape)
+    _table(wb, "Par partenaire", "Partenaire", report.by_partner, report.partners, shape)
+    if report.to_correct:
+        _to_correct(wb, report)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

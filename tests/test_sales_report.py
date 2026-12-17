@@ -169,8 +169,8 @@ def assert_adds_up(report: Report) -> None:
         report.by_day,
         report.by_agent,
         report.by_airline,
-        (report.direct, report.partners),
-        (report.direct, *report.by_partner),
+        report.kinds,
+        (report.direct, report.unknown, *report.by_partner),
     ):
         assert total(lines) == report.totals
     assert total(report.by_partner) == report.partners.figures
@@ -307,13 +307,29 @@ def test_a_cancelled_ticket_counts_for_nothing(books: Books) -> None:
     pid = books.partner("Partenaire Un", "300")
     canx = {"trnc": "CANX"}
     books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), partner_id=pid)
-    books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), pb="2000")
+    to_fix = books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), pb="2000")
     books.sell(OCT_1, books.ticket("800", **canx), pb="900")  # nothing left: not a sale
+    books.sell(date(2026, 9, 20), books.ticket("1"), books.ticket("2", **canx), pb="5")
     r = books.report()
     assert r.partners.figures == Figures(1, 1, D("1300"), D("1000"))  # its own price is gone too
-    assert r.direct.figures == Figures(1, 1, D("2000"), D("1000"))  # one price, never split
-    assert r.kept_prices == 1
+    # one price for all the tickets: out of every figure until it is corrected (decision 31)
+    assert r.direct.figures == Figures()
+    assert [(x.sale_id, x.day, x.sign, x.pb) for x in r.to_correct] == [
+        (to_fix, OCT_1, SIGN, D("2000"))
+    ]
+    assert r.previous_to_correct == 1 and r.previous_totals == Figures()
     assert_adds_up(r)
+
+
+def test_a_corrected_sale_counts_again(books: Books) -> None:
+    keep, gone = books.ticket("1000"), books.ticket("700", trnc="CANX")
+    sale_id = books.sell(OCT_1, keep, gone, pb="2000")
+    assert books.report().totals == Figures()
+    data = Books.data([keep], "1300", None, SIGN)
+    sales.edit_sale(books.db, books.manager, sale_id, data, "billet annulé retiré", now=T0)
+    books.db.commit()
+    r = books.report()
+    assert r.to_correct == () and r.totals == Figures(1, 1, D("1300"), D("1000"))
 
 
 def test_nobody_but_the_manager_builds_it(env: Env, books: Books) -> None:
@@ -452,6 +468,143 @@ def test_a_ticket_set_aside_counts_for_nothing(env: Env, books: Books) -> None:
     assert books.report().totals == Figures(1, 1, D("1500"), D("1000"), D("10"))
 
 
+# --- refunds (decision 30) ------------------------------------------------------------------------
+
+
+def rfnd(doc: str, amount: str, **kw: Any) -> dict[str, Any]:
+    return amadeus_line(doc=doc, total=f"-{amount}", trnc="RFND", **kw)
+
+
+def test_a_refund_lowers_revenue_and_cost_alike(books: Books) -> None:
+    pid = books.partner("Partenaire Un", "300")
+    direct, partner = books.doc(), books.doc()
+    books.sell(date(2026, 9, 2), books.ticket("1000", doc=direct), pb="1500")  # before both
+    books.sell(date(2026, 9, 2), books.ticket("2000", doc=partner), partner_id=pid)
+    oct_5 = date(2026, 10, 5)
+    books.upload(oct_5, rfnd(direct, "400.50", staff=SIGN2, airline="199"))
+    books.upload(oct_5, rfnd(direct, "600", staff=SIGN2, airline="199"), rfnd(partner, "900"))
+    r = books.report()
+    refunded = D("1500")  # 600 + 900: the newest upload of the day wins
+    assert r.totals == Figures(0, 0, -refunded, -refunded, refunds=2, refunded=refunded)
+    assert r.totals.profit == 0  # the profit does not move
+    assert r.direct.figures.refunded == D("600") and r.partners.figures.refunded == D("900")
+    assert [(x.label, x.figures.refunded) for x in r.by_partner] == [("Partenaire Un", D("900"))]
+    assert [(x.day, x.figures.refunds) for x in r.by_day] == [(oct_5, 2)]
+    assert {x.key: x.figures.refunded for x in r.by_agent} == {SIGN2: D("600"), SIGN: D("900")}
+    labels = {row.label: row for row in sales_report.compare_rows(r)}
+    assert labels["Remboursements"].now == "2"
+    assert labels["Montant remboursé (Amadeus)"].now == "1\u202f500"
+    assert_adds_up(r)
+
+
+def test_a_refund_of_a_ticket_in_no_sale_has_an_unknown_origin(books: Books) -> None:
+    books.upload(date(2026, 10, 3), rfnd(books.doc(), "250", airline="147"))
+    r = books.report()
+    assert r.unknown.figures == Figures(0, 0, D("-250"), D("-250"), refunds=1, refunded=D("250"))
+    assert [line.key for line in r.kinds] == ["direct", "partner", "unknown"]
+    assert [(x.key, x.figures.refunded) for x in r.by_airline] == [("147", D("250"))]
+    assert_adds_up(r)
+
+
+def test_a_refund_listed_again_later_counts_on_the_later_day_only(books: Books) -> None:
+    doc = books.doc()
+    books.upload(date(2026, 10, 3), rfnd(doc, "250"))
+    books.upload(date(2026, 10, 25), rfnd(doc, "250"))  # after the period
+    assert books.report().totals.refunds == 0
+    assert books.report(OCT_1, OCT_31).totals.refunds == 1
+
+
+def test_a_refund_entered_as_a_sale_is_not_counted_twice(books: Books) -> None:
+    """The form takes no negative amount: such a sale holds an RFND ticket and counts as typed."""
+    doc = books.doc()
+    books.sell(date(2026, 10, 3), books.ticket("250", doc=doc, trnc="RFND"), pb="250")
+    books.upload(date(2026, 10, 3), rfnd(doc, "250"))
+    r = books.report()
+    assert r.totals == Figures(1, 1, D("250"), D("250"))
+    assert_adds_up(r)
+
+
+def test_a_refund_of_a_ticket_set_aside_still_counts(env: Env, books: Books) -> None:
+    sold, aside = books.doc(), books.doc()
+    books.sell(OCT_1, books.ticket(doc=sold))
+    books.upload(OCT_1, comm(sold, "1"), comm(aside, "9"))
+    day = books.db.scalars(select(ReportDay).where(ReportDay.day == OCT_1)).one()
+    flags.run_comparison(books.db, books.manager, day, now=T0)
+    books.db.commit()
+    (flag,) = books.db.scalars(
+        select(ComparisonFlag).where(
+            ComparisonFlag.doc_number == aside, ComparisonFlag.kind == "not_sent"
+        )
+    )
+    approvals.answer_flag(books.db, books.manager, flag.id, "not_a_sale", "Jamais vendu", now=T0)
+    books.db.commit()
+    books.upload(date(2026, 10, 4), rfnd(aside, "100"))
+    assert books.report().unknown.figures.refunded == D("100")
+
+
+# --- the period and its edges ---------------------------------------------------------------------
+
+
+def test_an_old_issue_date_does_not_widen_the_reports_read(
+    books: Books, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = books.doc(), books.doc()
+    books.sell(
+        OCT_18,
+        books.ticket(doc=old, issue_date=date(2001, 1, 9)),
+        books.ticket(doc=new, issue_date=OCT_18),
+    )
+    books.upload(date(2001, 1, 9), comm(old, "3"))
+    books.upload(date(2002, 5, 5), comm(books.doc(), "4"))  # between: never read
+    books.upload(OCT_18, comm(new, "5"))
+    seen: list[tuple[date, date, set[date]]] = []
+    real = sales_report._commissions
+
+    def spy(db: Session, agency_id: int, start: date, end: date, old_days: Any = ()) -> Any:
+        seen.append((start, end, set(old_days)))
+        return real(db, agency_id, start, end, old_days)
+
+    monkeypatch.setattr(sales_report, "_commissions", spy)
+    assert books.report(OCT_18, OCT_18).totals.commission == D("8")
+    [(start, _, old_days)] = seen
+    assert start == date(2026, 9, 16)  # 31 days before the period before
+    assert old_days == {date(2001, 1, 9), date(2001, 1, 10)}
+
+
+def test_the_period_before_says_when_it_is_provisional(books: Books) -> None:
+    books.sell(date(2026, 9, 25), books.ticket())
+    books.sell(OCT_1, books.ticket())
+    books.close_days(date(2026, 9, 25))
+    r = books.report(OCT_1, date(2026, 10, 10))  # compared with 21 to 30 September
+    assert not r.provisional and r.previous_open_days == (date(2026, 9, 25),)
+    assert r.previous_open_days_text == "25 septembre 2026"
+
+
+def test_a_named_period_keeps_the_dates_a_page_showed() -> None:
+    november = date(2026, 11, 1)  # the page was shown on 31 October, downloaded after midnight
+    p = make_period("month", november, OCT_1, OCT_31)
+    assert (p.kind, p.start, p.end) == ("month", OCT_1, OCT_31)
+    assert p.previous() == Period(CUSTOM, SEP_1, SEP_30)
+    assert make_period("week", november, date(2026, 10, 26), november).end == november
+    for kind, start, end in [
+        ("month", OCT_1, date(2026, 10, 30)),
+        ("week", date(2026, 10, 27), date(2026, 11, 2)),
+        ("today", OCT_1, date(2026, 10, 2)),
+        ("month", date(2026, 12, 1), date(2026, 12, 31)),  # in the future
+    ]:
+        with pytest.raises(sales_report.ReportError):
+            make_period(kind, november, start, end)
+
+
+def test_a_partner_that_cannot_be_read_does_not_break_the_page(
+    books: Books, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid = books.partner("Partenaire Un", "300")
+    books.sell(OCT_1, books.ticket(), partner_id=pid)
+    monkeypatch.setattr(sales_report, "_partner_names", lambda db, agency_id: {})
+    assert [x.label for x in books.report().by_partner] == ["Partenaire inconnu"]
+
+
 # --- every breakdown adds up, whatever the sales --------------------------------------------------
 
 
@@ -467,22 +620,51 @@ class Model:
     active: bool = True
 
 
+@dataclass(frozen=True)
+class Refund:
+    """An RFND line the test writes in a report."""
+
+    doc: str
+    airline: str
+    day: date
+    sign: str
+    amount: Decimal
+
+
 FEES = {"Partenaire Un": "300", "Partenaire Deux": "0", "Partenaire Trois": "125.55"}
 
 
-def expected(models: Sequence[Model], fees: dict[int, Decimal], comms: dict[str, Decimal]) -> Any:
-    """Figures per (day, sign, airline key, partner), computed the long way."""
-    found: dict[tuple[date, str, str, int | None], Figures] = defaultdict(Figures)
+def expected(
+    models: Sequence[Model],
+    fees: dict[int, Decimal],
+    comms: dict[str, Decimal],
+    refunds: Sequence[Refund] = (),
+) -> Any:
+    """Figures per (day, sign, airline key, side), computed the long way. The side is a partner
+    id, "direct" or "unknown"."""
+    found: dict[tuple[date, str, str, int | str], Figures] = defaultdict(Figures)
     for m in models:
         live = [t for t in m.tickets if not t[3]]
         if not m.active or not live:
             continue
+        if m.partner_id is None and len(live) < len(m.tickets):
+            continue  # a direct sale with a cancelled ticket: to correct, out of the figures
         cost = sum((t[2] for t in live), D(0))
         pb = m.pb if m.partner_id is None else cost + fees[m.partner_id] * len(live)
         airlines = {t[1] for t in live}
-        key = (m.day, m.sign, airlines.pop() if len(airlines) == 1 else "", m.partner_id)
+        side: int | str = "direct" if m.partner_id is None else m.partner_id
+        key = (m.day, m.sign, airlines.pop() if len(airlines) == 1 else "", side)
         found[key] += Figures(
             1, len(live), pb, cost, sum((comms.get(t[0], D(0)) for t in live), D(0))
+        )
+    held = {t[0]: m for m in models if m.active for t in m.tickets}
+    for r in refunds:
+        holder = held.get(r.doc)
+        side = "unknown"
+        if holder is not None:
+            side = "direct" if holder.partner_id is None else holder.partner_id
+        found[(r.day, r.sign, r.airline, side)] += Figures(
+            revenue=-r.amount, cost=-r.amount, refunds=1, refunded=r.amount
         )
     return found
 
@@ -533,30 +715,52 @@ def test_every_breakdown_adds_up_to_the_totals(books: Books, seed: int) -> None:
             model.active = False
         books.db.commit()
 
+    # Refunds, on a later day than the sale: of sold tickets (of any sale, voided ones included)
+    # and of tickets in no sale (forgotten, set aside, sold before the application).
+    refunds: list[Refund] = []
+    for m in models:
+        for doc, airline, _, _ in m.tickets:
+            if rng.random() < 0.25 and m.day < date(2026, 10, 17):
+                day = m.day + timedelta(
+                    days=rng.randrange(1, (date(2026, 10, 17) - m.day).days + 1)
+                )
+                sign = rng.choice([SIGN, SIGN2, "0009ZZ"])
+                refunds.append(Refund(doc, airline, day, sign, money(3000) + D("0.01")))
+    for _ in range(4):
+        day, sign = some_day(), rng.choice([SIGN, "0009ZZ"])
+        refunds.append(Refund(books.doc(), "147", day, sign, money(3000) + D("0.01")))
+
+    def refund_line(r: Refund, amount: Decimal) -> dict[str, Any]:
+        return amadeus_line(doc=r.doc, airline=r.airline, total=-amount, staff=r.sign, trnc="RFND")
+
     # Two versions of each day's report: only the second one counts. Each also lists a ticket that
     # is in no sale (forgotten or set aside): its commission counts for nothing.
     comms: dict[str, Decimal] = {}
-    for day in sorted({m.day for m in models}):
+    for day in sorted({m.day for m in models} | {r.day for r in refunds}):
         docs = [t[0] for m in models if m.day == day for t in m.tickets]
+        back = [r for r in refunds if r.day == day]
         unsold = comm(books.doc(), "999.99")
-        books.upload(day, *(comm(doc, "77.77") for doc in docs), unsold)
+        first = [refund_line(r, D("1.11")) for r in back]
+        books.upload(day, *(comm(doc, "77.77") for doc in docs), unsold, *first)
         final = {doc: money(500) for doc in docs}
-        books.upload(day, *(comm(doc, str(amount)) for doc, amount in final.items()), unsold)
+        sold = [comm(doc, str(amount)) for doc, amount in final.items()]
+        books.upload(day, *sold, unsold, *(refund_line(r, r.amount) for r in back))
         comms.update(final)
 
     report = books.report()
-    found = expected(models, fees, comms)
+    found = expected(models, fees, comms, refunds)
     now = {k: f for k, f in found.items() if k[0] >= OCT_1}
     before = {k: f for k, f in found.items() if date(2026, 9, 13) <= k[0] < OCT_1}
     assert report.totals == sum(now.values(), Figures())
     assert report.previous_totals == sum(before.values(), Figures())
     assert report.totals.sales > 5 and report.totals.commission > 0  # not vacuous
+    assert report.totals.refunds > 2 and report.unknown.figures.refunds > 0
     assert_adds_up(report)
 
     def grouped(position: int) -> dict[str, Figures]:
         out: dict[str, Figures] = defaultdict(Figures)
         for key, figures in now.items():
-            if key[position] is not None:
+            if position != 3 or isinstance(key[3], int):
                 out[str(key[position])] += figures
         return dict(out)
 
@@ -564,6 +768,11 @@ def test_every_breakdown_adds_up_to_the_totals(books: Books, seed: int) -> None:
         (report.by_day, report.by_agent, report.by_airline, report.by_partner)
     ):
         assert {line.key: line.figures for line in lines} == grouped(position)
+    sides: dict[str, Figures] = defaultdict(Figures)
+    for key, figures in now.items():
+        sides["partner" if isinstance(key[3], int) else str(key[3])] += figures
+    shown = {line.key: line.figures for line in report.kinds if line.figures != Figures()}
+    assert shown == dict(sides)
     for line in (*report.by_day, *report.by_agent, *report.by_airline, *report.by_partner):
         for amount in (line.figures.revenue, line.figures.cost, line.figures.commission):
             assert isinstance(amount, Decimal)
@@ -685,8 +894,25 @@ def test_the_reads_of_the_report_use_their_indexes(web_db: WebDb) -> None:
                 ),
             ),
             (
+                "JOIN amadeus_lines",
+                lambda s: sales_report._refund_lines(s, a, *week),
+                (
+                    {"ix_uploads_agency_report_date"},
+                    {"ix_amadeus_lines_agency_upload_order", "uq_amadeus_lines_agency_upload_doc"},
+                ),
+            ),
+            (
+                "FROM sale_tickets",
+                lambda s: sales_report._origins(s, a, ["3940000001", "3940000002"]),
+                (
+                    {"uq_sale_tickets_agency_doc_number"},
+                    {"uq_sales_agency_id_id", "pk_sales"},
+                    {"uq_sale_versions_agency_sale_version"},
+                ),
+            ),
+            (
                 "FROM report_days",
-                lambda s: sales_report._open_days(s, a, Period(CUSTOM, *week), OCT_18),
+                lambda s: sales_report._open_days(s, a, *week, OCT_18),
                 ({"uq_report_days_agency_day"},),
             ),
         ]

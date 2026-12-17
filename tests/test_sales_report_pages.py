@@ -27,7 +27,9 @@ from tests.test_sale_pages import (
     YESTERDAY,
     accountant,
     enter,
+    form,
     make_partner,
+    post,
     set_day_status,
     text_of,
     tk,
@@ -265,14 +267,25 @@ def test_the_download_holds_what_the_page_shows(env: Env) -> None:
     ]
 
 
+def export_link(html: str) -> str:
+    href = re.search(rf'href="({EXPORT}[^"]*)"', html)
+    assert href
+    return href.group(1).replace("&amp;", "&")
+
+
 def test_the_link_downloads_the_chosen_dates(env: Env) -> None:
     c = env.manager_a()
     sell_some(env, c)
     html = c.get(f"{URL}?period=custom&start={YESTERDAY}&end={YESTERDAY}").text
-    href = re.search(rf'href="({EXPORT}[^"]*)"', html)
-    assert href
-    r = c.get(href.group(1).replace("&amp;", "&"))
+    r = c.get(export_link(html))
     assert "bilan-ventes-2026-10-17-2026-10-17-PROVISOIRE.xlsx" in r.headers["content-disposition"]
+
+
+def test_the_link_of_a_named_period_carries_its_dates(env: Env) -> None:
+    c = env.manager_a()
+    link = export_link(c.get(f"{URL}?period=week").text)
+    assert link == f"{EXPORT}?period=week&start=2026-10-12&end=2026-10-18"
+    assert c.get(link).status_code == 200
 
 
 def test_typed_text_never_becomes_a_formula(env: Env) -> None:
@@ -305,8 +318,43 @@ def test_it_is_rate_limited(
     assert [c.get(path).status_code for _ in range(3)] == [200, 200, 429]
 
 
-def test_a_cancelled_ticket_in_a_direct_sale_is_pointed_out(env: Env) -> None:
+def test_a_direct_sale_with_a_cancelled_ticket_is_to_correct_until_it_is(env: Env) -> None:
     c = env.manager_a()
-    enter(c, tk(D1), tk(D3, "500", trnc="CANX"), staff_sign=SIGN, day=TODAY)
+    sale_id = enter(c, tk(D1), tk(D3, "500", trnc="CANX"), staff_sign=SIGN, day=TODAY)
     html = c.get(f"{URL}?period=today").text
-    assert "1 vente directe contient un billet annulé" in html
+    assert "Ventes à corriger" in html and f'href="/sales/{sale_id}"' in html
+    assert "L'agent doit saisir le bon prix" in text_of(html)
+    assert [row[-1] for row in table_rows(html, "to-correct")[1:]] == [fr(24000)]
+    totals = {row[0]: row[1] for row in table_rows(html, "totals")}
+    assert totals["Ventes"] == "0" and totals["Chiffre d'affaires (P.B)"] == "0"  # out of all
+    assert 'id="by-day"' not in html
+    # the agent's way out: the sale's own edit form, the cancelled ticket removed, the price fixed
+    assert c.get(f"/sales/{sale_id}/edit").status_code == 200
+    r = post(
+        c,
+        f"/sales/{sale_id}",
+        form(tk(D1), pb="23000", version_no="1", reason="billet annulé retiré", staff_sign=SIGN),
+        via=f"/sales/{sale_id}/edit",
+    )
+    assert r.status_code == 303
+    html = c.get(f"{URL}?period=today").text
+    assert 'id="to-correct"' not in html
+    assert table_rows(html, "by-day")[-1][:4] == ["Total", "1", "1", fr(23000)]
+
+
+def test_refunds_are_shown_with_the_amadeus_amount(env: Env) -> None:
+    c = env.manager_a()
+    enter(c, tk(D1), staff_sign=SIGN, day=YESTERDAY)
+    lines = [amadeus_line(doc=D1, total="-1000", trnc="RFND")]
+    env.load(data=build_amadeus_xlsx(lines, range_raw="18OCT", current="19-OCT-2026"))
+    html = c.get(f"{URL}?period=week").text
+    totals = {row[0]: row[1] for row in table_rows(html, "totals")}
+    assert totals["Remboursements"] == "1"
+    assert totals["Montant remboursé (Amadeus)"] == fr(1000)
+    assert totals["Chiffre d'affaires (P.B)"] == fr(23000)
+    assert totals["Coût Amadeus"] == fr(20368)
+    assert totals["Profit"] == fr(2632)  # unchanged
+    assert "pas ce que le client a reçu" in text_of(html)
+    assert "Remboursé (Amadeus)" in table_rows(html, "by-day")[0]
+    sheets = workbook(c.get(export_link(html)).content)
+    assert "Remboursé (Amadeus)" in sheets["Par jour"][0]

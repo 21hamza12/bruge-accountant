@@ -42,7 +42,7 @@ from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.responses import Response
 
-from app import partner_aliases, permissions, sales
+from app import client_links, partner_aliases, permissions, sales
 from app.ai.images import MAX_IMAGE_BYTES
 from app.ai.screenshots import (
     MAX_IMAGES,
@@ -496,7 +496,10 @@ def sale_create(
     except UserError as exc:
         db.rollback()
         return form_page(db, auth, clock, form, failure=failure_for(exc, built.rows))
-    return _after_save(db, auth, clock, settings, form, created.sale.id)
+    # Saved and committed: finding its client can fail without any effect on the sale.
+    sale_id = created.sale.id
+    client_links.link_after_save(db, user.agency_id, sale_id, now)
+    return _after_save(db, auth, clock, settings, form, sale_id)
 
 
 def _propose_alias(
@@ -624,6 +627,7 @@ def sale_update(
     except UserError as exc:
         db.rollback()
         return form_page(db, auth, clock, form, sale=view, failure=failure_for(exc, built.rows))
+    client_links.link_after_save(db, user.agency_id, view.id, clock())
     return go_to(view.id)
 
 

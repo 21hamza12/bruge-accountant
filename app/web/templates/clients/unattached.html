@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import waiting_note, tickets, pager %}
+{% block title %}{{ _("Ventes sans client") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/clients">{{ _("Retour aux clients") }}</a></p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{{ waiting_note(waiting) }}
+<section class="card" aria-labelledby="un-title">
+  <h2 class="card-title" id="un-title">{{ _("Ventes sans client") }} ({{ found.total }})</h2>
+  <p class="help">{{ _("Ces ventes directes n'ont pas de nom, ou leur nom correspond à plusieurs clients ou à un client qui a un autre numéro. Rattachez chacune à son client.") }}</p>
+  {% if found.rows %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Ventes sans client (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="un-title">
+      <thead>
+        <tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billets et passagers") }}</th><th scope="col">{{ _("P.B") }}</th><th scope="col">{{ _("Paiement") }}</th><th scope="col">{{ _("Saisi sur la vente") }}</th><th scope="col">{{ _("Raison") }}</th><th scope="col">{{ _("Action") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for line in found.rows %}
+        <tr>
+          <td><a href="/sales/{{ line.sale_id }}">{{ line.day | date_fr }}</a></td>
+          <td>{{ tickets(line) }}</td>
+          <td class="num">{{ line.pb | money_fr }}</td>
+          <td>{{ payments.get(line.payment_method, line.payment_method) }}</td>
+          <td>{{ line.clt }}{% if line.ap %} <span class="num">{{ line.ap }}</span>{% endif %}</td>
+          <td>{% if line.status == "no_name" %}{{ _("Sans nom ni téléphone") }}{% elif line.status == "ambiguous" %}{{ _("Plusieurs clients possibles, ou numéro différent") }}{% else %}{{ _("À vérifier") }}{% endif %}</td>
+          <td><a class="btn" href="/clients/sales/{{ line.sale_id }}/attach">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ pager(found, "/clients/unattached") }}
+  {% else %}
+  <p class="muted">{{ _("Toutes les ventes directes ont un client.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

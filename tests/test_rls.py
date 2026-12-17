@@ -28,6 +28,8 @@ from app.models import (
     AmadeusLine,
     AuditEvent,
     ChatMessage,
+    Client,
+    ClientMerge,
     ComparisonFlag,
     ComparisonRun,
     DayAcknowledgement,
@@ -43,6 +45,7 @@ from app.models import (
     RateLimitBucket,
     ReportDay,
     Sale,
+    SaleClient,
     SaleTicket,
     SaleVersion,
     StaffSignLink,
@@ -94,6 +97,9 @@ SCOPED_MODELS: list[Any] = [
     PartnerEntryDecision,
     PartnerPayment,
     AgencyDetails,
+    Client,
+    ClientMerge,
+    SaleClient,
 ]
 
 
@@ -381,6 +387,18 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "agency_details": AgencyDetails(
             agency_id=b.agency_id, name_fr="Forged", updated_by_user_id=b.user_id
         ),
+        "clients": Client(
+            agency_id=b.agency_id, seq=99, code="CU2610-0099", name="Forged", name_key="forged"
+        ),
+        "client_merges": ClientMerge(
+            agency_id=b.agency_id,
+            merged_client_id=b.client_id,
+            kept_client_id=b.merged_client_id,
+            merged_by_user_id=b.user_id,
+        ),
+        "sale_clients": SaleClient(
+            agency_id=b.agency_id, sale_id=b.sale_id, status="no_name", sale_version=1
+        ),
         "uploads": Upload(
             agency_id=b.agency_id,
             filename="x.xlsx",
@@ -422,6 +440,9 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "partner_entry_decisions",
         "partner_payments",
         "agency_details",
+        "clients",
+        "client_merges",
+        "sale_clients",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -698,6 +719,9 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("partner_entries", {"SELECT", "INSERT"}),
         ("partner_entry_decisions", {"SELECT", "INSERT"}),
         ("partner_payments", {"SELECT", "INSERT"}),
+        ("clients", {"SELECT", "INSERT", "UPDATE"}),
+        ("client_merges", {"SELECT", "INSERT"}),
+        ("sale_clients", {"SELECT", "INSERT", "UPDATE"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:
@@ -1064,6 +1088,58 @@ def test_the_app_role_cannot_delete_partner_aliases(app_role_world: World) -> No
         bind_tenant(s, a.agency_id)
         with pytest.raises(ProgrammingError, match="permission denied"):
             s.execute(delete(PartnerAlias))
+
+
+# --- clients (migration 0021) --------------------------------------------------------
+
+
+def test_clients_of_another_agency_cannot_be_changed_or_used(world: World) -> None:
+    db, a, b = world
+    with app_session(db) as s:
+        bind_tenant(s, a.agency_id)
+        renamed = update(Client).where(Client.id == b.client_id).values(name="Volé")
+        assert affected(s.execute(renamed)) == 0
+        moved = update(SaleClient).where(SaleClient.sale_id == b.sale_id).values(sale_version=9)
+        assert affected(s.execute(moved)) == 0
+        with pytest.raises(DBAPIError):  # the composite key: a client of b is no client of a
+            s.execute(update(SaleClient).values(client_id=b.client_id))
+    for model in (Client, SaleClient):
+        with app_session(db) as s:
+            bind_tenant(s, a.agency_id)
+            with pytest.raises(DBAPIError) as info:
+                s.execute(update(model).values(agency_id=b.agency_id))
+            assert violates_rls(info.value) or "keeps its code" in str(info.value)
+
+
+def test_a_client_keeps_its_code_and_stays_merged_on_postgres(world: World) -> None:
+    db, a, _ = world
+    changes: list[tuple[int, dict[str, Any]]] = [
+        (a.client_id, {"code": "CU2610-0777"}),
+        (a.client_id, {"seq": 777}),
+        (a.merged_client_id, {"merged_into_id": None}),
+    ]
+    for client_id, values in changes:
+        with app_session(db) as s:
+            bind_tenant(s, a.agency_id)
+            with pytest.raises(DBAPIError, match="keeps its code"):
+                s.execute(update(Client).where(Client.id == client_id).values(**values))
+
+
+def test_clients_links_and_merges_are_never_deleted_nor_a_merge_changed(world: World) -> None:
+    db, a, _ = world
+    for statement in (
+        delete(Client),
+        delete(SaleClient),
+        delete(ClientMerge),
+        update(ClientMerge).values(created_at=NOW),
+    ):
+        with app_session(db) as s:
+            bind_tenant(s, a.agency_id)
+            if db.mode == "app-role":
+                with pytest.raises(ProgrammingError, match="permission denied"):
+                    s.execute(statement)
+            else:  # the owner: no policy matches
+                assert affected(s.execute(statement)) == 0
 
 
 # --- report days and sales (migration 0008) -----------------------------------------
@@ -1502,6 +1578,14 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("ai_usage", "tenant_insert", "INSERT"),
         ("chat_messages", "tenant_read", "SELECT"),
         ("chat_messages", "tenant_insert", "INSERT"),
+        ("clients", "tenant_read", "SELECT"),
+        ("clients", "tenant_insert", "INSERT"),
+        ("clients", "tenant_update", "UPDATE"),
+        ("client_merges", "tenant_read", "SELECT"),
+        ("client_merges", "tenant_insert", "INSERT"),
+        ("sale_clients", "tenant_read", "SELECT"),
+        ("sale_clients", "tenant_insert", "INSERT"),
+        ("sale_clients", "tenant_update", "UPDATE"),
         ("partner_periods", "tenant_read", "SELECT"),
         ("partner_periods", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_update", "UPDATE"),

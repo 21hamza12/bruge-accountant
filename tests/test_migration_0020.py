@@ -58,11 +58,11 @@ def _checks(url: str) -> dict[str, str]:
         engine.dispose()
 
 
-def test_0020_follows_0019_and_is_the_head() -> None:
+def test_0020_follows_0019() -> None:
     script = ScriptDirectory.from_config(alembic_config("sqlite://"))
     revision = script.get_revision("0020")
     assert revision is not None and revision.down_revision == "0019"
-    assert script.get_heads() == ["0020"]
+    assert len(script.get_heads()) == 1  # 0021 is the head now: see test_migration_0021
 
 
 def test_grants_are_unchanged() -> None:

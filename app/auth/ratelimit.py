@@ -97,6 +97,10 @@ PARTNER_OPENING_WRITE_USER = Limit("partner_opening_write_user", 60, 3600)
 AGENCY_DETAILS_WRITE_USER = Limit("agency_details_write_user", 20, 3600)
 # Reading the agency's details: a person opens the page now and then; 300 an hour per user.
 AGENCY_DETAILS_READ_USER = Limit("agency_details_read_user", 300, 3600)
+# Clients (phase G1). Reading: the lists, the searches and one client's sales.
+CLIENT_READ_USER = Limit("client_read_user", 600, 3600)
+# Attaching sales, renaming, merging: many in one sitting when the list is first cleaned up.
+CLIENT_WRITE_USER = Limit("client_write_user", 300, 3600)
 # Guesses at the current password of a logged-in account (stolen-session brute force).
 PASSWORD_CHANGE_USER = Limit("password_change_user", 5, 15 * 60)
 

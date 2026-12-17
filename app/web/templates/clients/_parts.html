@@ -1,0 +1,17 @@
+{% macro waiting_note(waiting) %}
+{% if waiting %}<p class="notice" role="status">{{ ngettext("%(num)d vente n'a pas encore été classée : rechargez la page pour continuer.", "%(num)d ventes n'ont pas encore été classées : rechargez la page pour continuer.", waiting) }}</p>{% endif %}
+{% endmacro %}
+
+{% macro tickets(line) %}
+<ul class="list-plain">{% for doc, pax in line.tickets %}<li><span class="num">{{ doc }}</span> {{ pax }}</li>{% endfor %}</ul>
+{% endmacro %}
+
+{% macro pager(found, path) %}
+{% if found.pages > 1 %}
+<nav class="actions" aria-label="{{ _('Pages') }}">
+  {% if found.number > 1 %}<a class="btn" href="{{ path }}?page={{ found.number - 1 }}">{{ _("Page précédente") }}</a>{% endif %}
+  <span class="muted">{{ _("Page %(number)d sur %(pages)d", number=found.number, pages=found.pages) }}</span>
+  {% if found.number < found.pages %}<a class="btn" href="{{ path }}?page={{ found.number + 1 }}">{{ _("Page suivante") }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}

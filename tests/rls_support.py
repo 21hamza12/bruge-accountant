@@ -16,6 +16,8 @@ from app.models import (
     AiUsage,
     AuditEvent,
     ChatMessage,
+    Client,
+    ClientMerge,
     ComparisonFlag,
     ComparisonRun,
     DayAcknowledgement,
@@ -30,6 +32,7 @@ from app.models import (
     PartnerPeriod,
     ReportDay,
     Sale,
+    SaleClient,
     SaleTicket,
     SaleVersion,
     StaffSignLink,
@@ -63,6 +66,8 @@ class Tenant:
     flag_id: int = 0  # the flag of that run (it also has a decision)
     period_id: int = 0  # an open partner period (phase F, ``ledger=True``)
     entry_id: int = 0  # an AJUSTEMENT still waiting for its decision (another one has one)
+    client_id: int = 0  # the client kept (phase G1, ``ledger=True``); the seeded sale is its own
+    merged_client_id: int = 0  # the client merged into it
 
 
 def seed_tenant(
@@ -79,7 +84,8 @@ def seed_tenant(
     """One agency with a row in every agency-scoped table, written through its own tenant
     (``ai=False`` leaves out the phase D tables, for a database older than migration 0014;
     ``chat=False`` leaves out the chat, older than 0015; it follows ``ai`` by default;
-    ``ledger=True`` adds the partner account tables of 0017 and the agency details of 0018, off
+    ``ledger=True`` adds the partner account tables of 0017, the agency details of 0018 and the
+    clients of 0021, off
     by default so the tests of the
     older migrations can keep seeding at their own revision)."""
     chat = ai if chat is None else chat
@@ -147,9 +153,10 @@ def seed_tenant(
             period_id, entry_id = (
                 _seed_ledger(s, agency_id, user.id, partner.id) if ledger else (0, 0)
             )
+            clients = _seed_clients(s, agency_id, user.id, sale_id) if ledger else (0, 0)
             return Tenant(
                 agency_id, slug, phone, token_hash, user.id, partner.id, day_id, sale_id,
-                run_id, upload_id, flag_id, period_id, entry_id,
+                run_id, upload_id, flag_id, period_id, entry_id, *clients,
             )  # fmt: skip
     finally:
         engine.dispose()
@@ -343,6 +350,32 @@ def _seed_ledger(s: Session, agency_id: int, user_id: int, partner_id: int) -> t
     )
     s.commit()
     return period.id, pending.id
+
+
+def _seed_clients(s: Session, agency_id: int, user_id: int, sale_id: int) -> tuple[int, int]:
+    """Phase G1: a client holding the seeded sale, and another one merged into it."""
+    kept, merged = (
+        Client(agency_id=agency_id, seq=n, code=f"CU2610-{n:04d}", name=name, name_key=name.lower())
+        for n, name in ((1, "Client Un"), (2, "Client Deux"))
+    )
+    s.add_all([kept, merged])
+    s.commit()
+    merged.merged_into_id = kept.id
+    s.add(
+        ClientMerge(
+            agency_id=agency_id,
+            merged_client_id=merged.id,
+            kept_client_id=kept.id,
+            merged_by_user_id=user_id,
+        )
+    )
+    s.add(
+        SaleClient(
+            agency_id=agency_id, sale_id=sale_id, client_id=kept.id, status="linked", sale_version=1
+        )
+    )
+    s.commit()
+    return kept.id, merged.id
 
 
 def insert_unscoped_audit_event(session: Session, event_type: str = "login_failed") -> None:

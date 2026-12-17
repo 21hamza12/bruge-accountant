@@ -83,6 +83,11 @@ GRANTS = {
     # Phase F3 (migration 0018). The agency's details: one row, saved again by the manager (an
     # UPDATE of the tenant's own row); never deleted.
     "agency_details": "SELECT, INSERT, UPDATE",
+    # Phase G1 (migration 0021). A client and the link of a sale change in place and are never
+    # deleted (a client's code is never reused); a merge is append-only.
+    "clients": "SELECT, INSERT, UPDATE",
+    "client_merges": "SELECT, INSERT",
+    "sale_clients": "SELECT, INSERT, UPDATE",
 }
 # The tables migration 0003 grants on, frozen. 0003 passes this to ``apply_grants`` instead of
 # relying on GRANTS, which later phases extend: a fresh ``alembic upgrade head`` runs 0003 before

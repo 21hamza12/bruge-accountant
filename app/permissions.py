@@ -31,6 +31,12 @@ def can_manage_partners(user: User) -> bool:
     return user.role in _MANAGER_OR_ACCOUNTANT
 
 
+def can_manage_clients(user: User) -> bool:
+    """« Clients » (phase G): read the clients and their sales, attach a sale, rename, merge:
+    manager and accountant. Agents see nothing of it."""
+    return user.role in _MANAGER_OR_ACCOUNTANT
+
+
 def can_validate_money(user: User) -> bool:
     return user.role in _MANAGER_OR_ACCOUNTANT
 

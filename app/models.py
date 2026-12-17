@@ -1701,3 +1701,186 @@ class AgencyDetails(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
+
+
+# --- Phase G1: clients (migration 0021) -----------------------------------------------------
+
+LINK_LINKED = "linked"  # the sale belongs to ``client_id``
+LINK_AMBIGUOUS = "ambiguous"  # several clients fit, or the same name with another phone
+LINK_NO_NAME = "no_name"  # « CLIENT » without a phone (decision 25)
+LINK_NOT_DIRECT = "not_direct"  # a partner sale: it belongs to the partner's account
+LINK_FAILED = "failed"  # the matching raised an error: shown to the accountant, never lost
+LINK_STATUSES = (LINK_LINKED, LINK_AMBIGUOUS, LINK_NO_NAME, LINK_NOT_DIRECT, LINK_FAILED)
+MAX_CLIENT_NAME = 120
+MAX_CLIENT_KEY = 480  # NFKC + casefold can expand a name
+
+
+class Client(Base):
+    """A person or a company that buys directly from the agency (a partner is not one).
+
+    Written only by ``app/client_links.py`` (automatic) and ``app/clients.py`` (a person), under
+    the agency's advisory lock. Never deleted, and ``code`` never changes, so a code is never
+    reused. ``merged_into_id`` NULL means active. A merged client points straight at the client
+    kept, which is always active itself (a later merge re-points it), so « everything of client
+    X » is the rows whose ``client_id`` is X or a client merged into X: one level, never a chain.
+    That is how sales are read, and how payments and invoices (G2, G3), which are append-only,
+    can keep the client id they were written with.
+
+    ``edited_by_user_id`` is the person who last set the name or the phone; NULL while the record
+    only holds what a sale said."""
+
+    __tablename__ = "clients"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_clients_agency_id_id"),
+        UniqueConstraint("agency_id", "seq", name="uq_clients_agency_seq"),
+        UniqueConstraint("agency_id", "code", name="uq_clients_agency_code"),
+        ForeignKeyConstraint(
+            ["agency_id", "merged_into_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_clients_agency_merged_into",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "edited_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_clients_agency_edited_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("seq >= 1", name="seq_positive"),
+        CheckConstraint(
+            "substr(code, 1, 2) = 'CU' AND length(code) BETWEEN 11 AND 24", name="code_format"
+        ),
+        CheckConstraint("length(trim(name)) >= 1", name="name_nonempty"),
+        CheckConstraint("name_key <> ''", name="name_key_nonempty"),
+        CheckConstraint(f"phone IS NULL OR ({PHONE_E164_CHECK})", name="phone_e164"),
+        CheckConstraint("merged_into_id IS NULL OR merged_into_id <> id", name="not_into_itself"),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        Index("ix_clients_agency_name_key", "agency_id", "name_key"),
+        Index("ix_clients_agency_phone", "agency_id", "phone"),
+        Index("ix_clients_agency_merged_into", "agency_id", "merged_into_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    seq: Mapped[int] = mapped_column(Integer)
+    code: Mapped[str] = mapped_column(String(24))
+    name: Mapped[str] = mapped_column(String(MAX_CLIENT_NAME))
+    name_key: Mapped[str] = mapped_column(String(MAX_CLIENT_KEY))
+    phone: Mapped[str | None] = mapped_column(String(20))
+    merged_into_id: Mapped[int | None] = mapped_column(BigIntType)
+    edited_by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
+    )
+
+
+# One active client per phone; a client merged into another keeps the phone it had.
+Index(
+    "ix_clients_one_active_phone",
+    Client.agency_id,
+    Client.phone,
+    unique=True,
+    sqlite_where=and_(Client.phone.is_not(None), Client.merged_into_id.is_(None)),
+    postgresql_where=and_(Client.phone.is_not(None), Client.merged_into_id.is_(None)),
+)
+Index(
+    "ix_clients_request_key",
+    Client.agency_id,
+    Client.request_key,
+    unique=True,
+    sqlite_where=Client.request_key.is_not(None),
+    postgresql_where=Client.request_key.is_not(None),
+)
+
+
+class ClientMerge(Base):
+    """Append-only: which client was merged into which, by whom, when. ``Client.merged_into_id``
+    follows later merges; this row keeps the decision as it was made."""
+
+    __tablename__ = "client_merges"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "merged_client_id", name="uq_client_merges_agency_merged"),
+        ForeignKeyConstraint(
+            ["agency_id", "merged_client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_merges_agency_merged",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "kept_client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_merges_agency_kept",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "merged_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_merges_agency_merged_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("merged_client_id <> kept_client_id", name="two_clients"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    merged_client_id: Mapped[int] = mapped_column(BigIntType)
+    kept_client_id: Mapped[int] = mapped_column(BigIntType)
+    merged_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+class SaleClient(Base):
+    """Which client a sale belongs to: at most one row per sale, beside the append-only versions.
+
+    ``sale_version`` is the version of the sale the row was settled for. A row that is missing or
+    behind ``sales.current_version`` is simply work to do (``client_links.sync_sales``): that is
+    how the sales stored before this table, and every later change, are picked up.
+    ``chosen_by_user_id`` is set when a person attached the sale; the automatic matching then
+    leaves it alone while the sale stays direct. ``client_id`` is the client it was attached to,
+    even after that client was merged into another one."""
+
+    __tablename__ = "sale_clients"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sales.agency_id", "sales.id"],
+            name="fk_sale_clients_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_sale_clients_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "chosen_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_sale_clients_agency_chosen_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in_list("status", LINK_STATUSES), name="status"),
+        CheckConstraint("(status = 'linked') = (client_id IS NOT NULL)", name="client_iff_linked"),
+        CheckConstraint("chosen_by_user_id IS NULL OR status = 'linked'", name="chosen_is_linked"),
+        CheckConstraint("sale_version >= 0", name="sale_version_nonneg"),
+        Index("ix_sale_clients_agency_client", "agency_id", "client_id"),
+        Index("ix_sale_clients_agency_status", "agency_id", "status"),
+    )
+
+    agency_id: Mapped[int] = mapped_column(
+        ForeignKey("agencies.id", ondelete="RESTRICT"), primary_key=True
+    )
+    sale_id: Mapped[int] = mapped_column(BigIntType, primary_key=True, autoincrement=False)
+    client_id: Mapped[int | None] = mapped_column(BigIntType)
+    status: Mapped[str] = mapped_column(String(12))
+    sale_version: Mapped[int] = mapped_column(Integer)
+    chosen_by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
+    )

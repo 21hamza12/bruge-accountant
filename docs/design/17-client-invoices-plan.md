@@ -79,3 +79,43 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 | **G3** | Invoices: pick a client, pick the tickets, create, print, credit note | the example invoice |
 | **G4** | « Factures impayées », « Situation de client », due-soon and overdue alerts, prepared reminders, chat lookups | – |
 | **G5** | Switch-over: the unpaid invoices of the old software, entered once per client | the list, on that day |
+
+## 5. G1 as built (17 Dec 2026)
+
+Migration `0021` (three tables), the matching `app/client_links.py`, the person's side
+`app/clients.py`, the pages `app/web/routes/clients.py` (`/clients`), one new check
+`permissions.can_manage_clients` (manager, accountant). Tests: `tests/test_client_links.py`,
+`tests/test_clients.py`, `tests/test_client_pages.py`, `tests/test_migration_0021.py`, and on
+Postgres only `tests/test_clients_postgres.py` and the client cases of `tests/test_rls.py`.
+
+- **Tables.** `clients` (code `CU<yymm>-<seq>`, `seq` one running number per agency, both unique
+  per agency; `merged_into_id` NULL = active; one active client per phone), `client_merges`
+  (append-only), `sale_clients` (one row per sale: the client, a status, and the sale version it
+  was settled for). The sale versions are not touched: CLT and AP stay as typed. Nothing is ever
+  deleted; a trigger keeps a client's id, agency, `seq`, `code` and `created_at`, and refuses an
+  un-merge. FORCE RLS on all three, `GRANTS` extended.
+- **Matching.** Phone first; then the exact normalised name (NFKC, case and spaces ignored) when
+  one client has it and no phone conflicts; else a new client. Several clients with that name, or
+  the same name with another phone: `ambiguous`, listed in « Ventes sans client ». « CLIENT »
+  without a phone: `no_name`, never matched, never a client; with a phone, only the phone counts.
+  A partner sale: `not_direct`. A matching that raises: `failed`, listed too.
+- **Existing sales, and every change.** A sale whose `sale_clients` row is missing or behind
+  `sales.current_version` is work to do. The migration reads no sale (it takes the same time
+  whatever the data). `sync_sales` settles such sales in batches of 100, each batch one short
+  transaction under the agency's advisory lock: right after a sale is saved on the form (that sale
+  only, after its own commit), and when a « Clients » page is opened (up to 5 batches; the page
+  says how many are still waiting). Repeating it is harmless. Edits, a switch direct/partner and a
+  day move all bump the version, whoever made them, so they are picked up the same way. A price
+  or day change keeps the client; a new name or phone is matched again (a client made by that one
+  sale only is corrected in place). A link chosen by a person stays unless the sale stops being
+  direct. A void keeps the link; every list counts active sales only.
+- **Locks.** One advisory lock per agency (namespace 170021), always the first lock of its
+  transaction, never asked for by a transaction holding a report-day, sale or partner lock. After
+  a save it is only tried (`pg_try_advisory_xact_lock`): an agent never waits; a sale that lost the
+  race is settled by the next sweep. Two sales of the same new client therefore give one client.
+- **Merge.** Recorded in `client_merges`; the merged client points at the kept one (clients merged
+  into it earlier are re-pointed, so it is one level deep); links are not rewritten, they are read
+  through `merged_into_id`. Its code is never reused. G2 and G3 can keep the client id they were
+  written with: « everything of client X » is X and the clients merged into X.
+- **Privacy.** Searches are POSTs; URLs carry ids and fixed words; logs and audit details carry ids,
+  codes and field names only. No cost and no profit on any client page.

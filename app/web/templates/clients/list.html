@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import waiting_note, pager %}
+{% block title %}{{ _("Clients") }}{% endblock %}
+{% block content %}
+{{ waiting_note(waiting) }}
+<section class="card" aria-labelledby="clients-title">
+  <h2 class="card-title" id="clients-title">{{ _("Clients") }}</h2>
+  <p class="help">{{ _("Les clients des ventes directes, créés à partir des ventes. Les partenaires ont leur propre compte.") }}</p>
+  <div class="actions">
+    <a class="btn" href="/clients/unattached">{{ _("Ventes sans client") }} ({{ unattached }})</a>
+  </div>
+  <form class="form" method="post" action="/clients/search" role="search">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="q">{{ _("Rechercher par nom, téléphone ou code") }}</label>
+      <input id="q" name="q" type="search" maxlength="120" autocomplete="off" value="{{ query }}">
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit">{{ _("Rechercher") }}</button>
+      {% if query %}<a class="btn" href="/clients">{{ _("Tous les clients") }}</a>{% endif %}
+    </div>
+  </form>
+  {% if found.rows %}
+  <p class="muted" role="status">{{ ngettext("%(num)d client", "%(num)d clients", found.total) }}</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Clients (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="clients-title">
+      <thead>
+        <tr><th scope="col">{{ _("Nom") }}</th><th scope="col">{{ _("Code") }}</th><th scope="col">{{ _("Téléphone") }}</th><th scope="col">{{ _("Ventes") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for row in found.rows %}
+        <tr>
+          <td><a href="/clients/{{ row.client.id }}">{{ row.client.name }}</a></td>
+          <td class="num">{{ row.client.code }}</td>
+          <td class="num">{{ row.client.phone or "-" }}</td>
+          <td class="num">{{ row.sale_count }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if query and found.pages > 1 %}
+  <form class="actions" method="post" action="/clients/search">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="q" value="{{ query }}">
+    {% if found.number > 1 %}<button class="btn" type="submit" name="page" value="{{ found.number - 1 }}">{{ _("Page précédente") }}</button>{% endif %}
+    <span class="muted">{{ _("Page %(number)d sur %(pages)d", number=found.number, pages=found.pages) }}</span>
+    {% if found.number < found.pages %}<button class="btn" type="submit" name="page" value="{{ found.number + 1 }}">{{ _("Page suivante") }}</button>{% endif %}
+  </form>
+  {% else %}
+  {{ pager(found, "/clients") }}
+  {% endif %}
+  {% elif query %}
+  <p class="muted" role="status">{{ _("Aucun client ne correspond à cette recherche.") }}</p>
+  {% else %}
+  <p class="muted">{{ _("Aucun client pour le moment.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

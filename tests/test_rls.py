@@ -29,9 +29,14 @@ from app.models import (
     AuditEvent,
     ChatMessage,
     Client,
+    ClientAccountDecision,
     ClientAlias,
     ClientAliasEvent,
     ClientMerge,
+    ClientPayment,
+    ClientPaymentCancellation,
+    ClientPaymentChoice,
+    ClientRefund,
     ComparisonFlag,
     ComparisonRun,
     DayAcknowledgement,
@@ -427,6 +432,42 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
             action="forgotten",
             by_user_id=b.user_id,
         ),
+        # Phase G2: the RLS check refuses the row before any foreign key is looked at, so the
+        # ids of the rows they point at need not exist.
+        "client_payments": ClientPayment(
+            agency_id=b.agency_id,
+            seq=99,
+            number="RG2610-0099",
+            client_id=b.client_id,
+            paid_on=date(2026, 10, 18),
+            amount=Decimal("1.00"),
+            method="cash",
+            received_by_user_id=b.user_id,
+            recorded_by_user_id=b.user_id,
+        ),
+        "client_payment_choices": ClientPaymentChoice(
+            agency_id=b.agency_id, payment_id=1, sale_id=b.sale_id
+        ),
+        "client_refunds": ClientRefund(
+            agency_id=b.agency_id,
+            client_id=b.client_id,
+            refunded_on=date(2026, 10, 18),
+            amount=Decimal("1.00"),
+            method="cash",
+            reason="forged refund",
+            needs_approval=True,
+            created_by_user_id=b.user_id,
+        ),
+        "client_payment_cancellations": ClientPaymentCancellation(
+            agency_id=b.agency_id,
+            payment_id=1,
+            reason="forged cancel",
+            needs_approval=True,
+            created_by_user_id=b.user_id,
+        ),
+        "client_account_decisions": ClientAccountDecision(
+            agency_id=b.agency_id, refund_id=1, decision="approve", decided_by_user_id=b.user_id
+        ),
         "uploads": Upload(
             agency_id=b.agency_id,
             filename="x.xlsx",
@@ -474,6 +515,11 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "client_aliases",
         "sale_client_events",
         "client_alias_events",
+        "client_payments",
+        "client_payment_choices",
+        "client_refunds",
+        "client_payment_cancellations",
+        "client_account_decisions",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -756,6 +802,11 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("client_aliases", {"SELECT", "INSERT", "UPDATE"}),
         ("sale_client_events", {"SELECT", "INSERT"}),
         ("client_alias_events", {"SELECT", "INSERT"}),
+        ("client_payments", {"SELECT", "INSERT"}),
+        ("client_payment_choices", {"SELECT", "INSERT", "UPDATE"}),
+        ("client_refunds", {"SELECT", "INSERT"}),
+        ("client_payment_cancellations", {"SELECT", "INSERT"}),
+        ("client_account_decisions", {"SELECT", "INSERT"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:

@@ -34,7 +34,8 @@
     </div>
     <div class="field">
       <label for="reason">{{ _("Motif") }}</label>
-      <input id="reason" name="reason" type="text" required minlength="5" maxlength="500" value="{{ form.reason or '' }}"{% if error %} aria-describedby="form-error"{% endif %}>
+      <input id="reason" name="reason" type="text" required minlength="5" maxlength="500" value="{{ form.reason or '' }}" aria-describedby="reason-help{% if error %} form-error{% endif %}">
+      <p class="help" id="reason-help">{{ _("Ce motif est imprimé sur le relevé Excel envoyé au partenaire.") }}</p>
     </div>
     <button class="btn btn-primary" type="submit">{{ _("Ajouter la ligne") }}</button>
   </form>

@@ -113,7 +113,13 @@ from app.models import (
     User,
 )
 from app.parsing.amadeus import clean_text
-from app.partner_accounts import PartnerSaleLine, partner_sale_lines, partner_sale_lines_many
+from app.partner_accounts import (
+    PartnerSaleLine,
+    partner_sale_lines,
+    partner_sale_lines_many,
+    report_seq_numbers,
+    seq_of,
+)
 from app.partner_ledger import (
     ALERT_DUE_SOON,
     ALERT_NONE,
@@ -1310,8 +1316,10 @@ def _snapshot(
     sale_lines: Iterable[PartnerSaleLine],
     entries: Iterable[EntryView],
     payments: Iterable[PartnerPayment],
+    seq_numbers: dict[tuple[date, str], str],
 ) -> dict[str, Any]:
-    """Every line of the period as it is sent to the partner (money as text)."""
+    """Every line of the period as it is sent to the partner (money as text). ``staff_sign`` and
+    ``seq_no`` ("" when the report has none) are only in the snapshots written since G0."""
     return {
         "request_key": key,
         "opening": _money_text(totals.opening),
@@ -1327,7 +1335,11 @@ def _snapshot(
                 "fee": _money_text(line.fee),
                 "cost_total": _money_text(line.cost_total),
                 "pb": _money_text(line.pb),
-                "tickets": [ticket_json(t) for t in line.tickets],
+                "staff_sign": line.staff_sign,
+                "tickets": [
+                    {**ticket_json(t), "seq_no": seq_of(seq_numbers, line.day, t)}
+                    for t in line.tickets
+                ],
             }
             for line in sale_lines
         ],
@@ -1457,7 +1469,8 @@ def close_period(
     )
     if totals.pending:
         raise AccountConflict(LINES_PENDING)
-    snapshot = _snapshot(key, totals, sale_lines, entries, payments)
+    seq_numbers = report_seq_numbers(db, agency_id, sale_lines)
+    snapshot = _snapshot(key, totals, sale_lines, entries, payments, seq_numbers)
     try:
         with db.begin_nested():
             result = db.execute(

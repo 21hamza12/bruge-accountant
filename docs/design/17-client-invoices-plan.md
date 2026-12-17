@@ -82,3 +82,54 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 | **G4** | « Factures impayées », « Situation de client », due-soon and overdue alerts, prepared reminders, chat lookups | – |
 | **G0** | The agencies' Excel invoice in the layout they know: one tab per month, the two halves side by side, the same columns, the totals box and the payments with « Solde net ». Replaces the layout of slice F3; the figures and the frozen periods do not change | the owner's OK on the sample |
 | **G5** | Switch-over: the unpaid invoices of the old software, entered once per client | the list, on that day |
+
+## G0 as built (17 Dec 2026)
+
+The owner: « their invoice is the one that is an excel sheet »; on the sample (invented data,
+`intake/`, never committed): « yes it looks right ». Code: `app/partner_statement.py` (the
+workbook), `report_seq_numbers` in `app/partner_accounts.py`, `_snapshot` in `app/partner_book.py`.
+Tests: `tests/test_partner_statement.py`. No migration: the new fields live in the snapshot JSON.
+
+- **One tab per month** (« JAN » … « DEC »), title « <agency> — Compte : <partner> — <Mois année> ».
+  Each half is a block: its title (« Du 1 au 15 octobre », « — PROVISOIRE » for an open half),
+  the ticket table (DATE, SEQ NO, A/L, DOC NM, TOTAL DOC, PAX NAME, AS, TRNC, RLOC, Frais BRG,
+  P.T) with its « Total » row, then two columns further the box TT PT / TT DOC and the ledger
+  (Date, Credit, Debit; « Solde précédent », the payments with their method and reference, Total,
+  Solde, « Solde net », the sentence). The second block starts 19 columns after the first, as in
+  the sample. Colours, number formats (`#,##0`, `#,##0.00` when there are cents) and `d-mmm`
+  dates are the sample's.
+- **Which halves:** the first half's file has the left block only; the second half's file has
+  both, the first on the left. A half the account does not have (an account that starts on the
+  16th) is left out and the other takes the left place. The second half must open on the first
+  one's closing balance, or nothing is printed (`StatementError`, the 409 page).
+- **Figures unchanged:** a closed half still comes only from its frozen row and snapshot, checked
+  to add up; only the snapshots of the halves printed are read (one or two queries by id). An open
+  half is live. File name, audit event, permission and rate limit are F3's; the file name and the
+  audit event follow the half asked for (the right-hand one).
+- **Signs, the partners' way:** « Solde précédent » is in Debit (a credit in the partner's favour
+  is a negative debit), « Solde » = payments − previous balance, « Solde net » = Solde − TT PT,
+  i.e. minus the application's balance: negative when the partner owes. The last line: « Reste à
+  payer à <agency> : … MRU », « Crédit en faveur de <partner> : … MRU » or « Compte soldé ». The
+  agency is the French name of « Coordonnées de l'agence », else `agencies.name`. The other
+  details (address, NIF, bank, wallets) are not on this sheet any more; the details page says so.
+- **Manual lines** are rows of the ticket table after the tickets: date, the label under PAX NAME
+  (« Pénalité compagnie (ADM) : <reason> », « Remboursement … », « Frais de changement : … », a
+  correction's own text), the kind's code under TRNC, the signed amount under TOTAL DOC and P.T,
+  no fee. So TT DOC = Σ TOTAL DOC (lines included), Frais BRG total = Σ fees, TT PT = TT DOC +
+  fees, as in the sample. A rejected or still pending line is not printed at all (the totals never
+  counted it).
+- **SEQ NO and AS:** AS is the sale's agent sign; SEQ NO is the SEQ NO of the ticket's line in the
+  latest Amadeus report uploaded for the sale's day (`report_seq_numbers`, one query; an identical
+  re-upload is followed to the upload holding the lines). A ticket the report does not hold, or
+  holds only as RFND/CANX, has a blank SEQ NO. A close since G0 writes `staff_sign` per sale and
+  `seq_no` per ticket into the snapshot; an open half reads them live. A snapshot closed before G0
+  has neither: those cells stay blank, never filled from live data.
+- **Unchanged guards:** every typed text goes through `clean_text` then `neutralise` and is a
+  string cell; a typed part joined into a longer text (the title, the payment note, the label, the
+  sentence) is cleaned on its own first. Amounts are `Decimal`, dates real dates, nothing is a
+  formula.
+- **Size and printing:** tested with 200 tickets and 30 payments in a half. Landscape A4, one page
+  wide, as many pages long as needed, rows 1–4 repeated on each page.
+
+Only Postgres on GitHub can verify: the `report_seq_numbers` query under FORCE RLS (it also
+filters on the agency explicitly), and the close writing the new snapshot fields there.

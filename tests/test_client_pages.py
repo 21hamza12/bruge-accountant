@@ -364,7 +364,13 @@ def test_a_group_is_confirmed_in_one_click_and_remembered(env: Env) -> None:
         assert sorted(int(v.split(":")[0]) for v in seen) == sorted(waiting)
         done = c.post(
             "/clients/unattached/attach",
-            data={"csrf_token": csrf_for(c, "/clients"), "client_id": str(esma), "sale": seen},
+            data={
+                "csrf_token": csrf_for(c, "/clients"),
+                "client_id": str(esma),
+                "sale": seen,
+                "status": hidden(page, "status"),
+                "remember": "1",
+            },  # fmt: skip
             follow_redirects=False,
         )
         assert done.status_code == 303 and done.headers["location"].endswith("fait=groupe")
@@ -387,7 +393,7 @@ def test_a_group_that_changed_meanwhile_is_left_out(env: Env) -> None:
         done = c.post(
             "/clients/unattached/attach",
             data={"csrf_token": csrf_for(c, "/clients"), "client_id": str(esma),
-                  "sale": f"{sale}:9"},
+                  "sale": f"{sale}:9", "status": "same_phone"},
             follow_redirects=False,
         )  # fmt: skip
         assert done.headers["location"].endswith("fait=partiel")
@@ -411,7 +417,63 @@ def test_attaching_by_hand_changes_the_record_only_when_asked(env: Env) -> None:
     assert event.details["fields"] == ["phone"] and P2 not in str(event.details)
 
 
-# --- undoing a confirmation (review 3) ------------------------------------------------------
+# --- groups only where one click is safe; undoing a confirmation (review 3) -----------------
+
+
+def test_only_the_same_phone_and_the_same_name_come_with_a_group_button(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    store(env, sale_data("CLIENT", P1), sale_data("CLIENT", P1))  # no name, ESMA suggested
+    with accountant(env) as c:
+        text = html.unescape(c.get("/clients/unattached").text)
+        assert "Sans nom ; même téléphone que ESMA" in text
+        assert "Rattacher les 2 ventes" not in text and 'name="status"' not in text
+        assert "Ces ventes se vérifient une par une." in text
+        seen = [f"{s.sale_id}:1" for s in rows(env, SaleClient) if s.status == "no_name"]
+        esma = clients_of(env)["ESMA"]
+        refused = c.post(
+            "/clients/unattached/attach",
+            data={"csrf_token": csrf_for(c, "/clients"), "client_id": str(esma), "sale": seen,
+                  "status": "no_name"},
+            follow_redirects=False,
+        )  # fmt: skip
+        assert refused.status_code == 400 and "une par une" in html.unescape(refused.text)
+    assert all(s.client_id is None for s in rows(env, SaleClient) if s.status != "linked")
+
+
+def test_a_group_click_remembers_the_pair_only_when_the_box_is_ticked(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    store(env, sale_data("ESMAA", P1))
+    with accountant(env) as c:
+        page = c.get("/clients/unattached").text
+        assert 'name="remember"' in page and "checked" not in page.split('name="remember"')[1][:40]
+        done = c.post(
+            "/clients/unattached/attach",
+            data={"csrf_token": csrf_for(c, "/clients"), "client_id": hidden(page, "client_id"),
+                  "sale": hidden(page, "sale"), "status": hidden(page, "status")},
+            follow_redirects=False,
+        )  # fmt: skip
+        assert done.headers["location"].endswith("fait=groupe")
+    assert rows(env, ClientAlias) == []
+    [later] = store(env, sale_data("ESMAA", P1))
+    with env.as_user(ACCOUNTANT_PHONE, PASSWORD_S) as c:
+        c.get("/clients")
+    assert next(x for x in rows(env, SaleClient) if x.sale_id == later).status == "same_phone"
+
+
+def test_a_group_whose_sales_no_longer_wait_for_that_reason_is_left_out(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    [sale] = store(env, sale_data("ESMAA", P1))
+    with accountant(env) as c:
+        page = c.get("/clients/unattached").text
+        esma = hidden(page, "client_id")
+        done = c.post(
+            "/clients/unattached/attach",
+            data={"csrf_token": csrf_for(c, "/clients"), "client_id": esma,
+                  "sale": hidden(page, "sale"), "status": "same_name"},  # not what was shown
+            follow_redirects=False,
+        )  # fmt: skip
+        assert done.headers["location"].endswith("fait=partiel")
+    assert next(x for x in rows(env, SaleClient) if x.sale_id == sale).client_id is None
 
 
 def test_a_remembered_name_is_forgotten_and_a_sale_detached_from_the_client_page(

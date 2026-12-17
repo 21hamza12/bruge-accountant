@@ -14,13 +14,17 @@
   <section class="card" aria-labelledby="{{ gid }}">
     <h3 class="card-title" id="{{ gid }}">{{ group.name }}{% if group.phone %} <span class="num">{{ group.phone }}</span>{% endif %} : {{ ngettext("%(num)d vente", "%(num)d ventes", group.total) }}</h3>
     <p>{{ reason(group.status, group.suggestion.client if group.suggestion else none) }}</p>
-    {% if group.suggestion and group.lines %}
+    {% if group.groupable %}
     <form class="inline-form" method="post" action="/clients/unattached/attach">
       {% include "_csrf.html" %}
       <input type="hidden" name="client_id" value="{{ group.suggestion.client.id }}">
+      <input type="hidden" name="status" value="{{ group.status }}">
       {% for line in group.lines %}<input type="hidden" name="sale" value="{{ line.sale_id }}:{{ line.version_no }}">{% endfor %}
+      {% if group.phone %}<div class="field-check"><input id="{{ gid }}-remember" name="remember" type="checkbox" value="1"><label for="{{ gid }}-remember">{{ _("Retenir ce nom et ce numéro : les prochaines ventes iront toutes seules à ce client") }}</label></div>{% endif %}
       <button class="btn btn-primary" type="submit">{{ ngettext("Rattacher cette vente à %(name)s (%(code)s)", "Rattacher les %(num)d ventes à %(name)s (%(code)s)", group.lines | length, name=group.suggestion.client.name, code=group.suggestion.client.code) }}</button>
     </form>
+    {% elif group.lines | length > 1 %}
+    <p class="muted">{{ _("Ces ventes se vérifient une par une.") }}</p>
     {% endif %}
     {% if group.total > group.lines | length %}<p class="muted">{{ _("Les %(num)d suivantes viendront ensuite.", num=group.total - group.lines | length) }}</p>{% endif %}
     <div class="table-wrap" tabindex="0" role="region" aria-labelledby="{{ gid }}">

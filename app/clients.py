@@ -20,7 +20,9 @@ naming that client's code (merge them, or leave the phone out).
 name is a choice on the form, audited by field name. A confirmed pair (name, phone) is
 remembered (``client_links.remember_pair``), so the next sale saying it goes to that client.
 « Ventes sans client » comes in groups: one reason, one suggested client and one name and phone,
-the likeliest first, each confirmed in one click (``attach_sales``, the count on the button).
+the likeliest first. Only « même téléphone » and « même nom » are confirmed in one click
+(``attach_sales``, the count on the button), and the pair is then remembered only when the
+person ticks it; the others are settled sale by sale.
 
 **Undoing.** A remembered name is listed on the client's page and can be forgotten
 (``forget_name``); a sale can be put back to be checked (``detach_sale``). Renaming remembers the
@@ -108,6 +110,7 @@ STALE_SALE = "La vente a changé entre-temps : vérifiez-la et recommencez."
 CLIENT_MERGED = "Ce client a été fusionné avec un autre : rechargez la page."
 SAME_CLIENT = "Choisissez deux clients différents."
 KEY_REUSED = "Ce formulaire a déjà servi : rechargez la page et recommencez."
+NOT_GROUPABLE = "Ces ventes se vérifient une par une : ouvrez chacune d'elles."
 NAME_NOT_FOUND = "Ce nom retenu n'existe plus : rechargez la page."
 NOT_ATTACHED = "Cette vente n'est rattachée à aucun client."
 
@@ -729,19 +732,27 @@ def attach_sales(
     client_id: int,
     seen: Sequence[tuple[int, int]],
     *,
+    status: str,
+    remember: bool = False,
     now: datetime,
     ip: str | None = None,
 ) -> tuple[int, int]:
-    """Confirm a group of « Ventes sans client » for one client in one click: ``seen`` is the
-    (sale id, version) the page showed, at most ``MAX_BULK``. A sale that changed, or got a
-    client meanwhile, is left out. Returns (attached, left out)."""
+    """Confirm a group of « Ventes sans client » for one client in one click. The post carries
+    what the page showed: ``status`` (« même téléphone » or « même nom » only, the others are
+    settled sale by sale), the suggested ``client_id``, and ``seen``, the (sale id, version) of
+    at most ``MAX_BULK`` sales. A sale that changed, got a client, or no longer waits for that
+    reason, that suggestion and the same name and phone as the others, is left out. The pair is
+    remembered only when the person ticked it (``remember``). Returns (attached, left out)."""
     _require(db, actor, "attach_sale", now, ip)
+    if status not in LINK_GROUPABLE:
+        raise ClientError(NOT_GROUPABLE)
     if not seen:
         raise ClientError(NOTHING_CHOSEN)
     agency_id = actor.agency_id
     client_links.lock_clients(db, agency_id)
     client = _active(db, agency_id, client_id)
     done = skipped = 0
+    pair: tuple[str | None, str | None] | None = None
     for sale_id, version_no in list(dict.fromkeys(seen))[:MAX_BULK]:
         try:
             version, current = _sale_to_attach(db, agency_id, sale_id)
@@ -749,7 +760,18 @@ def attach_sales(
         except ClientError:
             skipped += 1
             continue
-        _attach(db, actor, version, client, current, now, ip)
+        link = db.get(SaleClient, (agency_id, sale_id), populate_existing=True)
+        if (
+            link is None
+            or link.status != status
+            or link.suggested_client_id != client.id
+            or link.sale_version not in (0, version.version_no)  # 0: an attach just above
+            or (pair is not None and (link.name_key, link.phone) != pair)
+        ):
+            skipped += 1
+            continue
+        pair = (link.name_key, link.phone)
+        _attach(db, actor, version, client, current, now, ip, remember=remember)
         done += 1
     return done, skipped
 

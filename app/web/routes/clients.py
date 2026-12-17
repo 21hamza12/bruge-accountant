@@ -192,8 +192,10 @@ def attach_group(request: Request, db: Db, clock: Now, auth: Auth, posted: Poste
     client_id = parse_db_id(posted.get("client_id")) or 0
     try:
         done, skipped = clients.attach_sales(
-            db, auth.user, client_id, _seen_sales(posted), now=clock(), ip=client_ip(request)
-        )
+            db, auth.user, client_id, _seen_sales(posted),
+            status=_text(posted, "status"), remember=posted.get("remember") == "1",
+            now=clock(), ip=client_ip(request),
+        )  # fmt: skip
         db.commit()
     except (ClientError, DBAPIError) as exc:
         status, message = _problem(db, exc)

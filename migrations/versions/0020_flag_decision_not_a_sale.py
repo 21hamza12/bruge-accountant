@@ -63,8 +63,9 @@ def _checks(agent: str, reason: str) -> dict[str, str]:
 
 def _postgres(old: dict[str, str], new: dict[str, str]) -> None:
     for name in old:
-        op.drop_constraint(name, TABLE, type_="check")
-        op.create_check_constraint(name, TABLE, new[name])
+        # op.f: the name is complete, the naming convention must not prefix it again
+        op.drop_constraint(op.f(name), TABLE, type_="check")
+        op.create_check_constraint(op.f(name), TABLE, new[name])
 
 
 def _sqlite(old: dict[str, str], new: dict[str, str]) -> None:

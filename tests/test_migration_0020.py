@@ -4,11 +4,14 @@ append-only triggers with it); on a server, in CI, the same tests run against Po
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any
 
 import pytest
 from alembic import command
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
@@ -114,6 +117,29 @@ def test_the_migrated_table_matches_the_models(db_url: str, tmp_path: Path) -> N
     assert len(migrated["flag_decisions"]["checks"]) == 4
     for part in model["flag_decisions"]:
         assert migrated["flag_decisions"][part] == model["flag_decisions"][part], part
+
+
+def test_the_postgres_statements_use_the_stored_names() -> None:
+    """Without a server: a name prefixed twice by the naming convention breaks the upgrade."""
+    script = ScriptDirectory.from_config(alembic_config("sqlite://"))
+    revision = script.get_revision("0020")
+    assert revision is not None
+    module = revision.module
+    out = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": out, "target_metadata": Base.metadata},
+    )
+    with Operations.context(context):
+        module._postgres(
+            module._checks(module.OLD_AGENT, module.OLD_REASON),
+            module._checks(module.NEW_AGENT, module.NEW_REASON),
+        )
+    sql = out.getvalue()
+    for name in NAMES:
+        assert f"DROP CONSTRAINT {name};" in sql
+        assert f"ADD CONSTRAINT {name} CHECK" in sql
+    assert "ck_flag_decisions_ck_" not in sql
 
 
 def test_postgres_has_the_checks(db_url: str) -> None:

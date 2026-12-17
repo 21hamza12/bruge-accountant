@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import waiting_note, tickets %}
+{% block title %}{{ _("Dettes sans nom") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a></p>
+{{ waiting_note(waiting) }}
+<section class="card" aria-labelledby="unnamed-title">
+  <h2 class="card-title" id="unnamed-title">{{ _("Dettes sans nom") }}</h2>
+  <p class="help">{{ _("Des ventes à crédit qui ne sont sur le compte d'aucun client (« CLIENT » sans téléphone, ou pas encore classées). Elles restent dues : rattachez-les au bon client et leur dette passe sur son compte.") }}</p>
+  <dl class="kv">
+    <dt>{{ _("Total") }}</dt><dd class="num">{{ unnamed.total | money_fr }} MRU</dd>
+    {% if unnamed.oldest %}<dt>{{ _("Plus ancienne") }}</dt><dd>{{ unnamed.oldest | date_fr }}</dd>{% endif %}
+  </dl>
+  {% if unnamed.sales %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Dettes sans nom (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="unnamed-title">
+      <thead><tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billets et passagers") }}</th><th scope="col">{{ _("P.B") }}</th><th scope="col">{{ _("Action") }}</th></tr></thead>
+      <tbody>
+      {% for sale in unnamed.sales %}
+        <tr>
+          <td><a href="/sales/{{ sale.sale_id }}">{{ sale.day | date_fr }}</a></td>
+          <td>{{ tickets(sale) }}</td>
+          <td class="num">{{ sale.pb | money_fr }}{% if sale.to_correct %} <span class="pill pill-amber">{{ _("Prix à corriger : ne compte pas") }}</span>{% endif %}</td>
+          <td><a href="/clients/sales/{{ sale.sale_id }}/attach">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=sale.sale_id) }}</span></a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ _("Aucune dette sans nom.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -24,7 +24,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
-from app import client_links, clients, partner_book, permissions
+from app import client_accounts, client_links, clients, partner_book, permissions
 from app.auth import ratelimit
 from app.clients import ClientConflict, ClientError, ClientForbidden, ClientNotFound
 from app.clock import Clock
@@ -330,13 +330,17 @@ def _detail_page(
     client = _client_or_404(db, auth, client_id)
     if client.merged_into_id is not None:  # an old link, an old paper: the client kept
         return _go(client.merged_into_id, "fusionne")
+    found = clients.client_sales(db, auth.user, client.id, number)
     return page(
         "clients/detail.html",
         status_code=status_code,
         headers=NO_STORE,
         **shell_context(db, auth, ACTIVE_CLIENTS),
         client=client,
-        found=clients.client_sales(db, auth.user, client.id, number),
+        found=found,
+        frozen=client_accounts.frozen_sales(
+            db, auth.user.agency_id, [line.sale_id for line in found.rows]
+        ),
         merged=clients.merged_into(db, auth.user, client.id),
         names=clients.remembered_names(db, auth.user, client.id),
         waiting_from=clients.waiting_from(db, auth.user, client.id),

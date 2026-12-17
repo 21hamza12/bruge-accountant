@@ -18,6 +18,7 @@
   <div class="actions">
     <a class="btn" href="/clients/{{ client.id }}/edit">{{ _("Modifier") }}</a>
     <a class="btn" href="/clients/{{ client.id }}/merge">{{ _("Fusionner avec un autre client") }}</a>
+    <a class="btn btn-primary" href="/client-accounts/{{ client.id }}">{{ _("Compte et paiements") }}</a>
   </div>
 </section>
 <section class="card" aria-labelledby="names-title">
@@ -56,6 +57,10 @@
           <td>{{ payments.get(line.payment_method, line.payment_method) }}</td>
           <td>{{ line.clt }}{% if line.ap %} <span class="num">{{ line.ap }}</span>{% endif %}{% if line.chosen %} <span class="pill pill-neutral">{{ _("Rattachée à la main") }}</span>{% elif line.via_alias %} <span class="pill pill-neutral">{{ _("Par un nom retenu") }}</span>{% endif %}</td>
           <td>
+            {% if line.sale_id in frozen %}
+            <span class="muted">{{ _("Payée par %(numbers)s : elle reste à ce client.", numbers=frozen[line.sale_id] | join(", ")) }}</span>
+            <a href="/client-accounts/{{ client.id }}">{{ _("Retirer ce choix sur le compte") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a>
+            {% else %}
             <a href="/clients/sales/{{ line.sale_id }}/attach">{{ _("Changer de client") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a>
             <form class="inline-form" method="post" action="/clients/sales/{{ line.sale_id }}/detach">
               {% include "_csrf.html" %}
@@ -63,6 +68,7 @@
               <input type="hidden" name="from_client" value="{{ client.id }}">
               <button class="btn" type="submit">{{ _("Remettre à vérifier") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></button>
             </form>
+            {% endif %}
           </td>
         </tr>
       {% endfor %}

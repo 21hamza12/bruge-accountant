@@ -1,0 +1,212 @@
+"""The client account pages (phase G2): manager and accountant only, agency-bound, CSRF,
+request keys, the manager's approval; no cost or profit, no name in a URL, and a fixed number of
+statements on the list whatever the number of clients."""
+
+from __future__ import annotations
+
+import html
+import re
+
+from fastapi.testclient import TestClient
+
+from app.formatting import NARROW_NBSP
+from app.models import ROLE_ACCOUNTANT, Client, ClientPayment
+from tests.client_support import P1, P2, sale_data
+from tests.page_support import Env
+from tests.test_client_pages import ACCOUNTANT_PHONE, env, hidden, rows, store  # noqa: F401
+from tests.test_query_counts import statements
+from tests.web_support import PASSWORD_S, add_user, audit_events, csrf_for
+
+__all__ = ["env"]
+
+
+def accountant(env: Env) -> TestClient:
+    add_user(env.db.owner_url, env.seeded.agency_a, ACCOUNTANT_PHONE, role=ROLE_ACCOUNTANT)
+    return env.as_user(ACCOUNTANT_PHONE, PASSWORD_S)
+
+
+def client_named(env: Env, name: str) -> int:
+    return int(next(c.id for c in rows(env, Client) if c.name == name))
+
+
+def form_of(c: TestClient, path: str) -> dict[str, str]:
+    page = c.get(path)
+    assert page.status_code == 200
+    return {"csrf_token": csrf_for(c, path), "request_key": hidden(page.text, "request_key")}
+
+
+def me(page: str) -> str:
+    """The person selected in « Reçu par »: the one recording."""
+    found = re.search(r'<option value="(\d+)" selected', page)
+    assert found is not None
+    return found.group(1)
+
+
+def text(response: object) -> str:
+    return html.unescape(getattr(response, "text", ""))
+
+
+def test_the_account_shows_what_is_owed_and_a_payment_is_recorded_once(env: Env) -> None:
+    store(env, sale_data("Alpha Un", P1), sale_data("Alpha Un", P1, payment_method="cash"))
+    with accountant(env) as c:
+        listing = c.get("/client-accounts")
+        assert listing.status_code == 200 and listing.headers["cache-control"] == "no-store"
+        alpha = client_named(env, "Alpha Un")
+        assert f'href="/client-accounts/{alpha}"' in listing.text
+        page = text(c.get(f"/client-accounts/{alpha}"))
+        assert f"Le client doit 24{NARROW_NBSP}000" in page
+        form = form_of(c, f"/client-accounts/{alpha}/payments/new")
+        data = {**form, "amount": "10 000", "method": "cash", "received_by": ""}
+        refused = c.post(f"/client-accounts/{alpha}/payments", data=data)
+        assert refused.status_code == 400  # nobody received it
+        data["received_by"] = me(c.get(f"/client-accounts/{alpha}/payments/new").text)
+        done = c.post(f"/client-accounts/{alpha}/payments", data=data, follow_redirects=False)
+        assert done.status_code == 303 and done.headers["location"].endswith("fait=paiement")
+        twice = c.post(f"/client-accounts/{alpha}/payments", data=data, follow_redirects=False)
+        assert twice.headers["location"].endswith("fait=deja")
+        page = text(c.get(f"/client-accounts/{alpha}"))
+        assert "RG" in page and f"Le client doit 14{NARROW_NBSP}000" in page
+        for body in (page, listing.text):
+            assert "21368" not in body and f"21{NARROW_NBSP}368" not in body  # the cost
+            assert "Profit" not in body and 'style="' not in body and "<script>" not in body
+    assert len(rows(env, ClientPayment)) == 1
+
+
+def test_a_ticked_sale_shows_on_the_client_page_and_the_tick_can_be_withdrawn(env: Env) -> None:
+    [first, _second] = store(env, sale_data("Beta Un", P1), sale_data("Beta Un", P1))
+    store(env, sale_data("Gamma Un", P2))
+    with accountant(env) as c:
+        c.get("/clients")
+        beta = client_named(env, "Beta Un")
+        form = form_of(c, f"/client-accounts/{beta}/payments/new")
+        who = me(c.get(f"/client-accounts/{beta}/payments/new").text)
+        data = {**form, "amount": "5000", "method": "cash", "received_by": who, "sale": str(first)}
+        assert c.post(f"/client-accounts/{beta}/payments", data=data).status_code == 200
+        detail = text(c.get(f"/clients/{beta}"))
+        assert "Payée par RG" in detail and "Retirer ce choix sur le compte" in detail
+        attach = c.get(f"/clients/sales/{first}/attach").text
+        version = hidden(attach, "version")
+        gamma = client_named(env, "Gamma Un")
+        moved = c.post(
+            f"/clients/sales/{first}/attach",
+            data={
+                "csrf_token": csrf_for(c, "/clients"),
+                "client_id": str(gamma),
+                "version": version,
+                "from_client": str(beta),
+            },
+        )
+        assert moved.status_code == 409 and "Retirer ce choix" in text(moved)
+        account = c.get(f"/client-accounts/{beta}").text
+        path = re.search(
+            r'action="(/client-accounts/\d+/payments/\d+/choices/\d+/withdraw)"', account
+        )
+        assert path is not None
+        out = c.post(
+            path.group(1),
+            data={
+                "csrf_token": csrf_for(c, "/clients"),
+                "request_key": hidden(account, "request_key"),
+            },
+            follow_redirects=False,
+        )
+        assert out.status_code == 303 and out.headers["location"].endswith("fait=retire")
+        assert "Payée par RG" not in text(c.get(f"/clients/{beta}"))
+
+
+def test_an_accountants_refund_waits_for_the_manager(env: Env) -> None:
+    store(env, sale_data("Delta Un", P1, pb="1000"))
+    with accountant(env) as c:
+        c.get("/clients")
+        delta = client_named(env, "Delta Un")
+        who = me(c.get(f"/client-accounts/{delta}/payments/new").text)
+        pay = {
+            **form_of(c, f"/client-accounts/{delta}/payments/new"),
+            "amount": "3000",
+            "method": "cash",
+            "received_by": who,
+        }
+        c.post(f"/client-accounts/{delta}/payments", data=pay)
+        assert "Crédit du client : 2" in text(c.get(f"/client-accounts/{delta}"))
+        back = {
+            **form_of(c, f"/client-accounts/{delta}/refunds/new"),
+            "amount": "2000",
+            "method": "cash",
+            "reason": "billet annulé",
+            "sale": "",
+        }
+        done = c.post(f"/client-accounts/{delta}/refunds", data=back, follow_redirects=False)
+        assert done.headers["location"].endswith("fait=attente")
+        waiting = text(c.get("/client-accounts/waiting"))
+        assert "En attente du gérant." in waiting and "Approuver" not in waiting
+    with env.manager_a() as m:
+        waiting = m.get("/client-accounts/waiting").text
+        action = re.search(r'action="(/client-accounts/refunds/\d+/decision)"', waiting)
+        assert action is not None
+        ok = m.post(
+            action.group(1),
+            data={
+                "csrf_token": csrf_for(m, "/clients"),
+                "request_key": hidden(waiting, "request_key"),
+                "decision": "approve",
+            },
+            follow_redirects=False,
+        )
+        assert ok.status_code == 303
+        assert "Compte soldé" in text(m.get(f"/client-accounts/{delta}"))
+
+
+def test_an_agent_gets_a_403_everywhere_and_another_agency_a_404(env: Env) -> None:
+    store(env, sale_data("Epsilon", P1))
+    with env.manager_a() as m:
+        m.get("/clients")
+    eps = client_named(env, "Epsilon")
+    gets = [
+        "/client-accounts",
+        "/client-accounts/unnamed",
+        "/client-accounts/waiting",
+        f"/client-accounts/{eps}",
+        f"/client-accounts/{eps}/payments/new",
+        f"/client-accounts/{eps}/refunds/new",
+    ]
+    posts = [
+        "/client-accounts/search",
+        f"/client-accounts/{eps}/payments",
+        f"/client-accounts/{eps}/refunds",
+        "/client-accounts/refunds/1/decision",
+    ]
+    with env.staff_a() as c:
+        token = csrf_for(c)
+        assert "/client-accounts" not in c.get("/").text
+        assert [c.get(p).status_code for p in gets] == [403] * len(gets)
+        assert [c.post(p, data={"csrf_token": token}).status_code for p in posts] == [403] * len(
+            posts
+        )
+    denied = audit_events(env.db.owner_url, env.seeded.agency_a, "permission_denied")
+    assert len(denied) == len(gets) + len(posts)
+    with env.manager_b() as b:
+        assert b.get(f"/client-accounts/{eps}").status_code == 404
+        assert b.get(f"/client-accounts/{eps}/payments/new").status_code == 404
+
+
+def test_the_search_is_a_post_and_the_list_sends_a_constant_number_of_statements(env: Env) -> None:
+    store(env, sale_data("Zeta Un", P1), sale_data(None))
+    with env.manager_a() as c:
+        c.get("/clients")
+        found = c.post(
+            "/client-accounts/search", data={"csrf_token": csrf_for(c, "/clients"), "q": "zeta"}
+        )
+        assert found.status_code == 200 and "Zeta Un" in found.text
+        zeta = client_named(env, "Zeta Un")
+        paths = ["/client-accounts", f"/client-accounts/{zeta}", "/client-accounts/unnamed"]
+        few = {p: len(statements(env, c, p)) for p in paths}
+        store(
+            env,
+            *(sale_data(f"Nom {n}") for n in range(8)),
+            *(sale_data("Zeta Un", P1) for _ in range(4)),
+        )
+        c.get("/clients")
+        assert {p: len(statements(env, c, p)) for p in paths} == few
+        assert "Nom 7" in c.get("/client-accounts").text
+        for link in re.findall(r'href="([^"]+)"', c.get("/client-accounts").text):
+            assert "Nom" not in link and "Zeta" not in link

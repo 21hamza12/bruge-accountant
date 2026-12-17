@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import waiting_note %}
+{% block title %}{{ _("Comptes clients") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/clients">{{ _("Retour aux clients") }}</a></p>
+{{ waiting_note(waiting) }}
+<section class="card" aria-labelledby="accounts-title">
+  <h2 class="card-title" id="accounts-title">{{ _("Comptes clients") }}</h2>
+  <p class="help">{{ _("Ce que doit chaque client : ses ventes à crédit moins ses paiements. Une vente payée au comptoir est soldée le jour même. Le plus ancien impayé d'abord.") }}</p>
+  <dl class="kv">
+    <dt>{{ _("Total dû par les clients") }}</dt><dd class="num">{{ found.owed_total | money_fr }} MRU</dd>
+  </dl>
+  <div class="actions">
+    <a class="btn" href="/client-accounts/unnamed">{{ _("Dettes sans nom") }} ({{ found.unnamed.sales | length }})</a>
+    <a class="btn" href="/client-accounts/waiting">{{ _("À approuver") }} ({{ approvals }})</a>
+  </div>
+  <form class="form" method="post" action="/client-accounts/search" role="search">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="q">{{ _("Rechercher par nom, téléphone ou code") }}</label>
+      <input id="q" name="q" type="search" maxlength="120" autocomplete="off" value="{{ query }}">
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit">{{ _("Rechercher") }}</button>
+      {% if query %}<a class="btn" href="/client-accounts">{{ _("Tous les comptes") }}</a>{% endif %}
+    </div>
+  </form>
+  {% if found.rows %}
+  <p class="muted" role="status">{{ ngettext("%(num)d compte à suivre", "%(num)d comptes à suivre", found.total) }}</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Comptes clients (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="accounts-title">
+      <thead>
+        <tr><th scope="col">{{ _("Client") }}</th><th scope="col">{{ _("Code") }}</th><th scope="col">{{ _("Solde") }}</th><th scope="col">{{ _("Plus ancien impayé") }}</th><th scope="col">{{ _("Âge") }}</th><th scope="col">{{ _("À voir") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for row in found.rows %}
+        <tr>
+          <td><a href="/client-accounts/{{ row.client.id }}">{{ row.client.name }}</a></td>
+          <td class="num">{{ row.client.code }}</td>
+          <td class="num">{% if row.balance > 0 %}{{ _("Doit %(amount)s", amount=row.balance | money_fr) }}{% elif row.balance < 0 %}{{ _("Crédit %(amount)s", amount=row.credit | money_fr) }}{% else %}{{ _("Soldé") }}{% endif %}</td>
+          <td>{% if row.oldest_unpaid %}{{ row.oldest_unpaid | date_fr }}{% else %}-{% endif %}</td>
+          <td class="num">{% if row.oldest_unpaid %}{{ ngettext("%(num)d jour", "%(num)d jours", row.age(today)) }}{% else %}-{% endif %}</td>
+          <td>{% if row.to_correct %}<span class="pill pill-amber">{{ ngettext("%(num)d prix à corriger", "%(num)d prix à corriger", row.to_correct) }}</span> {% endif %}{% if row.waiting %}<span class="pill pill-neutral">{{ ngettext("%(num)d en attente du gérant", "%(num)d en attente du gérant", row.waiting) }}</span>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if found.pages > 1 %}
+  <form class="actions" method="post" action="/client-accounts/search">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="q" value="{{ query }}">
+    {% if found.number > 1 %}<button class="btn" type="submit" name="page" value="{{ found.number - 1 }}">{{ _("Page précédente") }}</button>{% endif %}
+    <span class="muted">{{ _("Page %(number)d sur %(pages)d", number=found.number, pages=found.pages) }}</span>
+    {% if found.number < found.pages %}<button class="btn" type="submit" name="page" value="{{ found.number + 1 }}">{{ _("Page suivante") }}</button>{% endif %}
+  </form>
+  {% endif %}
+  {% elif query %}
+  <p class="muted" role="status">{{ _("Aucun compte ne correspond à cette recherche.") }}</p>
+  {% else %}
+  <p class="muted">{{ _("Tous les comptes clients sont soldés.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

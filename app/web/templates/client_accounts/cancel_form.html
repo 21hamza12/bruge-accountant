@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Annuler ce paiement") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/client-accounts/{{ acc.client.id }}">{{ _("Retour au compte") }}</a></p>
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="cancel-title">
+  <h2 class="card-title" id="cancel-title">{{ _("Annuler le paiement %(number)s", number=payment.row.number) }}</h2>
+  <p>{{ payment.row.paid_on | date_fr }} — <span class="num">{{ payment.row.amount | money_fr }} MRU</span> — {{ methods.get(payment.row.method, payment.row.method) }}</p>
+  <p class="help">{{ _("Pour un paiement enregistré par erreur. Il n'est ni modifié ni effacé : il reste dans l'historique, marqué annulé, et ne compte plus.") }} {% if manager %}{{ _("Votre annulation compte tout de suite.") }}{% else %}{{ _("L'annulation comptera une fois approuvée par le gérant ; d'ici là, le paiement compte.") }}{% endif %}</p>
+  <form class="form" method="post" action="/client-accounts/{{ acc.client.id }}/payments/{{ payment.row.id }}/cancel">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="request_key" value="{{ form.request_key }}">
+    <div class="field">
+      <label for="reason">{{ _("Motif") }}</label>
+      <textarea id="reason" name="reason" required minlength="5" maxlength="500"{% if error %} aria-describedby="form-error"{% endif %}>{{ form.reason or '' }}</textarea>
+    </div>
+    <button class="btn btn-primary" type="submit">{{ _("Annuler ce paiement") }}</button>
+  </form>
+</section>
+{% endblock %}

@@ -152,6 +152,7 @@ def _unattached_page(
 ) -> Response:
     waiting = _sweep(db, auth, clock)
     found, total = clients.unattached_groups(db, auth.user, number)
+    shown = [line.sale_id for group in found.groups for line in group.lines]
     return page(
         "clients/unattached.html",
         status_code=status_code,
@@ -159,6 +160,7 @@ def _unattached_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         found=found,
         total=total,
+        money=client_accounts.money_on_sales(db, auth.user.agency_id, shown),
         payments=sale_forms.PAYMENT_NAME,
         waiting=waiting,
         notice=notice,
@@ -232,6 +234,7 @@ def _attach_page(
         headers=NO_STORE,
         **shell_context(db, auth, ACTIVE_CLIENTS),
         line=line,
+        money=client_accounts.money_on_sales(db, auth.user.agency_id, [line.sale_id]),
         choices=choices,
         query=query,
         payments=sale_forms.PAYMENT_NAME,
@@ -339,6 +342,9 @@ def _detail_page(
         client=client,
         found=found,
         frozen=client_accounts.frozen_sales(
+            db, auth.user.agency_id, [line.sale_id for line in found.rows]
+        ),
+        money=client_accounts.money_on_sales(
             db, auth.user.agency_id, [line.sale_id for line in found.rows]
         ),
         merged=clients.merged_into(db, auth.user, client.id),

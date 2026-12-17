@@ -167,7 +167,7 @@ def _waiting_page(
     error: str | None = None,
     status_code: int = 200,
 ) -> Response:
-    items = ca.waiting_items(db, auth.user)
+    items = ca.waiting_items(db, auth.user, explain=True)
     return page(
         "client_accounts/waiting.html",
         status_code=status_code,
@@ -202,7 +202,8 @@ def decide(
             db, auth.user, decision=_text(posted, "decision"),
             refund_id=item_id if kind == "refunds" else None,
             cancellation_id=item_id if kind == "cancellations" else None,
-            note=_text(posted, "note"), now=clock(), ip=client_ip(request),
+            note=_text(posted, "note"), confirm_moved=_text(posted, "confirm_moved") == "1",
+            now=clock(), ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -341,14 +342,17 @@ def refund_add(
     client_id: ClientId, request: Request, db: Db, clock: Now, auth: Auth, posted: Posted
 ) -> Response:
     _write(db, request, auth, clock)
-    fields = ("amount", "method", "refunded_on", "reference", "reason", "sale", "request_key")
+    fields = (
+        "amount", "method", "refunded_on", "reference", "reason", "sale", "request_key",
+        "confirm_moved",
+    )  # fmt: skip
     form = {name: _text(posted, name) for name in fields}
     try:
         written = ca.request_refund(
             db, auth.user, client_id, amount=form["amount"], method=form["method"],
             refunded_on=form["refunded_on"], reference=form["reference"], reason=form["reason"],
-            sale_id=parse_db_id(form["sale"]), request_key=form["request_key"], now=clock(),
-            ip=client_ip(request),
+            sale_id=parse_db_id(form["sale"]), confirm_moved=form["confirm_moved"] == "1",
+            request_key=form["request_key"], now=clock(), ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -390,6 +394,7 @@ def _cancel_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         acc=acc,
         payment=_payment_of(acc, payment_id),
+        owed_after=ca.cancellation_leaves_owing(acc, payment_id),
         methods=ca.METHOD_LABELS,
         form=form or {"request_key": new_key()},
         manager=permissions.can_approve_client_correction(auth.user),

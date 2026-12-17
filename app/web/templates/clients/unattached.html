@@ -14,6 +14,8 @@
   <section class="card" aria-labelledby="{{ gid }}">
     <h3 class="card-title" id="{{ gid }}">{{ group.name }}{% if group.phone %} <span class="num">{{ group.phone }}</span>{% endif %} : {{ ngettext("%(num)d vente", "%(num)d ventes", group.total) }}</h3>
     <p>{{ reason(group.status, group.suggestion.client if group.suggestion else none) }}</p>
+    {% set paid = group.lines | selectattr("sale_id", "in", money) | list %}
+    {% if paid %}<p class="error-box" role="note">{{ ngettext("%(num)d de ces ventes a déjà des paiements sur le compte où elle compte aujourd'hui : la rattacher à un autre client change les deux comptes.", "%(num)d de ces ventes ont déjà des paiements sur le compte où elles comptent aujourd'hui : les rattacher à un autre client change les deux comptes.", paid | length) }}</p>{% endif %}
     {% if group.groupable %}
     <form class="inline-form" method="post" action="/clients/unattached/attach">
       {% include "_csrf.html" %}
@@ -37,7 +39,7 @@
           <tr>
             <td><a href="/sales/{{ line.sale_id }}">{{ line.day | date_fr }}</a></td>
             <td>{{ tickets(line) }}</td>
-            <td class="num">{{ line.pb | money_fr }}</td>
+            <td class="num">{{ line.pb | money_fr }}{% if line.sale_id in money %} <span class="pill pill-amber">{{ _("%(amount)s payés", amount=money[line.sale_id] | money_fr) }}</span>{% endif %}</td>
             <td>{{ payments.get(line.payment_method, line.payment_method) }}</td>
             <td><a class="btn" href="/clients/sales/{{ line.sale_id }}/attach">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a></td>
           </tr>

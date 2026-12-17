@@ -23,6 +23,15 @@
     <a class="btn" href="/client-accounts/{{ acc.client.id }}/refunds/new">{{ _("Rembourser") }}</a>
   </div>
 </section>
+{% if acc.moved_credit %}
+<section class="card" aria-labelledby="moved-title">
+  <h2 class="card-title" id="moved-title">{{ _("Crédit à vérifier avant de le rendre") }}</h2>
+  <p class="error-box" role="note">{{ _("%(amount)s MRU du crédit viennent de ventes à crédit déjà payées qui ne sont plus à crédit. Cet argent a pu être rendu au comptoir, ou le partenaire paie la vente : seul le gérant peut le rendre, en le confirmant.", amount=acc.moved_credit | money_fr) }}</p>
+  <ul class="list-plain">
+  {% for m in acc.moved %}<li><a href="/sales/{{ m.sale_id }}">{{ m.label }}</a> : {{ _("%(amount)s MRU payés dessus", amount=m.amount | money_fr) }}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% if t.to_correct %}
 <section class="card" aria-labelledby="fix-title">
   <h2 class="card-title" id="fix-title">{{ _("Prix à corriger") }}</h2>
@@ -44,11 +53,11 @@
       {% for sale in newest %}{% set line = acc.line(sale.sale_id) %}
         <tr>
           <td><a href="/sales/{{ sale.sale_id }}">{{ sale.day | date_fr }}</a></td>
-          <td>{{ tickets(sale) }}{% if sale.waiting == "former" %} <span class="pill pill-neutral">{{ _("En attente de vérification : compte ici jusque-là") }}</span>{% elif sale.waiting == "suggested" %} <span class="pill pill-neutral">{{ _("En attente : client proposé") }}</span>{% endif %}</td>
+          <td>{{ tickets(sale) }}{% if sale.waiting == "former" %} <span class="pill pill-neutral">{{ _("En attente de vérification : compte ici jusque-là (provisoire)") }}</span>{% elif sale.waiting == "suggested" %} <span class="pill pill-neutral">{{ _("En attente : client proposé (provisoire)") }}</span>{% endif %}</td>
           <td>{{ payments.get(sale.payment_method, sale.payment_method) }}</td>
           <td class="num">{{ sale.pb | money_fr }}</td>
           {% if line.counted %}
-          <td class="num">{{ (line.at_sale + line.paid) | money_fr }}{% if line.refunded_at_counter %} <span class="muted">{{ _("(rendu au comptoir : %(amount)s)", amount=line.refunded_at_counter | money_fr) }}</span>{% endif %}</td>
+          <td class="num">{{ (line.at_sale + line.paid) | money_fr }}{% if line.refunded_at_counter %} <span class="muted">{{ _("(rendu au comptoir : %(amount)s)", amount=line.refunded_at_counter | money_fr) }}</span>{% endif %}{% if line.counter_excess %} <span class="pill pill-red">{{ _("rendu au-delà du dû : %(amount)s à payer", amount=line.counter_excess | money_fr) }}</span>{% endif %}</td>
           <td class="num">{{ line.remaining | money_fr }}</td>
           {% else %}
           <td colspan="2"><span class="pill pill-amber">{{ _("Prix à corriger : ne compte pas") }}</span></td>
@@ -59,6 +68,7 @@
       <tfoot><tr><th scope="row" colspan="5">{{ _("Reste dû sur les ventes") }}</th><td class="num">{{ t.remaining_total | money_fr }}</td></tr></tfoot>
     </table>
   </div>
+  {% if acc.provisional %}<p class="help">{{ ngettext("%(num)d vente marquée « En attente » ne compte ici que parce qu'elle attend une vérification : elle est provisoire et ne figurera pas dans une relance.", "%(num)d ventes marquées « En attente » ne comptent ici que parce qu'elles attendent une vérification : elles sont provisoires et ne figureront pas dans une relance.", acc.provisional | length) }} <a href="/clients/unattached">{{ _("Ventes sans client") }}</a></p>{% endif %}
   {% else %}
   <p class="muted">{{ _("Aucune vente sur ce compte.") }}</p>
   {% endif %}
@@ -74,6 +84,7 @@
       {% if p.counted %}
       {% set spread = acc.allocations(p.row.id) %}
       {% if spread %}<p class="muted">{{ _("Réparti sur :") }} {% for a in spread %}{% set s = acc.sale(a.item_id) if a.kind == "sale" else none %}{% if s %}{{ s.day | date_fr }}{% else %}{{ _("remboursement") }}{% endif %} <span class="num">{{ a.amount | money_fr }}</span>{% if a.chosen %} ({{ _("coché") }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if t.unspent.get(p.row.id) %} ; {{ _("en crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}{% endif %}</p>{% elif t.unspent.get(p.row.id) %}<p class="muted">{{ _("En crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}</p>{% endif %}
+      {% for m, amount in acc.moved_on(p.row.id) %}<p class="error-box" role="note">{{ _("%(amount)s MRU de ce paiement étaient sur la %(sale)s : ils sont maintenant en crédit, à vérifier avant de les rendre.", amount=amount | money_fr, sale=m.label) }}</p>{% endfor %}
       {% for sale_id in p.chosen %}
       <form class="inline-form" method="post" action="/client-accounts/{{ acc.client.id }}/payments/{{ p.row.id }}/choices/{{ sale_id }}/withdraw">
         {% include "_csrf.html" %}

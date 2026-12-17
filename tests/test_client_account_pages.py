@@ -8,14 +8,18 @@ import html
 import re
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from app import sales
 from app.formatting import NARROW_NBSP
-from app.models import ROLE_ACCOUNTANT, Client, ClientPayment
+from app.models import ROLE_ACCOUNTANT, Client, ClientPayment, User
+from app.sales import SaleInput
+from app.tenancy import rebind_tenant
 from tests.client_support import P1, P2, sale_data
 from tests.page_support import Env
 from tests.test_client_pages import ACCOUNTANT_PHONE, env, hidden, rows, store  # noqa: F401
 from tests.test_query_counts import statements
-from tests.web_support import PASSWORD_S, add_user, audit_events, csrf_for
+from tests.web_support import PASSWORD_S, T0, add_user, audit_events, csrf_for, owner_session
 
 __all__ = ["env"]
 
@@ -210,3 +214,51 @@ def test_the_search_is_a_post_and_the_list_sends_a_constant_number_of_statements
         assert "Nom 7" in c.get("/client-accounts").text
         for link in re.findall(r'href="([^"]+)"', c.get("/client-accounts").text):
             assert "Nom" not in link and "Zeta" not in link
+
+
+def _edit(env: Env, sale_id: int, data: SaleInput) -> None:
+    with owner_session(env.db.owner_url) as s:
+        rebind_tenant(s, env.seeded.agency_a)
+        user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
+        sales.edit_sale(s, user, sale_id, data, "corrigé pour le test", now=T0)
+        s.commit()
+
+
+def test_the_pages_warn_before_money_is_given_back_twice_or_moves(env: Env) -> None:
+    [paid, owing] = store(
+        env, sale_data("Kappa Un", P1, pb="10000"), sale_data("Kappa Un", P1, pb="5000")
+    )
+    with env.manager_a() as m:
+        m.get("/clients")
+        kappa = client_named(env, "Kappa Un")
+        who = me(m.get(f"/client-accounts/{kappa}/payments/new").text)
+        pay = {
+            **form_of(m, f"/client-accounts/{kappa}/payments/new"),
+            "amount": "12000", "method": "cash", "received_by": who, "sale": str(paid),
+        }  # fmt: skip
+        assert m.post(f"/client-accounts/{kappa}/payments", data=pay).status_code == 200
+        # 2 000 went to the other sale: moving it changes two accounts
+        assert "de paiements sont déjà sur cette vente" in text(
+            m.get(f"/clients/sales/{owing}/attach")
+        )
+        assert "change les deux comptes" in text(m.get(f"/clients/{kappa}"))
+        _edit(env, paid, sale_data("Kappa Un", P1, pb="10000", payment_method="cash"))
+        account = text(m.get(f"/client-accounts/{kappa}"))
+        assert "Crédit à vérifier avant de le rendre" in account
+        assert "passée en paiement comptant" in account
+        form = m.get(f"/client-accounts/{kappa}/refunds/new").text
+        assert 'name="confirm_moved"' in form
+        back = {
+            **form_of(m, f"/client-accounts/{kappa}/refunds/new"),
+            "amount": "7000", "method": "cash", "reason": "vente payée en espèces", "sale": "",
+        }  # fmt: skip
+        no = m.post(f"/client-accounts/{kappa}/refunds", data=back)
+        assert no.status_code == 409 and "en le confirmant" in text(no)
+        back["confirm_moved"] = "1"
+        ok = m.post(f"/client-accounts/{kappa}/refunds", data=back, follow_redirects=False)
+        assert ok.status_code == 303 and ok.headers["location"].endswith("fait=rembourse")
+        account = m.get(f"/client-accounts/{kappa}").text
+        payment = re.search(r'href="(/client-accounts/\d+/payments/\d+/cancel)"', account)
+        assert payment is not None
+        cancel = text(m.get(payment.group(1)))
+        assert f"le client devra 7{NARROW_NBSP}000 MRU" in cancel

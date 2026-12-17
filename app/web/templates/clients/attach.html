@@ -20,6 +20,9 @@
     <dt>{{ _("Client actuel") }}</dt><dd>{% if line.client %}{{ line.client.name }} (<span class="num">{{ line.client.code }}</span>){% else %}{{ _("Aucun") }}{% endif %}</dd>
   </dl>
 </section>
+{% if line.sale_id in money %}
+<p class="error-box" role="note">{{ _("%(amount)s MRU de paiements sont déjà sur cette vente, sur le compte où elle compte aujourd'hui. La rattacher à un autre client change les deux comptes : la vente sera due par le nouveau client, et cet argent ira aux autres ventes de l'ancien ou restera en crédit chez lui.", amount=money[line.sale_id] | money_fr) }}</p>
+{% endif %}
 <section class="card" aria-labelledby="existing-title">
   <h2 class="card-title" id="existing-title">{{ _("Un client existant") }}</h2>
   <form class="form" method="post" action="/clients/sales/{{ line.sale_id }}/search" role="search">

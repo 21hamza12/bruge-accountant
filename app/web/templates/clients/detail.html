@@ -62,6 +62,7 @@
             <a href="/client-accounts/{{ client.id }}">{{ _("Retirer ce choix sur le compte") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a>
             {% else %}
             <a href="/clients/sales/{{ line.sale_id }}/attach">{{ _("Changer de client") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a>
+            {% if line.sale_id in money %}<p class="muted">{{ _("%(amount)s MRU de paiements sont déjà sur cette vente : la remettre à vérifier puis la rattacher à un autre client change les deux comptes.", amount=money[line.sale_id] | money_fr) }}</p>{% endif %}
             <form class="inline-form" method="post" action="/clients/sales/{{ line.sale_id }}/detach">
               {% include "_csrf.html" %}
               <input type="hidden" name="version" value="{{ line.version_no }}">

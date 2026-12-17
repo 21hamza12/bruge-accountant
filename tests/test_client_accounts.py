@@ -257,12 +257,17 @@ def test_money_given_back_waits_for_the_manager_and_never_exceeds_the_credit(
 
 def test_money_given_back_at_the_counter_moves_no_balance(office: Office) -> None:
     client, _a, _b, c = three_sales(office)
+    with pytest.raises(AccountConflict, match="corrigez d'abord le P.B"):
+        refund(office, client, "3000", who=office.manager, sale_id=c)  # nothing is due back yet
+    office.db.rollback()
+    office.edit(c, sale_data("Alpha Client", P1, pb="4000", payment_method="cash"))
+    office.sweep()
     back = refund(office, client, "3000", who=office.manager, sale_id=c)
     assert back.row.at_counter
     acc = account(office, client)
     assert acc.balance == D("15000.00") and acc.line(c).refunded_at_counter == D("3000")  # type: ignore[union-attr]
-    with pytest.raises(ClientAccountError):
-        refund(office, client, "7001", who=office.manager, sale_id=c)  # more than its P.B
+    with pytest.raises(AccountConflict, match="cette vente : 0 MRU"):
+        refund(office, client, "1", who=office.manager, sale_id=c)  # 7 000 - 4 000 given back
     office.db.rollback()
 
 

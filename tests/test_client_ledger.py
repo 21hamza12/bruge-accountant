@@ -23,6 +23,8 @@ from app.client_ledger import (
     RefundItem,
     SaleItem,
     compute_account,
+    counter_room,
+    refundable_credit,
 )
 
 D = Decimal
@@ -100,13 +102,58 @@ def test_a_refund_waiting_for_the_manager_counts_nothing() -> None:
 
 
 def test_money_given_back_at_the_counter_for_a_sale_paid_there_moves_nothing() -> None:
-    """The cash was paid at the sale; the corrected P.B already says what is kept."""
+    """The cash was paid at the sale (10 000); the corrected P.B (7 000) says what is kept."""
+    corrected = (
+        SALES[0],
+        SALES[1],
+        SaleItem(C, day(3), D("7000"), False, counter_received=D(10000)),
+    )
     refund = RefundItem(refund_id=1, day=day(4), amount=D("3000"), at_counter=True, sale_id=C)
-    acc = compute_account(SALES, (), (refund,))
+    acc = compute_account(corrected, (), (refund,))
     assert acc.balance == D("15000.00")
     paid_at_counter = next(x for x in acc.lines if x.item_id == C)
-    assert paid_at_counter.refunded_at_counter == D("3000")
+    assert paid_at_counter.refunded_at_counter == D("3000") and paid_at_counter.counter_excess == 0
     assert acc.counter_refunds_total == D("3000.00")
+
+
+def test_given_back_at_the_counter_beyond_what_is_no_longer_due_is_owed_again() -> None:
+    """3 000 went back once the P.B was 7 000; then the P.B is put back to 10 000: the client
+    paid 7 000 net for a 10 000 sale, so it owes 3 000."""
+    raised = (SaleItem(C, day(3), D("10000"), False, counter_received=D(10000)),)
+    refund = RefundItem(refund_id=1, day=day(4), amount=D("3000"), at_counter=True, sale_id=C)
+    acc = compute_account(raised, (), (refund,))
+    assert acc.balance == D("3000.00")
+    found = acc.line(KIND_SALE, C)
+    assert found is not None and found.counter_excess == D("3000") and found.remaining == D(3000)
+
+
+def test_what_may_be_given_back_at_the_counter() -> None:
+    cash = SaleItem(C, day(3), D("7000"), False, counter_received=D(7000))
+    assert counter_room(cash, D(0)) == 0  # nothing is no longer due: correct the P.B first
+    corrected = SaleItem(C, day(3), D("3000"), False, counter_received=D(7000))
+    assert counter_room(corrected, D(0)) == D(4000)
+    assert counter_room(corrected, D(4000)) == 0  # counted and waiting together
+    on_credit = SaleItem(C, day(3), D("7000"), True, counter_received=D(7000))
+    assert counter_room(on_credit, D(0)) == 0  # its whole P.B is owed on the account
+    waits = SaleItem(C, day(3), D("3000"), False, to_correct=True, counter_received=D(7000))
+    assert counter_room(waits, D(0)) == 0  # its price waits
+
+
+def test_no_credit_may_be_given_back_while_a_price_waits() -> None:
+    held = (sale(A, 1, "40000", fix=True),)
+    acc = compute_account(held, (pay(1, 2, "40000"),), ())
+    assert acc.credit == D("40000.00")  # it looks like credit...
+    assert refundable_credit(acc, D(0)) == 0  # ...but nobody knows yet what the sale owes
+    free = compute_account((sale(A, 1, "30000"),), (pay(1, 2, "40000"),), ())
+    assert refundable_credit(free, D(0)) == D(10000)
+    assert refundable_credit(free, D(4000)) == D(6000)
+    assert refundable_credit(free, D(12000)) == 0
+
+
+def test_a_waiting_sale_is_marked_provisional() -> None:
+    acc = compute_account((SaleItem(A, day(1), D("5000"), True, provisional=True),), (), ())
+    found = acc.line(KIND_SALE, A)
+    assert found is not None and found.provisional and found.remaining == D(5000)
 
 
 def test_a_cancelled_payment_counts_nothing() -> None:
@@ -194,6 +241,8 @@ def _random_account(
             pb=_amount(rng, cents),
             on_credit=rng.random() < 0.7,
             to_correct=rng.random() < 0.1,
+            counter_received=_amount(rng, cents) if rng.random() < 0.4 else D(0),
+            provisional=rng.random() < 0.2,
         )
         for i in range(rng.randint(0, 12))
     ]
@@ -299,3 +348,63 @@ def test_property_a_choice_changes_where_money_goes_never_how_much(seed: int) ->
     oldest = compute_account(sales, plain, refunds, openings=openings)
     assert chosen.balance == oldest.balance and chosen.credit == oldest.credit
     assert chosen.remaining_total == oldest.remaining_total
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_property_given_back_at_the_counter_never_exceeds_what_was_received(seed: int) -> None:
+    """A sale goes through random versions (P.B, « Crédit » or not, a cancelled ticket or not);
+    after each, a refund at the counter of a random amount is asked and accepted only within
+    ``counter_room`` (what is counted and what waits together). At every step what was given
+    back never exceeds what was received at the counter, and once the price is final the
+    account owes back exactly what went back beyond what is no longer due."""
+    rng = random.Random(30_000 + seed)  # noqa: S311 - test data, not security
+    highest = D(0)
+    given = D(0)
+    item = SaleItem(A, day(1), D(0), True)
+    for _ in range(rng.randint(1, 8)):
+        pb = _amount(rng, rng.random() < 0.3)
+        on_credit = rng.random() < 0.4
+        if not on_credit:
+            highest = max(highest, pb)
+        item = SaleItem(
+            A, day(1), pb, on_credit, to_correct=rng.random() < 0.15, counter_received=highest
+        )
+        asked = _amount(rng, False)
+        if asked <= counter_room(item, given):
+            given += asked
+        assert given <= highest  # never more than was received at the counter
+        if not item.on_credit and item.counted:
+            assert given <= highest - item.pb or counter_room(item, given) == 0
+    refund = RefundItem(1, day(2), given, at_counter=True, sale_id=A) if given else None
+    acc = compute_account((item,), (), (refund,) if refund else ())
+    found = acc.line(KIND_SALE, A)
+    assert found is not None
+    if item.counted and not item.on_credit:
+        kept = item.pb
+        # what the agency keeps for the sale is what it received minus what went back
+        assert found.at_sale == min(kept, item.received_at_counter - given)
+        assert found.remaining == found.counter_excess
+    else:
+        assert found.at_sale == 0 and found.counter_excess == 0
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_property_no_refundable_credit_while_a_price_waits(seed: int) -> None:
+    rng = random.Random(40_000 + seed)  # noqa: S311 - test data, not security
+    sales, payments, refunds, openings = _random_account(rng)
+    acc = compute_account(sales, payments, refunds, openings=openings)
+    waiting = _amount(rng, False) if rng.random() < 0.5 else D(0)
+    free = refundable_credit(acc, waiting)
+    assert 0 <= free <= acc.credit
+    if any(s.to_correct for s in sales):
+        assert free == 0
+    else:
+        assert free == max(D(0), acc.credit - waiting)
+    # fixing every price never leaves less owed than the credit given back would assume
+    fixed = [
+        SaleItem(s.sale_id, s.day, s.pb, s.on_credit, False, s.counter_received, s.provisional)
+        for s in sales
+    ]
+    after = compute_account(fixed, payments, refunds, openings=openings)
+    if not any(s.to_correct for s in sales):
+        assert after == acc

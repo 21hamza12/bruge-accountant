@@ -57,17 +57,18 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from app import audit, client_links, money, permissions, reasons
 from app.client_ledger import (
+    KIND_REFUND,
     KIND_SALE,
     AccountTotals,
     Allocation,
@@ -76,6 +77,8 @@ from app.client_ledger import (
     RefundItem,
     SaleItem,
     compute_account,
+    counter_room,
+    refundable_credit,
 )
 from app.client_links import in_group, root_id
 from app.clock import utc_now
@@ -172,8 +175,36 @@ COUNTER_SALE_ON_CREDIT = (
     "Cette vente est à crédit : rien n'a été payé au comptoir. Rendez plutôt le crédit du "
     "compte (sans choisir de vente)."
 )
-COUNTER_SALE_UNKNOWN = "Cette vente n'est pas sur le compte de ce client."
-OVER_COUNTER = "Le montant dépasse le prix de la vente ({pb} MRU)."
+COUNTER_SALE_UNKNOWN = (
+    "Cette vente n'est plus sur le compte de ce client (annulée, passée en vente partenaire ou "
+    "rattachée à un autre client) : rien ne peut être rendu au comptoir pour elle ici."
+)
+OVER_COUNTER = (
+    "Le montant dépasse ce qui peut encore être rendu pour cette vente : {room} MRU. C'est le "
+    "plus haut P.B payé au comptoir ({received} MRU), moins son P.B actuel ({pb} MRU), moins "
+    "ce qui a déjà été rendu ou attend le gérant ({given} MRU). Si des billets sont annulés, "
+    "corrigez d'abord le P.B de la vente."
+)
+PRICE_WAITS = (
+    "Corrigez d'abord le prix de la vente du {day} ({tickets}) : elle contient un billet "
+    "annulé. Tant que son prix n'est pas corrigé, l'application ne sait pas ce qu'elle doit, "
+    "et l'argent payé dessus n'est pas un crédit que l'on peut rendre."
+)
+COUNTER_PRICE_WAITS = (
+    "Corrigez d'abord le prix de cette vente ({tickets}) : elle contient un billet annulé, "
+    "retirez-le et corrigez le P.B ; la différence pourra ensuite être rendue."
+)
+MOVED_CREDIT = (
+    "Une partie de ce crédit vient d'une vente à crédit déjà payée qui n'est plus à crédit "
+    "({sales}). Vérifiez que cet argent est vraiment à rendre (et pas déjà rendu au comptoir "
+    "ou réglé par le partenaire) ; seul le gérant peut alors le rendre, en le confirmant sur "
+    "le formulaire."
+)
+MOVED_WHY = {
+    "voided": "annulée",
+    "partner": "passée en vente partenaire",
+    "method": "passée en paiement comptant",
+}
 ALREADY_CANCELLED = "Ce paiement est déjà annulé."
 CANCEL_PENDING = "Une annulation de ce paiement attend déjà l'approbation du gérant."
 ALREADY_DECIDED = "Cette demande a déjà été traitée."
@@ -355,6 +386,19 @@ class SaleRow:
     owner: int | None  # the active client it counts on, None: a debt without a name
     linked: bool  # linked to that client (else it waits, counted there by the rule of §3)
     waiting: str | None  # WAIT_FORMER, WAIT_SUGGESTED, or None
+    # the highest P.B of its versions that were direct and not on « Crédit »
+    counter_received: Decimal = ZERO
+
+    @property
+    def provisional(self) -> bool:
+        """Counted here only because it waits for a person: a reminder leaves it out."""
+        return self.waiting is not None
+
+    def item(self) -> SaleItem:
+        return SaleItem(
+            self.sale_id, self.day, self.pb, self.on_credit, self.to_correct,
+            self.counter_received, self.provisional,
+        )  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -432,6 +476,24 @@ def _owner(link: SaleClient | None, linked: Any, former: Any, suggested: Any) ->
     return None, False, None
 
 
+_Paid = aliased(SaleVersion)
+
+
+def _received_at_counter() -> Any:
+    """The highest P.B of a sale's versions that were direct and not on « Crédit »."""
+    return (
+        select(func.max(_Paid.pb))
+        .where(
+            _Paid.agency_id == Sale.agency_id,
+            _Paid.sale_id == Sale.id,
+            _Paid.ag_kind == AG_DIRECT,
+            _Paid.payment_method != CREDIT,
+        )
+        .correlate(Sale)
+        .scalar_subquery()
+    )
+
+
 def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
     query = (
         select(
@@ -442,6 +504,7 @@ def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
             root_id(_Linked),
             root_id(_Former),
             root_id(_Suggested),
+            _received_at_counter(),
         )
         .join(
             SaleVersion,
@@ -484,7 +547,7 @@ def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
         .order_by(ReportDay.day, Sale.id)
     )
     found: list[SaleRow] = []
-    for sale_id, version, day, link, linked, former, suggested in db.execute(query):
+    for sale_id, version, day, link, linked, former, suggested, received in db.execute(query):
         tickets = lines_from_json(version.tickets)
         owner, is_linked, waiting = _owner(link, linked, former, suggested)
         found.append(
@@ -500,6 +563,7 @@ def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
                 owner=None if owner is None else int(owner),
                 linked=is_linked,
                 waiting=waiting,
+                counter_received=Decimal(received or 0),
             )
         )
     return found
@@ -514,7 +578,11 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
         ClientRefund.agency_id == agency_id, ClientRefund.sale_id.is_not(None)
     )
     if members is None:
-        wanted = or_(SaleVersion.payment_method == CREDIT, Sale.id.in_(refunded))
+        # A sale holding a cancelled ticket is counted on « Comptes clients » whatever its
+        # payment method (decision 31): the tickets are JSON, so this only narrows the rows
+        # read; ``_is_to_correct`` decides on each one.
+        cancelled = func.upper(cast(SaleVersion.tickets, String)).contains(TRNC_CANX)
+        wanted = or_(SaleVersion.payment_method == CREDIT, Sale.id.in_(refunded), cancelled)
     else:
         wanted = or_(
             and_(SaleClient.status == LINK_LINKED, SaleClient.client_id.in_(members)),
@@ -606,26 +674,52 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     return loaded
 
 
+def _payment_items(payments: Iterable[Payment]) -> list[PaymentItem]:
+    return [
+        PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted) for p in payments
+    ]
+
+
+def _refund_items(refunds: Iterable[Refund]) -> list[RefundItem]:
+    return [
+        RefundItem(
+            r.row.id, r.row.refunded_on, r.row.amount, r.state == STATE_COUNTED,
+            r.row.at_counter, r.row.sale_id,
+        )
+        for r in refunds
+    ]  # fmt: skip
+
+
 def _compute(
     sales: Sequence[SaleRow], payments: Sequence[Payment], refunds: Sequence[Refund]
 ) -> AccountTotals:
     return compute_account(
-        [SaleItem(s.sale_id, s.day, s.pb, s.on_credit, s.to_correct) for s in sales],
-        [
-            PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted)
-            for p in payments
-        ],
-        [
-            RefundItem(
-                r.row.id, r.row.refunded_on, r.row.amount, r.state == STATE_COUNTED,
-                r.row.at_counter, r.row.sale_id,
-            )
-            for r in refunds
-        ],
-    )  # fmt: skip
+        [s.item() for s in sales], _payment_items(payments), _refund_items(refunds)
+    )
 
 
 # --- one account ------------------------------------------------------------------------------
+
+
+MOVED_VOIDED, MOVED_PARTNER, MOVED_METHOD = "voided", "partner", "method"
+
+
+@dataclass(frozen=True)
+class MovedCredit:
+    """A sale of the account that was on « Crédit » and paid, and no longer is (voided, a
+    partner sale, or another payment method): the money paid on it is now the client's credit,
+    and nobody may give it back without looking (it may have gone back at the counter already,
+    or the partner pays)."""
+
+    sale_id: int
+    day: date
+    why: str  # MOVED_VOIDED, MOVED_PARTNER or MOVED_METHOD
+    amount: Decimal  # what the payments had put on it
+    payments: tuple[tuple[int, Decimal], ...]  # (payment id, amount)
+
+    @property
+    def label(self) -> str:
+        return f"vente du {date_fr(self.day)}, {MOVED_WHY[self.why]}"
 
 
 @dataclass(frozen=True)
@@ -635,6 +729,25 @@ class ClientAccount:
     sales: tuple[SaleRow, ...]  # oldest first
     payments: tuple[Payment, ...]  # oldest first
     refunds: tuple[Refund, ...]
+    moved: tuple[MovedCredit, ...] = ()
+
+    @property
+    def moved_credit(self) -> Decimal:
+        """The part of the credit that comes from a paid credit sale that moved: shown, and
+        given back only once the manager confirms it."""
+        if self.totals.credit <= 0:
+            return ZERO
+        return min(self.totals.credit, sum((m.amount for m in self.moved), ZERO))
+
+    def moved_on(self, payment_id: int) -> list[tuple[MovedCredit, Decimal]]:
+        if self.moved_credit <= 0:
+            return []
+        return [(m, a) for m in self.moved for pid, a in m.payments if pid == payment_id]
+
+    @property
+    def provisional(self) -> tuple[SaleRow, ...]:
+        """Sales counted here only because they wait for a person."""
+        return tuple(s for s in self.sales if s.provisional)
 
     @property
     def balance(self) -> Decimal:
@@ -657,7 +770,8 @@ class ClientAccount:
 
     @property
     def available_credit(self) -> Decimal:
-        return max(ZERO, self.totals.credit - self.pending_refunds)
+        """What may be given back from the credit (``client_ledger.refundable_credit``)."""
+        return refundable_credit(self.totals, self.pending_refunds)
 
     @property
     def payable(self) -> tuple[SaleRow, ...]:
@@ -674,6 +788,19 @@ class ClientAccount:
         """The sales paid at the counter: money may be given back for one of them."""
         return tuple(s for s in self.sales if not s.on_credit)
 
+    def counter_room(self, sale: SaleRow) -> Decimal:
+        """What may still be given back at the counter for ``sale``, as the form shows it (the
+        refunds of this account; ``request_refund`` counts those of every client)."""
+        given = sum(
+            (
+                r.row.amount
+                for r in self.refunds
+                if r.row.at_counter and r.row.sale_id == sale.sale_id and r.state != STATE_REJECTED
+            ),
+            ZERO,
+        )
+        return counter_room(sale.item(), given)
+
     @property
     def waiting_count(self) -> int:
         refunds = sum(1 for r in self.refunds if r.state == STATE_PENDING)
@@ -685,8 +812,101 @@ def _members(agency_id: int, client_id: int) -> Any:
     return select(Client.id).where(Client.agency_id == agency_id, in_group(client_id))
 
 
+_Now = aliased(SaleVersion)
+_Then = aliased(SaleVersion)
+_Credit = aliased(SaleVersion)
+
+
+def _moved(
+    db: Session,
+    agency_id: int,
+    members: Any,
+    sales: Sequence[SaleRow],
+    payments: Sequence[Payment],
+    refunds: Sequence[Refund],
+) -> tuple[MovedCredit, ...]:
+    """The sales of the group that were direct on « Crédit » and no longer are (voided, partner,
+    another payment method), and what the payments had put on them: the account computed as if
+    each still were at its last « Crédit » version. One query, and only when payments exist."""
+    if not any(p.counted for p in payments):
+        return ()
+    last_credit = (
+        select(func.max(_Credit.version_no))
+        .where(
+            _Credit.agency_id == Sale.agency_id,
+            _Credit.sale_id == Sale.id,
+            _Credit.ag_kind == AG_DIRECT,
+            _Credit.payment_method == CREDIT,
+        )
+        .correlate(Sale)
+        .scalar_subquery()
+    )
+    still_credit = and_(
+        Sale.status == SALE_ACTIVE, _Now.ag_kind == AG_DIRECT, _Now.payment_method == CREDIT
+    )
+    rows = db.execute(
+        select(Sale.id, Sale.status, _Now.ag_kind, _Then.pb, ReportDay.day)
+        .join(
+            SaleClient, and_(SaleClient.agency_id == Sale.agency_id, SaleClient.sale_id == Sale.id)
+        )
+        .join(
+            _Now,
+            and_(
+                _Now.agency_id == Sale.agency_id,
+                _Now.sale_id == Sale.id,
+                _Now.version_no == Sale.current_version,
+            ),
+        )
+        .join(
+            _Then,
+            and_(
+                _Then.agency_id == Sale.agency_id,
+                _Then.sale_id == Sale.id,
+                _Then.version_no == last_credit,
+            ),
+        )
+        .join(
+            ReportDay,
+            and_(ReportDay.agency_id == Sale.agency_id, ReportDay.id == Sale.report_day_id),
+        )
+        .where(
+            Sale.agency_id == agency_id,
+            or_(SaleClient.client_id.in_(members), SaleClient.former_client_id.in_(members)),
+            ~still_credit,
+        )
+        .order_by(ReportDay.day, Sale.id)
+    ).all()
+    if not rows:
+        return ()
+    gone = {int(r[0]) for r in rows}
+    items = [s.item() for s in sales if s.sale_id not in gone]
+    items += [SaleItem(int(sid), day, pb, True) for sid, _st, _kind, pb, day in rows]
+    shadow = compute_account(items, _payment_items(payments), _refund_items(refunds))
+    out: list[MovedCredit] = []
+    for sid, status, kind, _pb, day in rows:
+        spread = [a for a in shadow.allocations if (a.kind, a.item_id) == (KIND_SALE, sid)]
+        if not spread:
+            continue
+        why = (
+            MOVED_VOIDED
+            if status != SALE_ACTIVE
+            else (MOVED_PARTNER if kind != AG_DIRECT else MOVED_METHOD)
+        )
+        by_payment: dict[int, Decimal] = defaultdict(lambda: ZERO)
+        for a in spread:
+            by_payment[a.payment_id] += a.amount
+        out.append(
+            MovedCredit(
+                int(sid), day, why, sum((a.amount for a in spread), ZERO),
+                tuple(sorted(by_payment.items())),
+            )
+        )  # fmt: skip
+    return tuple(out)
+
+
 def _account(db: Session, agency_id: int, client: Client) -> ClientAccount:
-    loaded = _load(db, agency_id, _members(agency_id, client.id))
+    members = _members(agency_id, client.id)
+    loaded = _load(db, agency_id, members)
     sales = [s for s in loaded.sales if s.owner == client.id]
     return ClientAccount(
         client=client,
@@ -694,7 +914,16 @@ def _account(db: Session, agency_id: int, client: Client) -> ClientAccount:
         sales=tuple(sales),
         payments=tuple(loaded.payments),
         refunds=tuple(loaded.refunds),
+        moved=_moved(db, agency_id, members, sales, loaded.payments, loaded.refunds),
     )
+
+
+def cancellation_leaves_owing(acc: ClientAccount, payment_id: int) -> Decimal:
+    """What the client would owe for money already given back from its credit if the payment
+    ``payment_id`` stopped counting (« Annuler ce paiement »)."""
+    payments = [p for p in acc.payments if p.row.id != payment_id]
+    after = _compute(acc.sales, payments, acc.refunds)
+    return sum((x.remaining for x in after.lines if x.kind == KIND_REFUND), ZERO)
 
 
 def get_account(
@@ -864,10 +1093,17 @@ class WaitingItem:
     created_by_user_id: int
     payment: ClientPayment | None = None
     sale_id: int | None = None
+    # a cancellation: what the client would owe for money already given back, once approved
+    owed_after: Decimal = ZERO
+    # a refund: why approving it would be refused now, and whether it needs the confirmation
+    # of a credit that comes from a paid credit sale that moved
+    blocked: str | None = None
+    needs_confirm: bool = False
 
 
-def waiting_items(db: Session, actor: User) -> list[WaitingItem]:
-    """The refunds and cancellations the accountant entered that wait for the manager."""
+def waiting_items(db: Session, actor: User, *, explain: bool = False) -> list[WaitingItem]:
+    """The refunds and cancellations the accountant entered that wait for the manager;
+    ``explain``: with what approving each would do (one account read per client)."""
     _require(db, actor, "client_account_waiting", utc_now(), None)
     agency_id = actor.agency_id
     out: list[WaitingItem] = []
@@ -939,14 +1175,67 @@ def waiting_items(db: Session, actor: User) -> list[WaitingItem]:
                 cancel.created_by_user_id, payment=payment,
             )
         )  # fmt: skip
-    return out
+    if not explain:
+        return out
+    accounts: dict[int, ClientAccount] = {}
+    return [_what_approving_does(db, agency_id, item, accounts) for item in out]
+
+
+def _what_approving_does(
+    db: Session, agency_id: int, item: WaitingItem, accounts: dict[int, ClientAccount]
+) -> WaitingItem:
+    """What the manager should know before approving ``item``, on the account as it is now."""
+    acc = accounts.get(item.client.id)
+    if acc is None:
+        acc = accounts[item.client.id] = _account(db, agency_id, item.client)
+    if item.kind == "cancellation" and item.payment is not None:
+        return replace(item, owed_after=cancellation_leaves_owing(acc, item.payment.id))
+    needs_confirm = item.sale_id is None and acc.moved_credit > 0
+    try:
+        _check_refund(
+            db, agency_id, acc, item.amount, item.sale_id, manager=True, confirmed=True,
+            waiting_besides=ZERO if item.sale_id is not None else item.amount,
+            besides=item.item_id,
+        )  # fmt: skip
+    except ClientAccountError as exc:
+        return replace(item, blocked=str(exc), needs_confirm=needs_confirm)
+    return replace(item, needs_confirm=needs_confirm)
 
 
 def waiting_count(db: Session, actor: User) -> int:
     return len(waiting_items(db, actor))
 
 
-# --- frozen sales (G1's pages) ----------------------------------------------------------------
+# --- frozen sales and money on sales (G1's pages) ---------------------------------------------
+
+
+def money_on_sales(db: Session, agency_id: int, sale_ids: Collection[int]) -> dict[int, Decimal]:
+    """``{sale id: what payments put on it}`` on the account it counts on now, for the sales
+    that have money on them: moving such a sale changes two accounts (« Rattacher »,
+    « Remettre à vérifier » say so). A fixed number of queries, whatever the clients."""
+    ids = sorted(set(sale_ids))
+    if not ids:
+        return {}
+    owners = {s.owner for s in _sales(db, agency_id, Sale.id.in_(ids)) if s.owner is not None}
+    if not owners:
+        return {}
+    members = select(Client.id).where(
+        Client.agency_id == agency_id,
+        or_(Client.id.in_(owners), Client.merged_into_id.in_(owners)),
+    )
+    loaded = _load(db, agency_id, members)
+    out: dict[int, Decimal] = {}
+    for owner in sorted(owners):
+        totals = _compute(
+            [s for s in loaded.sales if s.owner == owner],
+            [p for p in loaded.payments if p.owner == owner],
+            [r for r in loaded.refunds if r.owner == owner],
+        )
+        for sale_id in ids:
+            line = totals.line(KIND_SALE, sale_id)
+            if line is not None and line.paid > 0:
+                out[sale_id] = line.paid
+    return out
 
 
 def frozen_sales(db: Session, agency_id: int, sale_ids: Collection[int]) -> dict[int, list[str]]:
@@ -1142,7 +1431,10 @@ def _withdraw_choices(
     for choice in rows:
         choice.withdrawn_at, choice.withdrawn_by_user_id, choice.withdrawn_reason = now, by, reason
     db.flush()
-    return [c.sale_id for c in rows]
+    released = [c.sale_id for c in rows]
+    # A sale edited while the tick froze it was never matched again: now it may move, it is.
+    client_links.recheck_released(db, agency_id, released)
+    return released
 
 
 def withdraw_choice(
@@ -1190,13 +1482,85 @@ def _check_approver(db: Session, actor: User) -> bool:
     return True
 
 
-def _max_pb(db: Session, agency_id: int, sale_id: int) -> Decimal:
-    found = db.scalar(
-        select(func.max(SaleVersion.pb)).where(
-            SaleVersion.agency_id == agency_id, SaleVersion.sale_id == sale_id
+def _given_back(
+    db: Session, agency_id: int, sale_id: int, *, besides: int | None = None
+) -> Decimal:
+    """What was given back at the counter for a sale, counted and waiting together (whatever
+    client it was entered on: a sale can move), ``besides`` one refund."""
+    query = (
+        select(func.coalesce(func.sum(ClientRefund.amount), 0))
+        .outerjoin(
+            ClientAccountDecision,
+            and_(
+                ClientAccountDecision.agency_id == ClientRefund.agency_id,
+                ClientAccountDecision.refund_id == ClientRefund.id,
+            ),
+        )
+        .where(
+            ClientRefund.agency_id == agency_id,
+            ClientRefund.sale_id == sale_id,
+            ClientRefund.at_counter.is_(True),
+            or_(
+                ClientAccountDecision.id.is_(None),
+                ClientAccountDecision.decision == DECISION_APPROVE,
+            ),
         )
     )
-    return Decimal(found or 0)
+    if besides is not None:
+        query = query.where(ClientRefund.id != besides)
+    return Decimal(db.scalar(query) or 0)
+
+
+def _tickets_text(sale: SaleRow) -> str:
+    return ", ".join(number for number, _pax in sale.tickets) or f"n° {sale.sale_id}"
+
+
+def _check_refund(
+    db: Session,
+    agency_id: int,
+    acc: ClientAccount,
+    value: Decimal,
+    sale_id: int | None,
+    *,
+    manager: bool,
+    confirmed: bool,
+    waiting_besides: Decimal = ZERO,
+    besides: int | None = None,
+) -> None:
+    """Every condition of money given back, when it is asked and again when it is approved
+    (``besides``: the refund being approved, ``waiting_besides`` its own amount)."""
+    if sale_id is not None:
+        sale = acc.sale(sale_id)
+        if sale is None:
+            raise AccountConflict(COUNTER_SALE_UNKNOWN)
+        if sale.on_credit:
+            raise AccountConflict(COUNTER_SALE_ON_CREDIT)
+        if sale.to_correct:
+            raise AccountConflict(COUNTER_PRICE_WAITS.format(tickets=_tickets_text(sale)))
+        given = _given_back(db, agency_id, sale_id, besides=besides)
+        room = counter_room(sale.item(), given)
+        if value > room:
+            raise AccountConflict(
+                OVER_COUNTER.format(
+                    room=money_fr(room), received=money_fr(sale.item().received_at_counter),
+                    pb=money_fr(sale.pb), given=money_fr(given),
+                )
+            )  # fmt: skip
+        return
+    for line in acc.totals.to_correct:
+        waits = acc.sale(line.item_id)
+        raise AccountConflict(
+            PRICE_WAITS.format(
+                day=date_fr(line.day),
+                tickets=_tickets_text(waits) if waits else f"n° {line.item_id}",
+            )
+        )
+    if acc.moved_credit > 0 and not (manager and confirmed):
+        raise AccountConflict(MOVED_CREDIT.format(sales="; ".join(m.label for m in acc.moved)))
+    room = refundable_credit(acc.totals, acc.pending_refunds - waiting_besides)
+    if value > room:
+        template = OVER_CREDIT_NOW if besides is not None else OVER_CREDIT
+        raise AccountConflict(template.format(credit=money_fr(room)))
 
 
 def request_refund(
@@ -1211,11 +1575,14 @@ def request_refund(
     refunded_on: str = "",
     reference: str = "",
     sale_id: int | None = None,
+    confirm_moved: bool = False,
     now: datetime | None = None,
     ip: str | None = None,
 ) -> Written:
     """« Rembourser »: money given back to the client, from its credit, or (``sale_id``) for a
-    sale paid at the counter. The accountant's waits for the manager; the manager's counts."""
+    sale paid at the counter. The accountant's waits for the manager; the manager's counts.
+    ``confirm_moved``: the manager confirms giving back a credit that comes from a paid credit
+    sale that moved (``ClientAccount.moved``)."""
     moment = now or utc_now()
     _require(db, actor, "request_client_refund", moment, ip)
     key = check_request_key(request_key)
@@ -1250,19 +1617,9 @@ def request_refund(
         return found
     client = _active_client(db, agency_id, client_id)
     acc = _account(db, agency_id, client)
-    at_counter = False
-    if sale_id is not None:
-        sale = acc.sale(sale_id)
-        if sale is None:
-            raise AccountConflict(COUNTER_SALE_UNKNOWN)
-        if sale.on_credit:
-            raise AccountConflict(COUNTER_SALE_ON_CREDIT)
-        ceiling = _max_pb(db, agency_id, sale_id)
-        if value > ceiling:
-            raise ClientAccountError(OVER_COUNTER.format(pb=money_fr(ceiling)))
-        at_counter = True
-    elif value > acc.available_credit:
-        raise AccountConflict(OVER_CREDIT.format(credit=money_fr(acc.available_credit)))
+    _check_refund(db, agency_id, acc, value, sale_id, manager=not waits, confirmed=confirm_moved)
+    at_counter = sale_id is not None
+    confirmed = sale_id is None and acc.moved_credit > 0
     row = ClientRefund(
         agency_id=agency_id, client_id=client.id, refunded_on=day, amount=value, method=method,
         reference=ref, reason=clean, sale_id=sale_id, at_counter=at_counter,
@@ -1273,6 +1630,7 @@ def request_refund(
         db, audit.CLIENT_REFUND_ENTERED, actor, moment, ip, client_id=client.id,
         refund_id=row.id, amount=str(value), method=method, refunded_on=day.isoformat(),
         sale_id=sale_id, at_counter=at_counter, needs_approval=waits,
+        confirmed_moved_credit=confirmed,
     )  # fmt: skip
     return Written(row, True)
 
@@ -1357,12 +1715,14 @@ def decide(
     refund_id: int | None = None,
     cancellation_id: int | None = None,
     note: str = "",
+    confirm_moved: bool = False,
     now: datetime | None = None,
     ip: str | None = None,
 ) -> Written:
     """The manager approves or rejects a refund or a cancellation the accountant entered (a
     rejection needs a reason). The same decision posted twice by the same person returns the
-    first."""
+    first. Approving a refund checks again everything that was checked when it was asked, on
+    the account as it is now (``confirm_moved`` as on the refund form)."""
     moment = now or utc_now()
     _require(db, actor, "decide_client_account", moment, ip)
     if not permissions.can_approve_client_correction(actor):
@@ -1431,13 +1791,15 @@ def decide(
     except reasons.ReasonError as exc:
         raise ClientAccountError(str(exc)) from None
     released: list[int] = []
-    if decision == DECISION_APPROVE and isinstance(item, ClientRefund) and not item.at_counter:
+    if decision == DECISION_APPROVE and isinstance(item, ClientRefund):
         root = client_links.root_of(_client(db, agency_id, item.client_id))
         acc = _account(db, agency_id, _client(db, agency_id, root))
-        # Its own amount waits too: the credit left once the OTHER waiting refunds are counted.
-        room = acc.totals.credit - (acc.pending_refunds - item.amount)
-        if item.amount > room:
-            raise AccountConflict(OVER_CREDIT_NOW.format(credit=money_fr(max(ZERO, room))))
+        # Its own amount waits too: what is left once the OTHER waiting refunds are counted.
+        _check_refund(
+            db, agency_id, acc, item.amount, item.sale_id, manager=True,
+            confirmed=confirm_moved,
+            waiting_besides=ZERO if item.at_counter else item.amount, besides=item.id,
+        )  # fmt: skip
     row = ClientAccountDecision(
         agency_id=agency_id, refund_id=refund_id, cancellation_id=cancellation_id,
         decision=decision, decided_by_user_id=actor.id, note=clean, created_at=moment,
@@ -1450,6 +1812,7 @@ def decide(
     _audit(
         db, audit.CLIENT_ACCOUNT_DECIDED, actor, moment, ip, refund_id=refund_id,
         cancellation_id=cancellation_id, decision=decision, released_sale_ids=released,
+        confirmed_moved_credit=bool(confirm_moved and refund_id is not None),
     )  # fmt: skip
     return Written(row, True)
 

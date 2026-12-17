@@ -174,6 +174,52 @@ def may_change_client(db: Session, agency_id: int, sale_id: int) -> bool:
     return db.scalar(_live_choices(agency_id, sale_id).limit(1)) is None
 
 
+def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> int:
+    """After a tick was withdrawn (or its payment cancelled), under ``lock_clients``: a sale
+    that nothing freezes any more and that changed while it was frozen (another name or phone,
+    or no longer direct) is put back to « look again » (version 0), so the next sweep matches it
+    by the usual rules. While it was frozen ``_settle`` only moved its version forward and kept
+    what the link was settled for, so the difference is still there to see. Returns how many."""
+    ids = sorted(set(sale_ids))
+    if not ids:
+        return 0
+    rows = db.execute(
+        select(SaleClient, SaleVersion)
+        .join(Sale, and_(Sale.agency_id == SaleClient.agency_id, Sale.id == SaleClient.sale_id))
+        .join(
+            SaleVersion,
+            and_(
+                SaleVersion.agency_id == Sale.agency_id,
+                SaleVersion.sale_id == Sale.id,
+                SaleVersion.version_no == Sale.current_version,
+            ),
+        )
+        .where(
+            SaleClient.agency_id == agency_id,
+            SaleClient.sale_id.in_(ids),
+            SaleClient.client_id.is_not(None),
+            SaleClient.sale_version == Sale.current_version,
+            Sale.status == SALE_ACTIVE,
+        )
+        .execution_options(populate_existing=True)
+    ).all()
+    reserved = reserved_phones(db, agency_id) if rows else frozenset()
+    again = 0
+    for link, version in rows:
+        if not may_change_client(db, agency_id, link.sale_id):
+            continue  # another payment still holds it
+        who = identity(version.clt, version.ap, reserved)
+        if version.ag_kind == AG_DIRECT and (link.name_key, link.phone) == (
+            who.key,
+            who.typed_phone,
+        ):
+            continue  # nothing changed: nothing to decide
+        link.sale_version = 0
+        again += 1
+    db.flush()
+    return again
+
+
 def frozen_by(db: Session, agency_id: int, sale_id: int) -> list[str]:
     """The numbers of the payments explicitly put on this sale (why it keeps its client)."""
     return list(db.scalars(_live_choices(agency_id, sale_id).order_by(ClientPayment.seq)))
@@ -784,6 +830,8 @@ def _settle(
         and link.client_id is not None
         and not may_change_client(db, agency_id, version.sale_id)
     ):
+        # Frozen: only the version moves; what the link was settled for (name, phone) stays,
+        # so ``recheck_released`` sees the change once nothing freezes the sale any more.
         link.sale_version = version.version_no
         db.flush()
         return

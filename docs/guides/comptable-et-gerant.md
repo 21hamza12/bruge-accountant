@@ -25,7 +25,7 @@ bloquants, billets annulés, billets déplacés.
 | Type | Sens |
 |---|---|
 | **Différent** | un champ (coût, nom, compagnie, réservation…) diffère entre la vente et Amadeus |
-| **Non envoyé** | billet dans Amadeus, saisi par personne : « Saisir cette vente » (pour un jour passé, vous seuls pouvez le faire) |
+| **Non envoyé** | billet dans Amadeus, saisi par personne : « Saisir cette vente » (pour un jour passé, vous seuls pouvez le faire), ou « Pas une vente » avec un motif si ce billet ne sera jamais vendu |
 | **Absent d'Amadeus** | vente saisie, absente du rapport : annuler la vente ou attendre le prochain rapport |
 | **Ailleurs** | le billet est déjà sur un autre jour |
 | **Numéro invalide** | numéro illisible ou en double |
@@ -49,6 +49,12 @@ Menu « À valider ». Vous y trouvez :
 
 - les **réponses des agents** sur un coût, un numéro, un type de billet, un signe ou une annulation :
   « Approuver », ou « Rejeter » avec un motif puis « Rejeter la réponse » ;
+- les billets **« Pas une vente »** (décision du 30 octobre) : un billet du rapport que personne ne
+  saisira, écarté avec un motif par l'agent, par vous ou par l'autre validateur. « Approuver » : le
+  billet ne bloque plus la journée ; « Rejeter » (avec un motif) : l'écart redevient ouvert. Rien
+  n'est effacé : la ligne reste dans le rapport Amadeus et dans l'historique, aucune vente n'est
+  créée, et le TJQ APRES ne contient pas ce billet (c'est voulu). Le compte du partenaire ne
+  change pas ;
 - les **frais exceptionnels de partenaires** : « Approuver », ou « Rejeter et remettre les frais
   standard ».
 
@@ -60,6 +66,12 @@ Vous ne pouvez pas valider votre propre réponse ni vos propres frais : l'autre 
 Menu « Journées », ouvrez le jour. Le cadre « Avant de clôturer » dit ce qui manque encore
 (rapport non reçu, écarts ouverts, frais à valider, liste des partenaires à voir). Pour la liste
 des billets partenaires absents du rapport, lisez-la puis touchez « J'ai vu la liste ».
+
+Un billet « Pas une vente » bloque tant qu'il n'est pas approuvé (« 1 réponse attend la
+validation… »). Une fois approuvé, la page de la journée et la confirmation de clôture le
+listent sous **« Billets écartés (pas une vente) »**, avec son motif. Ce n'est pas la liste des
+billets partenaires absents du rapport : celle-là reste à voir avec « J'ai vu la liste ». Relancer
+la comparaison garde la décision tant que la ligne du rapport ne change pas.
 
 Quand tout est réglé : « Clôturer la journée », puis « Oui, clôturer la journée ». Une journée
 clôturée refuse toute modification de ses ventes, et le TJQ APRES est enregistré.

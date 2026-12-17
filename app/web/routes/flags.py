@@ -75,17 +75,20 @@ CHOICE_LABELS = {
     "mine_right": "Ma valeur est juste",
     "void_entry": "Annulation de la vente",
     "acknowledged": "En attente du prochain rapport",
+    "not_a_sale": "Pas une vente",
     "validated": "Validé",
     "rejected": "Rejeté",
 }
 NOTE_WAITING = "En attente de validation"
 NOTE_LATER = "En attente du prochain rapport"
-ACT_AMADEUS, ACT_MINE, ACT_VOID, ACT_WAIT, ACT_ENTER = (
+NOTE_SET_ASIDE = "Pas une vente (validé) : {reason}"
+ACT_AMADEUS, ACT_MINE, ACT_VOID, ACT_WAIT, ACT_ENTER, ACT_NOT_SALE = (
     "amadeus_right",
     "mine_right",
     "void_entry",
     "acknowledged",
     "enter",
+    "not_a_sale",
 )
 DAY_LABELS = {
     "open": "Ouverte",
@@ -167,7 +170,7 @@ def _actions(flag: ComparisonFlag, report_day_status: str) -> tuple[tuple[str, .
     if flag.kind == "not_in_amadeus":
         return (ACT_VOID, ACT_WAIT), ""
     if flag.kind == "not_sent":
-        return (ACT_ENTER,), ""
+        return (ACT_ENTER, ACT_NOT_SALE), ""
     return (), ""
 
 
@@ -177,6 +180,9 @@ def _note(flag: ComparisonFlag, decisions: list[FlagDecision]) -> str:
         return NOTE_WAITING
     if last is None:
         return ""
+    agents = [d for d in decisions if d.stage == "agent"]
+    if flag.status == "resolved" and agents and agents[-1].choice == ACT_NOT_SALE:
+        return NOTE_SET_ASIDE.format(reason=agents[-1].reason or "")
     if flag.status == FLAG_OPEN and last.choice == "rejected":
         return f"Rejeté : {last.reason}"
     if flag.status == FLAG_OPEN and last.choice == "acknowledged":

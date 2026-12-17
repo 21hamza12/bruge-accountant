@@ -11,7 +11,9 @@ set, CANX lines removed, in SEQ order; a totals row under the table (after one b
   holds it. P.B follows decision 21 (``pb_per_line``: the full price on the sale's first ticket, 0
   on the others) and the lines of a multi-ticket sale carry a marker ("Vente #12 · 2 billets"). A
   line with no active app sale has empty P.B / AG / CLT / AP and is marked (B8 wiring / B9 turn it
-  into a flag). Manager and accountant only (``permissions.can_export_day``).
+  into a flag). Manager and accountant only (``permissions.can_export_day``). A ticket set aside
+  as « Pas une vente » (decision 27: validated by a second person) is left out ON PURPOSE: it was
+  never a sale. The report keeps its line (the TJQ AVANT) and the day page lists it.
 * ``build_apres_xlsx`` is pure: report in, bytes out. Amounts are numbers (2 decimals), nothing is a
   formula: every text cell is cleaned of characters XML cannot hold, gets a leading ``'`` when it
   starts with ``= + - @``, tab or CR, and is forced to a string cell.
@@ -288,6 +290,31 @@ def _build_lines(amadeus: Sequence[AmadeusLine], views: Sequence[SaleView]) -> l
     return lines
 
 
+def _without_set_aside(
+    db: Session,
+    agency_id: int,
+    day: date,
+    amadeus: list[AmadeusLine],
+    views: Sequence[SaleView],
+) -> list[AmadeusLine]:
+    """The lines without the tickets set aside as « Pas une vente » (decision 27): a ticket that
+    was never a sale has no place in the sheet of the day's sales, so it is left out ON PURPOSE
+    (the report keeps the line; the day page lists it with its reason). A ticket that a sale holds
+    after all stays (the next comparison drops the old decision anyway)."""
+    found = days.get_day(db, agency_id, day)
+    skipped = (
+        approvals.set_aside_docs(db, agency_id, found.id) if found is not None else frozenset()
+    )
+    if not skipped:
+        return amadeus
+    held = {row.doc_number for row in sales.ticket_rows(views)}
+    return [
+        a
+        for a in amadeus
+        if (doc := normalise_doc(a.doc_number, a.airline)) not in skipped or doc in held
+    ]
+
+
 def apres_rows(db: Session, actor: User, report_day: date) -> ApresReport | None:
     """The TJQ APRES of ``report_day`` for the actor's agency, or None when no Amadeus report was
     uploaded for it. Raises ``PermissionError`` for a role that may not export and
@@ -310,9 +337,10 @@ def apres_rows(db: Session, actor: User, report_day: date) -> ApresReport | None
         )
         if a.trnc.strip().upper() != TRNC_CANX
     ]
+    views = sales.sales_for_day_for(db, actor, report_day)
+    amadeus = _without_set_aside(db, agency_id, report_day, amadeus, views)
     if len(amadeus) > MAX_LINES:
         raise ExportError(TOO_MANY_LINES)
-    views = sales.sales_for_day_for(db, actor, report_day)
     return make_report(
         day=report_day,
         agy_no="",  # the upload does not store the agency number

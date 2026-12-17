@@ -133,6 +133,8 @@ def day_view(
     # The comparison with the Amadeus report (B8): the numbers this viewer may see.
     summary = flags.day_summary(db, user, report_day) if report_day else None
     counts = summary.counts if summary else None
+    # Tickets of the report set aside as « Pas une vente » (decision 27): not sales, not flags.
+    set_aside = approvals.set_aside_for_day(db, user, report_day) if report_day else ()
     # The close gate (B9), read-only: what would stop a closer today.
     can_close = report_day is not None and not closed and permissions.can_close_day(user)
     gate = (
@@ -158,6 +160,7 @@ def day_view(
         show_profit=show_profit,
         received=received,
         comparison=counts,
+        set_aside=set_aside,
         can_run_comparison=received and not closed and permissions.can_run_comparison(user),
         events=[{"e": e, "actor": names.get(e.actor_user_id)} for e in events],
         upload=upload,
@@ -213,6 +216,7 @@ def day_confirm_close(day: str, db: Db, clock: Now, auth: Closer) -> Response:
         day=chosen,
         totals=sales.day_totals(views, with_profit=permissions.can_see_profit(auth.user)),
         gate=approvals.gate_status(db, auth.user, report_day, check_stale=True),
+        set_aside=approvals.set_aside_for_day(db, auth.user, report_day),
     )
 
 

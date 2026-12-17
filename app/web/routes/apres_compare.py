@@ -42,7 +42,7 @@ from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.responses import Response
 
-from app import apres_compare, audit, days, export_apres, permissions
+from app import approvals, apres_compare, audit, days, export_apres, permissions
 from app.auth import ratelimit
 from app.clock import Clock
 from app.ingest import EmptyFileError, FileTooLargeError, NotAnXlsxError, check_bytes
@@ -145,8 +145,13 @@ def _view(
     warnings: tuple[str, ...] = (),
     status_code: int = 200,
 ) -> Response:
+    # The tickets set aside as « Pas une vente » are left out of the app's sheet on purpose
+    # (decision 27): listed here so a row "only in hers" for one of them is not taken for a miss.
+    report_day = days.get_day(db, auth.user.agency_id, day)
+    set_aside = approvals.set_aside_for_day(db, auth.user, report_day) if report_day else ()
     return page(
         "days/compare.html",
+        set_aside=set_aside,
         status_code=status_code,
         headers=NO_STORE,
         **shell_context(db, auth, ACTIVE_DAYS),

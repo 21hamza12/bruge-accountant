@@ -300,7 +300,7 @@ def _shape(url: str) -> dict[str, dict[str, Any]]:
 def test_the_migrated_tables_match_the_models(db_url: str, tmp_path: Path) -> None:
     if _is_postgres(db_url):
         pytest.skip("compared on SQLite")
-    migrate(db_url, revision="0013")
+    migrate(db_url)  # the models describe the head: 0020 widened the choices (decision 27)
     model_url = f"sqlite:///{tmp_path / 'model.db'}"
     model_engine = create_engine(model_url)
     Base.metadata.create_all(model_engine)

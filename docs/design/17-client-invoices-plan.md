@@ -67,6 +67,19 @@ suggestion**, and a person confirms it.
   again with the former client suggested. A switch to a partner sale clears the link.
 - Two clients found to be the same person are merged (accountant or manager), and the merge is
   recorded. Every change of a link is kept in an append-only history.
+- **A wrong confirmation can be undone** (review 3, 18 Dec 2026). The owner of the very name and
+  phone always wins over a remembered pair. A pair is never edited, only retired: when the
+  accountant forgets it (« Oublier » on the client's page), attaches it to another client or to
+  its true owner, or removes or changes the phone of its client. The sales the pair linked by
+  itself, that nobody confirmed, then wait again with a suggestion; a sale can also be put back
+  by hand (« Remettre à vérifier »). A renamed client keeps its former name, which only suggests
+  it. A re-check never creates a client.
+- **A debt never vanishes while a sale waits. The rule G2 follows:** an active direct sale that
+  waits counts on the account of its **former client** (the client it belonged to before it
+  started waiting, `sale_clients.former_client_id`, read through merges), else on that of its
+  **suggested client**, else as a **debt without a name**. It moves to its real client the moment
+  a person or the matching links it. The former client is kept however often the sale changes
+  while it waits; only a link clears it.
 
 **Invoice:**
 - Lines are the picked sales, one line per ticket. A sale with several tickets has one price, so
@@ -96,58 +109,97 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 | **G0** | The agencies' Excel invoice in the layout they know: one tab per month, the two halves side by side, the same columns, the totals box and the payments with « Solde net ». Replaces the layout of slice F3; the figures and the frozen periods do not change | the owner's OK on the sample |
 | **G5** | Switch-over: the unpaid invoices of the old software, entered once per client | the list, on that day |
 
-## 5. G1 as built (17 Dec 2026)
+## 5. G1 as built (17 Dec 2026, review 3 on 18 Dec)
 
-Migration `0021` (five tables), the matching `app/client_links.py`, the person's side
+Migration `0021` (six tables), the matching `app/client_links.py`, the person's side
 `app/clients.py`, the pages `app/web/routes/clients.py` (`/clients`), one new check
-`permissions.can_manage_clients` (manager, accountant). Tests: `tests/test_client_links.py`,
-`tests/test_clients.py`, `tests/test_client_pages.py`, `tests/test_migration_0021.py`, and on
-Postgres only `tests/test_clients_postgres.py` and the client cases of `tests/test_rls.py`.
+`permissions.can_manage_clients` (manager, accountant), one command `link-clients`. Tests:
+`tests/test_client_links.py`, `tests/test_clients.py`, `tests/test_client_corrections.py` (the
+wrong-person scenarios), `tests/test_client_pages.py`, `tests/test_migration_0021.py`,
+`tests/test_cli_link_clients.py`, and on Postgres only `tests/test_clients_postgres.py` and the
+client cases of `tests/test_rls.py`.
 
 - **Tables.** `clients` (code `CU<yymm>-<seq>`, `seq` one running number per agency, both unique
   per agency; `merged_into_id` NULL = active; one active client per phone), `client_merges`
-  (append-only), `sale_clients` (one row per sale: the client, a status, and the sale version it
-  was settled for). The sale versions are not touched: CLT and AP stay as typed. Nothing is ever
-  deleted; a trigger keeps a client's id, agency, `seq`, `code` and `created_at`, and refuses an
-  un-merge. `client_aliases` (confirmed name and phone pairs) and `sale_client_events` (the
-  history, append-only). FORCE RLS on all five, `GRANTS` extended.
-- **Matching** (rule of §3, revised after review): a confirmed pair (`client_aliases`); the same
-  phone with the same name (the client's or one merged into it); the name alone when no phone is on
-  either side and one client has it; else a new client. Everything else waits with a status
-  (`same_phone`, `same_name`, `ambiguous`, `changed`, `no_name`, `failed`) and a suggested client.
-  The agency's numbers (users, details, wallets) are ignored. Placeholders: « CLIENT », « CLIENT
-  DIRECT », « PASSAGER », « INCONNU », « X », one letter, no letter at all.
+  (append-only), `sale_clients` (one row per sale: the client, a status, the sale version it was
+  settled for, the remembered pair it came through `via_alias_id`, and while it waits its
+  `former_client_id`). The sale versions are not touched: CLT and AP stay as typed. Nothing is
+  ever deleted; a trigger keeps a client's id, agency, `seq`, `code` and `created_at`, and refuses
+  an un-merge. `client_aliases`: the names a client is remembered by, a pair (name, phone) a
+  person confirmed or a former name (no phone); never edited, only retired once
+  (`retired_at`, `retired_by_user_id`, a trigger), one live pair per (name, phone) and one live
+  former name per client and name (partial unique indexes). `sale_client_events` and
+  `client_alias_events` (the histories, append-only: ids, a reason or an action, who, when).
+  FORCE RLS on all six, composite foreign keys, `GRANTS` extended.
+- **Matching** (rule of §3): the same phone with the same name (the client's or one merged into
+  it) first, so the owner of the very pair always wins; then a live remembered pair (the link
+  records it, reason `via_alias`); the name alone when no phone is on either side and one client
+  has it; else a new client. Everything else waits with a status (`same_phone`, `same_name`,
+  `ambiguous`, `changed`, `no_name`, `failed`, `recheck`) and a suggested client. A former name
+  only suggests its client (`same_name`). The agency's numbers (users, details, wallets) are
+  ignored. Placeholders: « CLIENT », « CLIENT DIRECT », « PASSAGER », « INCONNU », « X », one
+  letter, no letter at all.
+- **Undoing a wrong confirmation.** A pair is withdrawn (`client_links.withdraw_alias`) when the
+  accountant forgets it (« Oublier », on the client's page, which lists the live names of the
+  client and of those merged into it), when the same pair is attached to another client (action
+  `moved`; remembered again for that client only when asked), when its client's phone is removed
+  or changed (`phone_changed`), and when a person's change (an edit, a merge, a new client with a
+  phone) makes a client the owner of that very name and phone (`claim_pairs`, `moved`). The
+  sales it linked by itself that nobody confirmed then wait as `recheck`, with a suggestion: the
+  client it moved to, else what the matching says now, else the client they were on. A sale
+  whose client may no longer change (`may_change_client`) stays. « Remettre à vérifier » on a
+  client's page puts one sale back the same way (reason `detached`).
 - **Existing sales, and every change.** A sale whose `sale_clients` row is missing or behind
   `sales.current_version` is work to do (version 0: look again). The migration reads no sale.
   `sync_sales` settles such sales in batches of 100, each batch one short transaction: right after
-  a sale is saved on the form (that sale only, after its own commit), and when a « Clients » page
-  is opened (up to 5 batches; the page says how many are still waiting). Repeating it is
-  harmless. A price or day change keeps the link. A new name or phone is matched again; a person's
-  choice then waits as `changed`. A client created by one sale alone follows a typo correction;
-  when the corrected sale goes to somebody else, that client loses its phone. One sale that raises
+  a sale is saved on the form (that sale only, after its own commit), when a « Clients » page is
+  opened (up to 5 batches; the page says how many are still waiting), and with
+  `python -m app link-clients --agency <slug>` (every batch until none is left; counts only; the
+  runbook says when). Repeating it is harmless. A price or day change keeps the link. A new name
+  or phone is matched again; a person's choice then waits as `changed`. A client created by one
+  sale alone follows a typo correction, only when `may_change_client` says yes for that sale; when
+  the corrected sale goes to somebody else, that client loses its phone. One sale that raises
   anything is marked `failed` and the page still opens.
-- **A person's correction** (edit, merge, attach) makes only the waiting sales that name, suggest
-  or share a phone with the clients touched look again, under the same rule; `changed` and
-  `no_name` still wait for a person.
+- **A person's correction** (edit, merge, attach, forget) makes only the waiting sales that name,
+  suggest or share a phone with the clients touched look again (`same_phone`, `same_name`,
+  `ambiguous`, `failed`), under the same rule. **A re-check never creates a client**: it links, or
+  the sale keeps waiting with its suggestion. A rename remembers the former name. `changed`,
+  `no_name` and `recheck` still wait for a person.
 - **Attaching by hand** changes the client's record only when the person ticks « Ajouter le
   numéro » or « Prendre le nom », audited by field name. « Ventes sans client » shows groups (one
-  suggested client, one name and phone), the same phone first, then former choices, the same name,
-  the rest; each group up to 50 sales is confirmed in one click, the count on the button; a sale
-  that changed meanwhile is left out and the page says so.
+  status, one suggested client, one name and phone), the same phone first, then former choices,
+  the same name, the rest. Only `same_phone` and `same_name` groups have the one-click button
+  (up to 50 sales, the count on it); the post carries the status, the client and each sale's
+  version that the page showed, and a sale that no longer matches all of them, or has another
+  name and phone than the others, is left out and the page says so. The pair is remembered only
+  when the visible box « Retenir ce nom et ce numéro » is ticked (unticked by default). `changed`,
+  `no_name`, `ambiguous`, `failed` and `recheck` are settled sale by sale.
 - **History and G2/G3.** `sale_client_events`: every change of status or client, with the sale
-  version, a reason code (`first`, `sale_changed`, `retry`, `attached`, `attached_new`, `error`),
-  the person or NULL for the matching, the time. `client_links.may_change_client` (yes for now) is
-  asked by every path that moves a link; G2 and G3 make it say no for a sale invoiced or paid.
+  version, a reason code (`first`, `sale_changed`, `retry`, `attached`, `attached_new`, `error`,
+  `via_alias`, `pair_withdrawn`, `detached`), the person or NULL for the matching, the time.
+  `client_alias_events`: `remembered`, `former_name`, `forgotten`, `moved`, `phone_changed`,
+  `renamed`, always by a person. `client_links.may_change_client` (yes for now) is asked by every
+  path that changes the client of a sale, the in-place correction of a client included; G2 and
+  G3 make it say no for a sale invoiced or paid. The former client of a waiting sale is never
+  lost: the rule G2 follows is in §3.
 - **Locks.** One advisory lock per agency (namespace 170021), always the first lock of its
   transaction, never asked for by a transaction holding a report-day, sale or partner lock. After
   a save it is only tried (`pg_try_advisory_xact_lock`): an agent never waits; a sale that lost the
   race is settled by the next sweep. Two sales of the same new client therefore give one client.
   A batch then takes KEY SHARE on its sales with SKIP LOCKED (a sale being edited is left for the
-  next batch) and sets `lock_timeout` to 2 s; a timeout counts as a lost lock. The migration sets
-  `lock_timeout` to 5 s. A trigger refuses a merge into a client that is itself merged.
+  next batch) and sets `lock_timeout` to 2 s; a timeout counts as a lost lock. `link-clients`
+  waits for the lock like a page does, pauses between batches and tries a lost batch again three
+  times. The migration sets `lock_timeout` to 5 s. A trigger refuses a merge into a client that is
+  itself merged.
 - **Merge.** Recorded in `client_merges`; the merged client points at the kept one (clients merged
-  into it earlier are re-pointed, so it is one level deep); links are not rewritten, they are read
-  through `merged_into_id`. Its code is never reused. G2 and G3 can keep the client id they were
-  written with: « everything of client X » is X and the clients merged into X.
-- **Privacy.** Searches are POSTs; URLs carry ids and fixed words; logs and audit details carry ids,
-  codes and field names only. No cost and no profit on any client page.
+  into it earlier are re-pointed, so it is one level deep); links and pairs are not rewritten,
+  they are read through `merged_into_id`. Its code is never reused. G2 and G3 can keep the client
+  id they were written with: « everything of client X » is X and the clients merged into X.
+- **Rollback.** `init-db` on a database whose revision is a later one of ours leaves it alone,
+  exit 0, and sends an alert; a database that says it is later but lacks tables of this release
+  (core ones or those of our head) is refused, exit 1. From 0021 on, a test refuses any migration
+  that adds a NOT NULL column without a default to an existing table, so the previous release
+  keeps working on the newer database.
+- **Privacy.** Searches are POSTs; URLs carry ids and fixed words; logs, audit details and the
+  command's output carry ids, codes, counts and field names only. No cost and no profit on any
+  client page.

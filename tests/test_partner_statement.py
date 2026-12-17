@@ -259,7 +259,7 @@ def dt(day: int, month: int = 10) -> datetime:
 
 TICKET_HEAD = (
     "DATE", "SEQ NO", "A/L", "DOC NM", "TOTAL DOC", "PAX NAME", "AS", "TRNC", "RLOC",
-    "Frais BRG", "P.T",
+    "Frais", "P.T",
 )  # fmt: skip
 BOX_HEAD = ("TT PT", "TT DOC")
 LEDGER_HEAD = ("Date", "Credit", "Debit")
@@ -307,6 +307,19 @@ FIRST_LEDGER = ending(
     "23168", "22868", "0", [(dt(12), D("10000"), None, "Espèces · VIR 77")], "10000", "-13168",
     owed("13 168"),
 )  # fmt: skip
+# « Pour payer », under the last sentence of the newest half, from the agency's details.
+PAY = [
+    (),
+    ("Pour payer",),
+    ("Banque : Banque Test",),
+    ("Compte : 00000 00000 00000000000 00",),
+    ("Bankily : 22000000",),
+    ("Masrvi : 22000001",),
+    ("Sedad : 22000002",),
+    ("Tél. : +222 45 00 00 00 / 22 00 00 00",),
+    ("NIF : 00000000",),
+]
+FIRST_LEDGER_PAY = FIRST_LEDGER + PAY
 
 
 # --- the closed half: exact cells, from the snapshot ---------------------------------------------
@@ -329,7 +342,8 @@ def test_a_closed_period_gives_exact_cells_and_totals(env: Env) -> None:
     assert ws["B1"].value == "Agence Test — Compte : Partenaire Test — Octobre 2026"
     assert ws["B3"].value == "Du 1 au 15 octobre"
     assert table(ws) == FIRST_TABLE
-    assert ledger(ws) == FIRST_LEDGER
+    assert ledger(ws) == FIRST_LEDGER_PAY
+    assert ws["O19"].value == "Pour payer" and ws["O19"].font.bold
     # Only the first half: nothing to the right of its ledger.
     assert ws.max_column == LEFT + BOX + 3
     # A closed statement never says « PROVISOIRE », anywhere.
@@ -354,7 +368,7 @@ def test_the_closed_statement_never_changes_when_a_sale_changes_after_the_close(
     edit_sale_after_close(env, pid, sale_id, "30000")
     after = workbook(m.get(url(pid)).content)
     assert table(after) == table(before) == FIRST_TABLE
-    assert ledger(after) == ledger(before) == FIRST_LEDGER
+    assert ledger(after) == ledger(before) == FIRST_LEDGER_PAY
     # The difference went to the open half, as a correction; the closed half beside it is the
     # frozen one, unchanged.
     both = workbook(m.get(url(pid, OCT_16)).content)
@@ -364,8 +378,14 @@ def test_the_closed_statement_never_changes_when_a_sale_changes_after_the_close(
     [correction] = right[1:-1]
     assert correction[0] == dt(18) and correction[4] == correction[10] == D("8632")
     assert correction[7] == "CORRECTION"
-    assert str(correction[5]).startswith(f"Vente #{sale_id} modifiée après la clôture")
-    assert ledger(both, RIGHT) == ending("8632", "8632", "13168", [], "0", "-21800", owed("21 800"))
+    # The sale is named by its ticket, never by the application's internal id.
+    assert correction[5] == (
+        "Billet 3940000001 : vente modifiée après la clôture de la période du 1 au 15 octobre 2026"
+    )
+    assert not any(f"#{sale_id}" in t for t in texts(both))
+    assert ledger(both, RIGHT) == (
+        ending("8632", "8632", "13168", [], "0", "-21800", owed("21 800")) + PAY
+    )
 
 
 def test_the_closed_statement_reads_the_snapshot_not_the_live_sales(
@@ -390,7 +410,7 @@ def test_the_closed_statement_reads_the_snapshot_not_the_live_sales(
         )
     assert not statement.provisional and statement.closing == Decimal("13168.00")
     ws = workbook(partner_statement.build_statement_xlsx(statement))
-    assert table(ws) == FIRST_TABLE and ledger(ws) == FIRST_LEDGER
+    assert table(ws) == FIRST_TABLE and ledger(ws) == FIRST_LEDGER_PAY
 
 
 def test_a_snapshot_that_does_not_add_up_is_refused(env: Env) -> None:
@@ -465,7 +485,7 @@ def test_a_snapshot_closed_before_g0_prints_blank_seq_no_and_as(
     ws = workbook(env.manager_a().get(url(pid)).content)
     blank = (SALE_ROW[0], None, *SALE_ROW[2:6], None, *SALE_ROW[7:])
     assert table(ws) == [TICKET_HEAD, blank, *FIRST_TABLE[2:]]
-    assert ledger(ws) == FIRST_LEDGER
+    assert ledger(ws) == FIRST_LEDGER_PAY
     assert "005094" not in texts(ws) and "0004SV" not in texts(ws)
 
 
@@ -500,7 +520,7 @@ def test_the_second_half_gives_both_halves_and_carries_the_balance(env: Env) -> 
     assert ledger(ws, RIGHT) == ending(
         "800", "800", "13168", [(dt(17), D("3000"), None, "Bankily")], "3000", "-10968",
         owed("10 968"),
-    )  # fmt: skip
+    ) + PAY  # fmt: skip
     # The first half is closed: only the second is provisional.
     assert [t for t in texts(ws) if "PROVISOIRE" in t] == ["Du 16 au 31 octobre — PROVISOIRE"]
 
@@ -759,8 +779,14 @@ def test_a_download_is_audited_with_ids_only(env: Env) -> None:
     assert isinstance(period_id, int)
     assert [e.details for e in events] == [
         {"partner_id": pid, "period_start": "2026-10-01", "period_id": period_id,
-         "provisional": False},
-        {"partner_id": pid, "period_start": "2026-10-16", "period_id": None, "provisional": True},
+         "provisional": False,
+         "halves": [{"start": "2026-10-01", "end": "2026-10-15", "period_id": period_id,
+                     "provisional": False}]},
+        {"partner_id": pid, "period_start": "2026-10-16", "period_id": None, "provisional": True,
+         "halves": [{"start": "2026-10-01", "end": "2026-10-15", "period_id": period_id,
+                     "provisional": False},
+                    {"start": "2026-10-16", "end": "2026-10-31", "period_id": None,
+                     "provisional": True}]},
     ]  # fmt: skip
     assert all(e.actor_user_id == env.seeded.manager_a for e in events)
     assert "Secret" not in repr([e.details for e in events])
@@ -901,7 +927,7 @@ def test_a_partner_name_starting_with_equals_is_an_exact_text_cell(env: Env) -> 
     ws = workbook(env.manager_a().get(url(pid)).content)
     assert ws["B1"].value == "Agence Test — Compte : =SOMME(1;2) Partenaire — Octobre 2026"
     assert ws["B1"].data_type == "s"
-    assert table(ws) == FIRST_TABLE and ledger(ws) == FIRST_LEDGER
+    assert table(ws) == FIRST_TABLE and ledger(ws) == FIRST_LEDGER_PAY
 
 
 # --- invisible characters -------------------------------------------------------------------------
@@ -1068,7 +1094,135 @@ def test_a_corrupt_snapshot_is_a_409_page_and_one_log_line(
     assert response.headers["content-type"].startswith("text/html")
     assert response.headers["cache-control"] == "no-store"
     assert "Le relevé figé de cette période est illisible" in response.text
+    assert "Demi-mois qui ne peut pas être imprimé : du 1 au 15 octobre 2026." in response.text
     [(message, extra)] = logged
     assert extra == {"partner_id": pid, "period_id": _period_id(env, pid)}
     assert "Secret" not in message
     assert audit_events(env.db.owner_url, env.seeded.agency_a, "partner_statement_downloaded") == []
+
+
+# --- « Pour payer », correction lines, the reason's help ------------------------------------------
+
+
+def test_the_pay_block_prints_only_what_is_filled_in_and_nothing_without_details(
+    env: Env,
+) -> None:
+    pid, _ = setup_account(env)
+    ws = workbook(env.manager_a().get(url(pid)).content)
+    no_details = FIRST_LEDGER[:-1] + [owed("13 168", "Agence A")]
+    assert ledger(ws) == no_details  # no details: no block at all
+    assert "Pour payer" not in texts(ws)
+    save_details(env, {"name_fr": "Agence Test", "bankily": "22000000", "nif": "00000000"})
+    ws = workbook(env.manager_a().get(url(pid)).content)
+    assert ledger(ws) == [*FIRST_LEDGER, (), ("Pour payer",), ("Bankily : 22000000",),
+                          ("NIF : 00000000",)]  # fmt: skip
+    save_details(env, {"name_fr": "Agence Test", "address": "Rue Test"})  # nothing to pay with
+    assert "Pour payer" not in texts(workbook(env.manager_a().get(url(pid)).content))
+
+
+def test_the_pay_block_is_under_the_newest_half_only_and_moves_nothing(env: Env) -> None:
+    pid, _ = setup_account(env)
+    close_first_period(env, pid)
+    without = workbook(env.manager_a().get(url(pid, OCT_16)).content)
+    save_details(env)
+    ws = workbook(env.manager_a().get(url(pid, OCT_16)).content)
+    # The first half has no block; only the agency's name in the sentences differs.
+    assert ledger(without) == FIRST_LEDGER[:-1] + [owed("13 168", "Agence A")]
+    assert ledger(ws) == FIRST_LEDGER
+    right, before = ledger(ws, RIGHT), ledger(without, RIGHT)
+    assert right[-len(PAY) :] == PAY
+    assert right[: -len(PAY)][:-1] == before[:-1]
+    assert table(ws) == table(without) and table(ws, RIGHT) == table(without, RIGHT)
+
+
+def test_a_typed_payment_detail_never_starts_a_cell() -> None:
+    from app import partner_statement as ps
+    from app.models import AgencyDetails
+
+    details = AgencyDetails(agency_id=1, bank_name="=HYPERLINK(1)", bankily="\u200b+1", nif=" ")
+    assert ps.pay_lines(details) == ("Banque : =HYPERLINK(1)", "Bankily : +1")
+    assert ps.pay_lines(None) == ()
+
+
+def test_a_correction_is_named_by_its_tickets_or_neutrally(env: Env) -> None:
+    from app import partner_statement as ps
+
+    reason = "Vente #12 modifiée après la clôture de la période du 1 au 15 octobre 2026"
+    assert ps._label("CORRECTION", "system", reason, "", ("3940000001",)) == (
+        "Billet 3940000001 : vente modifiée après la clôture de la période du 1 au 15 octobre 2026"
+    )
+    assert ps._label("CORRECTION", "system", reason, "", ("3940000001", "3940000002")) == (
+        "Billets 3940000001, 3940000002 : vente modifiée après la clôture de la période du 1 au "
+        "15 octobre 2026"
+    )
+    assert ps._label("CORRECTION", "system", reason, "", ()) == (
+        "Vente modifiée après la clôture de la période du 1 au 15 octobre 2026"
+    )
+    assert ps._label("CORRECTION", "system", "", "", ()) == "Correction après clôture"
+
+
+def test_a_closed_correction_keeps_its_frozen_tickets_and_an_old_one_is_neutral(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import partner_statement
+
+    pid, sale_id = setup_account(env)
+    close_first_period(env, pid)
+    edit_sale_after_close(env, pid, sale_id, "30000")  # a correction in the second half
+    close_at(env, pid, OCT_16, NOV_5)
+    with owner_session(env.db.owner_url) as s:
+        rebind_tenant(s, env.seeded.agency_a)
+        row = s.scalars(
+            select(PartnerPeriod).where(
+                PartnerPeriod.partner_id == pid, PartnerPeriod.start_date == OCT_16
+            )
+        ).one()
+        [entry] = (row.snapshot or {})["entries"]
+        assert entry["doc_numbers"] == ["3940000001"]
+    expected = "Billet 3940000001 : vente modifiée après la clôture de la période du 1 au"
+    found = table(workbook(env.manager_a().get(url(pid, OCT_16)).content), RIGHT)
+    assert str(found[1][5]).startswith(expected)
+    real = partner_statement._snapshot_of
+
+    def before_g0(*args: Any) -> Any:
+        snapshot = dict(real(*args) or {})
+        snapshot["entries"] = [
+            {k: v for k, v in e.items() if k != "doc_numbers"} for e in snapshot["entries"]
+        ]
+        return snapshot
+
+    monkeypatch.setattr(partner_statement, "_snapshot_of", before_g0)
+    ws = workbook(env.manager_a().get(url(pid, OCT_16)).content)
+    assert table(ws, RIGHT)[1][5] == (
+        "Vente modifiée après la clôture de la période du 1 au 15 octobre 2026"
+    )
+    assert not any(f"#{sale_id}" in t for t in texts(ws))
+
+
+def test_the_line_form_says_the_reason_is_sent_to_the_partner(env: Env) -> None:
+    pid = new_partner(env)
+    html = env.manager_a().get(f"/partner-accounts/{pid}/lines/new").text
+    assert "Ce motif est imprimé sur le relevé Excel envoyé au partenaire." in html
+    assert 'aria-describedby="reason-help"' in html
+    _page_ok(html)
+
+
+def test_the_details_page_says_what_is_printed_where(env: Env) -> None:
+    html = env.manager_a().get("/agency-details").text
+    assert "le nom (français) en titre" in html
+    assert "dans le bloc « Pour payer »" in html
+
+
+def test_a_second_half_that_does_not_carry_the_balance_names_itself() -> None:
+    from app import partner_statement as ps
+
+    z = D("0.00")
+    first = ps.Half(OCT_1, date(2026, 10, 15), True, None, None, ps.Body((), (), (), z, z, z, z, z))
+    second = ps.Half(
+        OCT_16, date(2026, 10, 31), True, None, None,
+        ps.Body((), (), (), D("5.00"), z, z, z, D("5.00")),
+    )  # fmt: skip
+    with pytest.raises(ps.StatementError) as info:
+        ps._check_carried((first, second))
+    assert info.value.half is not None
+    assert ps.half_label(info.value.half) == "du 16 au 31 octobre 2026"

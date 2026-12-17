@@ -2,7 +2,7 @@
 F3; the layout of phase G, slice G0: the sheet the partner agencies already know, plan doc 17).
 
 One workbook is one month of one partner, on one tab (« OCT »): the half-months side by side, each
-with its table (DATE, SEQ NO, A/L, DOC NM, TOTAL DOC, PAX NAME, AS, TRNC, RLOC, Frais BRG, P.T), its
+with its table (DATE, SEQ NO, A/L, DOC NM, TOTAL DOC, PAX NAME, AS, TRNC, RLOC, Frais, P.T), its
 totals box (TT PT, TT DOC) and its ledger (previous balance, payments, Solde, Solde net).
 Downloading the first half gives the left block; downloading the second gives both. A half the
 account does not have is left out, and the other one takes the left place.
@@ -32,6 +32,14 @@ after the tickets: their amount is in TOTAL DOC and in P.T, with no fee, so TT D
 count them. The partner receives this file: a line that does not count (rejected, or still waiting
 for a decision) is NOT on it.
 
+**Correction lines** never show the sale's internal id: « Vente #12 … » becomes « Billet
+3940000001 : vente … » with the ticket numbers of the sale (frozen in the snapshot since G0, read
+live for an open half), or « Vente … » when there are none.
+
+**« Pour payer ».** Under the last sentence of the newest half: bank and account, Bankily,
+Masrvi, Sedad, phones and NIF from « Coordonnées de l'agence », only those filled in, and no
+block when none is. Nothing of the block above moves.
+
 **Formula injection.** Every text that a person typed (the names, the passenger, the reasons, the
 references) is first cleaned by ``clean_text`` (bidi overrides, zero-width characters and the
 byte-order mark removed), then goes through ``export_apres.neutralise`` (a leading ``= + - @``,
@@ -50,6 +58,7 @@ the actor's own (a partner of another agency is not found). This module only rea
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -76,23 +85,26 @@ from app.models import (
     ENTRY_SOURCE_AMADEUS,
     PERIOD_CLOSED,
     Agency,
+    AgencyDetails,
     PartnerPeriod,
     User,
 )
 from app.parsing.amadeus import clean_text
 from app.partner_accounts import report_seq_numbers, seq_of
-from app.partner_book import KIND_LABELS, METHOD_LABELS, PeriodView
+from app.partner_book import KIND_LABELS, METHOD_LABELS, PeriodView, correction_doc_numbers
 from app.partner_ledger import CENT, ZERO
 
 PROVISIONAL: Final = "PROVISOIRE"
 TICKET_HEAD: Final = (
     "DATE", "SEQ NO", "A/L", "DOC NM", "TOTAL DOC", "PAX NAME", "AS", "TRNC", "RLOC",
-    "Frais BRG", "P.T",
+    "Frais", "P.T",
 )  # fmt: skip
 OWED: Final = "Reste à payer à {agency} : {amount} {currency}"  # the partner owes
 CREDIT: Final = "Crédit en faveur de {partner} : {amount} {currency}"
 SETTLED: Final = "Compte soldé"
 ADM_LABEL: Final = "Pénalité compagnie (ADM)"
+PAY_TITLE: Final = "Pour payer"
+_SALE_ID = re.compile(r"^Vente #\d+ ")  # the start of ``partner_book.CORRECTION_REASON``
 REFUND_LABEL: Final = "Remboursement"
 DATE_FORMAT: Final = "d-mmm"
 WHOLE_FORMAT: Final = "#,##0"
@@ -129,9 +141,11 @@ _BOX = Border(left=_SIDE, right=_SIDE, top=_SIDE, bottom=_SIDE)
 
 class StatementError(UserError):
     """The statement cannot be built: a frozen period that does not add up (never printed).
-    ``period_id`` names the frozen row when there is one (for the log line, never shown)."""
+    ``period_id`` names the frozen row when there is one (for the log line, never shown);
+    ``half`` the dates of the half that cannot be printed (shown on the 409 page)."""
 
     period_id: int | None = None
+    half: tuple[date, date] | None = None
 
 
 class StatementNotFound(StatementError):
@@ -219,6 +233,7 @@ class Statement:
     partner_id: int
     partner_name: str
     halves: tuple[Half, ...]
+    pay_lines: tuple[str, ...] = ()  # « Pour payer », from the agency's details
 
     @property
     def asked(self) -> Half:
@@ -273,20 +288,41 @@ def _str(raw: object) -> str:
     return raw if isinstance(raw, str) else ""
 
 
+def _docs(raw: object) -> tuple[str, ...]:
+    """A correction's frozen ticket numbers; absent (before G0) or malformed gives none."""
+    if not isinstance(raw, list):
+        return ()
+    return tuple(d for d in raw if isinstance(d, str))
+
+
 def _list(raw: object) -> list[Mapping[str, Any]]:
     if not isinstance(raw, list) or not all(isinstance(item, Mapping) for item in raw):
         raise StatementError(BAD_SNAPSHOT)
     return raw
 
 
-def _label(kind: str, source: str, reason: str, doc_number: str) -> str:
+def _correction_label(reason: str, doc_numbers: tuple[str, ...]) -> str:
+    """A correction's text without the sale's internal id: « Billet(s) <numbers> : vente
+    modifiée après … », or « Vente modifiée après … » without ticket numbers."""
+    text = _SALE_ID.sub("Vente ", reason) if reason else KIND_LABELS[ENTRY_CORRECTION]
+    docs = [d for d in (clean_text(d) for d in doc_numbers) if d]
+    if not docs:
+        return text
+    word = "Billet" if len(docs) == 1 else "Billets"
+    tail = text[:1].lower() + text[1:] if text.startswith("Vente ") else text
+    return f"{word} {', '.join(docs)} : {tail}"
+
+
+def _label(
+    kind: str, source: str, reason: str, doc_number: str, doc_numbers: tuple[str, ...] = ()
+) -> str:
     """What the partner reads for a manual line: what it is, then the reason typed for it. The
     reason of a refund proposed from Amadeus is the application's own note to the accountant
     (« montant Amadeus, à vérifier »): the ticket number is shown instead. A correction's reason
-    says it all already."""
+    says it all already, once its sale is named by its tickets (``doc_numbers``)."""
     reason, doc_number = clean_text(reason), clean_text(doc_number)
-    if kind == ENTRY_CORRECTION and reason:
-        return reason
+    if kind == ENTRY_CORRECTION:
+        return _correction_label(reason, doc_numbers)
     label = {ENTRY_ADM: ADM_LABEL, ENTRY_RFND: REFUND_LABEL}.get(kind) or KIND_LABELS.get(
         kind, kind
     )
@@ -356,6 +392,7 @@ def from_snapshot(row: PartnerPeriod, snapshot: Mapping[str, Any] | None) -> Bod
                     _str(e.get("source")),
                     _str(e.get("reason")),
                     _str(e.get("doc_number")),
+                    _docs(e.get("doc_numbers")),
                 ),
                 e.get("counted") is True,
                 _amount(e["amount"]),
@@ -412,11 +449,18 @@ def _from_live(db: Session, agency_id: int, period: PeriodView) -> Body:
         for line in period.sales
         for t in line.tickets
     )
+    sale_docs = correction_doc_numbers(db, agency_id, period.entries)
     entries = tuple(
         EntryRow(
             e.entry.entry_date,
             e.entry.kind,
-            _label(e.entry.kind, e.entry.source, e.entry.reason or "", e.entry.doc_number or ""),
+            _label(
+                e.entry.kind,
+                e.entry.source,
+                e.entry.reason or "",
+                e.entry.doc_number or "",
+                sale_docs.get(e.entry.sale_id, ()) if e.entry.sale_id is not None else (),
+            ),
             e.counted,
             e.entry.amount,
         )
@@ -461,14 +505,15 @@ def _snapshot_of(db: Session, agency_id: int, period_id: int) -> Mapping[str, An
 def _half(db: Session, agency_id: int, period: PeriodView) -> Half:
     """One half-month of the sheet: a closed one from its frozen row, an open one live."""
     row = period.row
-    if not period.closed or row is None:
-        body = _from_live(db, agency_id, period)
-        return Half(period.start, period.end, True, None, None, body)
     try:
+        if not period.closed or row is None:
+            body = _from_live(db, agency_id, period)
+            return Half(period.start, period.end, True, None, None, body)
         closed_on = closed_date(row)
         body = from_snapshot(row, _snapshot_of(db, agency_id, row.id))
     except StatementError as exc:
-        exc.period_id = row.id
+        exc.period_id = row.id if row is not None else None
+        exc.half = (period.start, period.end)
         raise
     return Half(period.start, period.end, False, closed_on, row.id, body)
 
@@ -479,6 +524,7 @@ def _check_carried(halves: tuple[Half, ...]) -> None:
         if after.body.opening != before.body.closing:
             error = StatementError(BAD_SNAPSHOT)
             error.period_id = after.period_id or before.period_id
+            error.half = (after.start, after.end)
             raise error
 
 
@@ -509,7 +555,36 @@ def statement_for(
         partner_id=acc.partner.id,
         partner_name=acc.partner.name,
         halves=halves,
+        pay_lines=pay_lines(details),
     )
+
+
+def pay_lines(details: AgencyDetails | None) -> tuple[str, ...]:
+    """The lines of « Pour payer », in order; only what is filled in (none without details).
+    Each starts with its label, so a typed value never starts a cell."""
+    if details is None:
+        return ()
+
+    def joined(*parts: tuple[str, str | None]) -> str:
+        return " · ".join(f"{label} : {v}" for label, raw in parts if (v := clean_text(raw or "")))
+
+    lines = (
+        # One detail per line: a line stays inside the four columns of the ledger, which is
+        # where the page ends for the newest half.
+        joined(("Banque", details.bank_name)),
+        joined(("Compte", details.bank_account)),
+        joined(("Bankily", details.bankily)),
+        joined(("Masrvi", details.masrvi)),
+        joined(("Sedad", details.sedad)),
+        joined(("Tél.", details.phones)),
+        joined(("NIF", details.nif)),
+    )
+    return tuple(line for line in lines if line)
+
+
+def half_label(half: tuple[date, date]) -> str:
+    """« du 1 au 15 octobre 2026 »: a half named for the 409 page."""
+    return f"du {half[0].day} au {date_fr(half[1])}"
 
 
 def statement_filename(statement: Statement) -> str:
@@ -636,8 +711,9 @@ def _table(sheet: _Sheet, left: int, body: Body) -> None:
     sheet.money(row, left + 10, body.tt_pt, font=_BOLD)
 
 
-def _box(sheet: _Sheet, left: int, body: Body, statement: Statement) -> None:
-    """The totals box and the ledger, in the partners' sign: negative when the partner owes."""
+def _box(sheet: _Sheet, left: int, body: Body, statement: Statement) -> int:
+    """The totals box and the ledger, in the partners' sign: negative when the partner owes.
+    Returns the row of the closing sentence."""
     sheet.text(TOTALS_ROW, left, "TT PT", font=_WHITE, fill=_BLUE, center=True)
     sheet.text(TOTALS_ROW, left + 1, "TT DOC", font=_WHITE, fill=_BLUE, center=True)
     sheet.money(TOTALS_ROW + 1, left, body.tt_pt, font=_BOLD)
@@ -666,6 +742,16 @@ def _box(sheet: _Sheet, left: int, body: Body, statement: Statement) -> None:
     sheet.text(row + 2, left, "Solde net", font=_WHITE, fill=_ORANGE)
     sheet.money(row + 2, left + 1, net, font=_WHITE, fill=_ORANGE)
     sheet.text(row + 3, left, _ending(net, statement), font=_ITALIC, box=False)
+    return row + 3
+
+
+def _pay_block(sheet: _Sheet, row: int, left: int, lines: tuple[str, ...]) -> None:
+    """« Pour payer » from ``row`` down; nothing at all without a line."""
+    if not lines:
+        return
+    sheet.text(row, left, PAY_TITLE, font=_BOLD, box=False)
+    for n, line in enumerate(lines, start=1):
+        sheet.text(row + n, left, line, box=False)
 
 
 def _ending(net: Decimal, statement: Statement) -> str:
@@ -698,7 +784,9 @@ def build_statement_xlsx(statement: Statement) -> bytes:
         left = FIRST_COL + n * BLOCK_STEP
         sheet.text(HALF_TITLE_ROW, left, _half_title(half), font=_BOLD, box=False)
         _table(sheet, left, half.body)
-        _box(sheet, left + BOX_OFFSET, half.body, statement)
+        last = _box(sheet, left + BOX_OFFSET, half.body, statement)
+        if half is statement.asked:  # the newest half
+            _pay_block(sheet, last + 2, left + BOX_OFFSET, statement.pay_lines)
         for offset, width in enumerate(TABLE_WIDTHS + BOX_WIDTHS):
             ws.column_dimensions[get_column_letter(left + offset)].width = width
     ws.page_setup.orientation = "landscape"
@@ -725,6 +813,8 @@ __all__ = [
     "TicketRow",
     "build_statement_xlsx",
     "closed_date",
+    "half_label",
+    "pay_lines",
     "from_snapshot",
     "statement_filename",
     "statement_for",

@@ -118,6 +118,7 @@ from app.partner_accounts import (
     partner_sale_lines,
     partner_sale_lines_many,
     report_seq_numbers,
+    sale_doc_numbers,
     seq_of,
 )
 from app.partner_ledger import (
@@ -1317,9 +1318,11 @@ def _snapshot(
     entries: Iterable[EntryView],
     payments: Iterable[PartnerPayment],
     seq_numbers: dict[tuple[date, str], str],
+    sale_docs: dict[int, tuple[str, ...]],
 ) -> dict[str, Any]:
-    """Every line of the period as it is sent to the partner (money as text). ``staff_sign`` and
-    ``seq_no`` ("" when the report has none) are only in the snapshots written since G0."""
+    """Every line of the period as it is sent to the partner (money as text). ``staff_sign``,
+    ``seq_no`` ("" when the report has none) and a correction's ``doc_numbers`` (the tickets of
+    its sale) are only in the snapshots written since G0."""
     return {
         "request_key": key,
         "opening": _money_text(totals.opening),
@@ -1355,6 +1358,11 @@ def _snapshot(
                 "doc_number": e.entry.doc_number,
                 "decision": None if e.decision is None else e.decision.decision,
                 "counted": e.counted,
+                **(
+                    {"doc_numbers": list(sale_docs.get(e.entry.sale_id, ()))}
+                    if e.entry.kind == ENTRY_CORRECTION and e.entry.sale_id is not None
+                    else {}
+                ),
             }
             for e in entries
         ],
@@ -1370,6 +1378,21 @@ def _snapshot(
             for p in payments
         ],
     }
+
+
+def correction_doc_numbers(
+    db: Session, agency_id: int, entries: Iterable[EntryView]
+) -> dict[int, tuple[str, ...]]:
+    """The ticket numbers of the sales the ``CORRECTION`` lines of ``entries`` point at."""
+    return sale_doc_numbers(
+        db,
+        agency_id,
+        [
+            e.entry.sale_id
+            for e in entries
+            if e.entry.kind == ENTRY_CORRECTION and e.entry.sale_id is not None
+        ],
+    )
 
 
 def _open_days(db: Session, agency_id: int, start: date, end: date) -> list[date]:
@@ -1470,7 +1493,8 @@ def close_period(
     if totals.pending:
         raise AccountConflict(LINES_PENDING)
     seq_numbers = report_seq_numbers(db, agency_id, sale_lines)
-    snapshot = _snapshot(key, totals, sale_lines, entries, payments, seq_numbers)
+    sale_docs = correction_doc_numbers(db, agency_id, entries)
+    snapshot = _snapshot(key, totals, sale_lines, entries, payments, seq_numbers, sale_docs)
     try:
         with db.begin_nested():
             result = db.execute(

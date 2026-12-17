@@ -185,3 +185,28 @@ def report_seq_numbers(
 def seq_of(seq_numbers: dict[tuple[date, str], str], day: date, ticket: TicketLine) -> str:
     """The SEQ NO of one ticket of a sale of ``day``, "" when the report has none."""
     return seq_numbers.get((day, normalise_doc(ticket.doc_number, ticket.airline)), "")
+
+
+def sale_doc_numbers(
+    db: Session, agency_id: int, sale_ids: Iterable[int]
+) -> dict[int, tuple[str, ...]]:
+    """The ticket numbers of each sale of ``sale_ids``, from its latest version that has tickets
+    (a voided version may hold none): what a correction line names instead of the sale's internal
+    id on the partner's sheet. One query; a sale of another agency, or without any ticket, is
+    absent."""
+    ids = sorted(set(sale_ids))
+    found: dict[int, tuple[str, ...]] = {}
+    if not ids:
+        return found
+    query = (
+        select(SaleVersion.sale_id, SaleVersion.tickets)
+        .where(SaleVersion.agency_id == agency_id, SaleVersion.sale_id.in_(ids))
+        .order_by(SaleVersion.sale_id, SaleVersion.version_no.desc())
+    )
+    for sale_id, tickets in db.execute(query):
+        if sale_id in found:
+            continue
+        docs = tuple(t.doc_number for t in lines_from_json(tickets) if t.doc_number)
+        if docs:
+            found[sale_id] = docs
+    return found

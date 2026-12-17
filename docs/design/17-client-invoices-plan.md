@@ -93,7 +93,8 @@ Tests: `tests/test_partner_statement.py`. No migration: the new fields live in t
 - **One tab per month** (« JAN » … « DEC »), title « <agency> — Compte : <partner> — <Mois année> ».
   Each half is a block: its title (« Du 1 au 15 octobre », « — PROVISOIRE » for an open half),
   the ticket table (DATE, SEQ NO, A/L, DOC NM, TOTAL DOC, PAX NAME, AS, TRNC, RLOC, Frais BRG,
-  P.T) with its « Total » row, then two columns further the box TT PT / TT DOC and the ledger
+  P.T; the fee column is « Frais », not the sample's « Frais BRG », because several agencies use
+  the application) with its « Total » row, then two columns further the box TT PT / TT DOC and the ledger
   (Date, Credit, Debit; « Solde précédent », the payments with their method and reference, Total,
   Solde, « Solde net », the sentence). The second block starts 19 columns after the first, as in
   the sample. Colours, number formats (`#,##0`, `#,##0.00` when there are cents) and `d-mmm`
@@ -104,14 +105,29 @@ Tests: `tests/test_partner_statement.py`. No migration: the new fields live in t
   one's closing balance, or nothing is printed (`StatementError`, the 409 page).
 - **Figures unchanged:** a closed half still comes only from its frozen row and snapshot, checked
   to add up; only the snapshots of the halves printed are read (one or two queries by id). An open
-  half is live. File name, audit event, permission and rate limit are F3's; the file name and the
-  audit event follow the half asked for (the right-hand one).
+  half is live. File name, permission and rate limit are F3's; the file name follows the half
+  asked for (the right-hand one). The audit event keeps F3's keys for that half and adds
+  `halves`: every half printed, as start, end, period id and provisional (ids and dates only).
+  The 409 page names the half that cannot be printed (« Demi-mois qui ne peut pas être
+  imprimé : du 1 au 15 octobre 2026. »).
 - **Signs, the partners' way:** « Solde précédent » is in Debit (a credit in the partner's favour
   is a negative debit), « Solde » = payments − previous balance, « Solde net » = Solde − TT PT,
   i.e. minus the application's balance: negative when the partner owes. The last line: « Reste à
   payer à <agency> : … MRU », « Crédit en faveur de <partner> : … MRU » or « Compte soldé ». The
-  agency is the French name of « Coordonnées de l'agence », else `agencies.name`. The other
-  details (address, NIF, bank, wallets) are not on this sheet any more; the details page says so.
+  agency is the French name of « Coordonnées de l'agence », else `agencies.name`.
+- **« Pour payer »** (review, 17 Dec): under the last sentence of the newest half only, one line
+  each for bank, account, Bankily, Masrvi, Sedad, phones and NIF from « Coordonnées de l'agence »;
+  only what is filled in, and no block at all when nothing is. It sits below everything else of
+  its block, so nothing of the approved layout moves. The Arabic name, the address and the e-mail
+  are not on this sheet; the help text of the details page says what is printed where.
+- **Correction lines** never show the sale's internal id: « Vente #12 modifiée après … » becomes
+  « Billet 3940000001 : vente modifiée après … » (« Billets a, b : … » for several). The ticket
+  numbers come from the sale's latest version with tickets (`sale_doc_numbers`): frozen as
+  `doc_numbers` in the snapshot by a close since this change, read live for an open half. Without
+  them (an older snapshot) the text is neutral: « Vente modifiée après … ». The stored reason is
+  unchanged (the application's pages keep « Vente #12 »).
+- **The line form** says under « Motif » that the reason is printed on the sheet sent to the
+  partner.
 - **Manual lines** are rows of the ticket table after the tickets: date, the label under PAX NAME
   (« Pénalité compagnie (ADM) : <reason> », « Remboursement … », « Frais de changement : … », a
   correction's own text), the kind's code under TRNC, the signed amount under TOTAL DOC and P.T,
@@ -131,5 +147,6 @@ Tests: `tests/test_partner_statement.py`. No migration: the new fields live in t
 - **Size and printing:** tested with 200 tickets and 30 payments in a half. Landscape A4, one page
   wide, as many pages long as needed, rows 1–4 repeated on each page.
 
-Only Postgres on GitHub can verify: the `report_seq_numbers` query under FORCE RLS (it also
-filters on the agency explicitly), and the close writing the new snapshot fields there.
+Only Postgres on GitHub can verify: the `report_seq_numbers` and `sale_doc_numbers` queries
+under FORCE RLS (both also filter on the agency explicitly), and the close writing the new
+snapshot fields there.

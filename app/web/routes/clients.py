@@ -56,6 +56,9 @@ DONE = {
     "modifie": "Client enregistré.",
     "fusion": "Clients fusionnés.",
     "fusionne": "Le client demandé a été fusionné avec celui-ci.",
+    "oublie": "Nom oublié. Les ventes qu'il avait rattachées toutes seules attendent une "
+    "vérification dans « Ventes sans client ».",
+    "verifier": "Vente remise à vérifier : elle attend dans « Ventes sans client ».",
 }
 Done = Annotated[str | None, Query(alias="fait", max_length=16)]
 
@@ -286,7 +289,60 @@ def attach(
     return _go(client.id, "rattachee")
 
 
+@router.post("/sales/{sale_id}/detach")
+def detach(
+    sale_id: DbId, request: Request, db: Db, clock: Now, auth: Auth, posted: Posted
+) -> Response:
+    """« Remettre à vérifier »: the sale leaves its client and waits for a person."""
+    _write(db, request, auth, clock)
+    seen_client = parse_db_id(posted.get("from_client"))
+    try:
+        former = clients.detach_sale(
+            db, auth.user, sale_id, seen_version=parse_db_id(posted.get("version")),
+            seen_client=seen_client, now=clock(), ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except (ClientError, DBAPIError) as exc:
+        status, message = _problem(db, exc)
+        if seen_client is None:
+            return _unattached_page(db, auth, clock, error=message, status_code=status)
+        return _detail_page(db, auth, clock, seen_client, error=message, status_code=status)
+    return _go(former, "verifier")
+
+
 # --- one client -------------------------------------------------------------------------------
+
+
+def _detail_page(
+    db: Session,
+    auth: AuthContext,
+    clock: Clock,
+    client_id: int,
+    number: int = 1,
+    *,
+    notice: str | None = None,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    waiting = _sweep(db, auth, clock)
+    client = _client_or_404(db, auth, client_id)
+    if client.merged_into_id is not None:  # an old link, an old paper: the client kept
+        return _go(client.merged_into_id, "fusionne")
+    return page(
+        "clients/detail.html",
+        status_code=status_code,
+        headers=NO_STORE,
+        **shell_context(db, auth, ACTIVE_CLIENTS),
+        client=client,
+        found=clients.client_sales(db, auth.user, client.id, number),
+        merged=clients.merged_into(db, auth.user, client.id),
+        names=clients.remembered_names(db, auth.user, client.id),
+        waiting_from=clients.waiting_from(db, auth.user, client.id),
+        payments=sale_forms.PAYMENT_NAME,
+        waiting=waiting,
+        notice=notice,
+        error=error,
+    )
 
 
 @router.get("/{client_id}")
@@ -300,21 +356,22 @@ def client_show(
     fait: Done = None,
 ) -> Response:
     _read(db, request, auth, clock)
-    waiting = _sweep(db, auth, clock)
-    client = _client_or_404(db, auth, client_id)
-    if client.merged_into_id is not None:  # an old link, an old paper: the client kept
-        return _go(client.merged_into_id, "fusionne")
-    return page(
-        "clients/detail.html",
-        headers=NO_STORE,
-        **shell_context(db, auth, ACTIVE_CLIENTS),
-        client=client,
-        found=clients.client_sales(db, auth.user, client.id, number),
-        merged=clients.merged_into(db, auth.user, client.id),
-        payments=sale_forms.PAYMENT_NAME,
-        waiting=waiting,
-        notice=DONE.get(fait or ""),
-    )
+    return _detail_page(db, auth, clock, client_id, number, notice=DONE.get(fait or ""))
+
+
+@router.post("/{client_id}/names/{alias_id}/forget")
+def forget(
+    client_id: ClientId, alias_id: DbId, request: Request, db: Db, clock: Now, auth: Auth
+) -> Response:
+    """« Oublier » a remembered name of the client."""
+    _write(db, request, auth, clock)
+    try:
+        clients.forget_name(db, auth.user, client_id, alias_id, now=clock(), ip=client_ip(request))
+        db.commit()
+    except (ClientError, DBAPIError) as exc:
+        status, message = _problem(db, exc)
+        return _detail_page(db, auth, clock, client_id, error=message, status_code=status)
+    return _go(client_id, "oublie")
 
 
 def _edit_page(

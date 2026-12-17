@@ -24,5 +24,6 @@
 {%- elif status == "no_name" and suggestion -%}{{ _("Sans nom ; même téléphone que %(who)s", who=who) }}
 {%- elif status == "no_name" -%}{{ _("Sans nom ni téléphone de client") }}
 {%- elif status == "ambiguous" -%}{{ _("Plusieurs clients possibles") }}
+{%- elif status == "recheck" -%}{{ _("Remise à vérifier ; client proposé : %(who)s", who=who) }}
 {%- else -%}{{ _("À vérifier") }}{%- endif -%}
 {% endmacro %}

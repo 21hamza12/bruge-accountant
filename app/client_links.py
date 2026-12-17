@@ -14,14 +14,25 @@ person changed a client, ``retry_unsettled``).
 **Matching** (``_match``), for a direct sale with the name CLT and the phone AP. A phone of the
 agency (its details, its wallets) or of one of its users is no client's phone: it is ignored.
 
-1. A pair (name, phone) a person confirmed before (``client_aliases``): that client.
-2. A client has the phone: the same name (its own, or that of a client merged into it): linked.
-   Another name: ``same_phone``, suggested. A placeholder name: ``no_name``, suggested.
-3. A placeholder (« CLIENT », « PASSAGER », « X »…) without a known phone: ``no_name``; never a
+1. One client has the phone and the same name (its own, or that of a client merged into it):
+   linked. The owner of the very pair always wins over a remembered one.
+2. A live pair (name, phone) a person confirmed before (``client_aliases``): that client, and
+   the link records the pair (``via_alias_id``, reason ``via_alias``).
+3. A client has the phone, another name: ``same_phone``, suggested. A placeholder name:
+   ``no_name``, suggested.
+4. A placeholder (« CLIENT », « PASSAGER », « X »…) without a known phone: ``no_name``; never a
    new client.
-4. One client has the name: linked only when neither the sale nor that client has a phone;
-   otherwise ``same_name``, suggested. Several: ``ambiguous``.
-5. Nobody: a new client, with the sale's name and phone.
+5. One client has the name: linked only when neither the sale nor that client has a phone;
+   otherwise ``same_name``, suggested. Several: ``ambiguous``. A client's former name (it was
+   renamed by a person) only ever suggests it: ``same_name``.
+6. Nobody: a new client, with the sale's name and phone. Except on a re-check
+   (``retry_unsettled``) of a sale that did not change: that never creates a client, the sale
+   keeps waiting with its suggestion.
+
+**A remembered pair can be undone.** A pair is never edited, only retired (``withdraw_alias``):
+when a person forgets it (« Oublier »), attaches it to another client (or to its true owner), or
+removes or changes the phone of its client. The sales it linked by itself that nobody confirmed
+then wait again (``recheck``), with a suggestion. Each change is in ``client_alias_events``.
 
 The automatic matching never writes a name or a phone onto an existing client, with one
 exception: a client created by one sale that nobody else uses, edited or confirmed follows a
@@ -32,7 +43,9 @@ empty loses its phone, so that phone identifies nobody wrongly (it keeps its nam
 matched again, except that a client chosen by a person is not replaced: the sale waits
 (``changed``) with that client suggested. A switch to a partner sale clears any link. A void keeps
 the link; readers only count active sales. Before any link moves, ``may_change_client`` is asked
-(G2 and G3 will refuse once a sale is invoiced or paid).
+(G2 and G3 will refuse once a sale is invoiced or paid); so before a client is corrected in place.
+A sale that starts waiting keeps the client it had (``former_client_id``) until it is linked
+again: its debt is never lost.
 
 **History.** Every change of a link's status or client is one ``sale_client_events`` row: ids, a
 reason code, the person or NULL for the matching, the time.
@@ -65,12 +78,18 @@ from app.auth.phone import InvalidPhoneError, normalize_phone
 from app.errors import is_lock_conflict
 from app.models import (
     AG_DIRECT,
+    ALIAS_FORMER_NAME,
+    ALIAS_MOVED,
+    ALIAS_PHONE_CHANGED,
+    ALIAS_REMEMBERED,
+    ALIAS_RENAMED,
     LINK_AMBIGUOUS,
     LINK_CHANGED,
     LINK_FAILED,
     LINK_LINKED,
     LINK_NO_NAME,
     LINK_NOT_DIRECT,
+    LINK_RECHECK,
     LINK_SAME_NAME,
     LINK_SAME_PHONE,
     MAX_CLIENT_KEY,
@@ -79,6 +98,7 @@ from app.models import (
     AgencyDetails,
     Client,
     ClientAlias,
+    ClientAliasEvent,
     Sale,
     SaleClient,
     SaleClientEvent,
@@ -113,6 +133,9 @@ _PHONE_SPLIT = re.compile(r"[/,;]")
 FIRST, SALE_CHANGED, RETRY, ATTACHED, ATTACHED_NEW, ERROR = (
     "first", "sale_changed", "retry", "attached", "attached_new", "error",
 )  # fmt: skip
+VIA_ALIAS, PAIR_WITHDRAWN, DETACHED = "via_alias", "pair_withdrawn", "detached"
+# The waiting statuses a person's correction makes the matching look at again.
+RETRIED = (LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS)
 
 
 class LinkFrozen(Exception):
@@ -266,22 +289,48 @@ def group_has_name(db: Session, client: Client, key: str) -> bool:
     return found is not None
 
 
-def alias_client(db: Session, agency_id: int, key: str, phone: str) -> Client | None:
-    """The active client a person confirmed this pair for."""
-    found = db.scalar(
-        select(root_id())
-        .select_from(ClientAlias)
-        .join(
-            Client,
-            and_(Client.agency_id == ClientAlias.agency_id, Client.id == ClientAlias.client_id),
-        )
+def live(alias: Any = ClientAlias) -> Any:
+    """SQL condition: a remembered name that was not retired."""
+    return alias.retired_at.is_(None)
+
+
+def live_pair(db: Session, agency_id: int, key: str, phone: str) -> ClientAlias | None:
+    """The live remembered pair (name, phone), if any (at most one: a unique index)."""
+    return db.scalars(
+        select(ClientAlias)
         .where(
             ClientAlias.agency_id == agency_id,
             ClientAlias.name_key == key,
             ClientAlias.phone == phone,
+            live(),
         )
+        .execution_options(populate_existing=True)
+    ).first()
+
+
+def alias_client(
+    db: Session, agency_id: int, key: str, phone: str
+) -> tuple[Client, ClientAlias] | None:
+    """The active client a person confirmed this pair for, and the pair."""
+    alias = live_pair(db, agency_id, key, phone)
+    if alias is None:
+        return None
+    member = db.get(Client, alias.client_id, populate_existing=True)
+    if member is None or member.agency_id != agency_id:
+        return None
+    client = db.get(Client, member.merged_into_id or member.id, populate_existing=True)
+    return None if client is None else (client, alias)
+
+
+def clients_formerly_named(db: Session, agency_id: int, key: str) -> list[Client]:
+    """The active clients that a person renamed from this name (live former names)."""
+    owners = select(ClientAlias.client_id).where(
+        ClientAlias.agency_id == agency_id,
+        ClientAlias.name_key == key,
+        ClientAlias.phone.is_(None),
+        live(),
     )
-    return None if found is None else db.get(Client, found, populate_existing=True)
+    return _roots(db, agency_id, Client.id.in_(owners))
 
 
 @dataclass(frozen=True)
@@ -289,6 +338,7 @@ class Decision:
     status: str  # a ``LINK_*`` or ``NEW``
     client: Client | None = None  # the client linked
     suggestion: Client | None = None  # the client suggested while it waits
+    via_alias: ClientAlias | None = None  # the remembered pair the link comes from
 
 
 def match(db: Session, agency_id: int, who: Identity, *, ignore: Client | None = None) -> Decision:
@@ -297,26 +347,29 @@ def match(db: Session, agency_id: int, who: Identity, *, ignore: Client | None =
     def others(found: list[Client]) -> list[Client]:
         return [c for c in found if ignore is None or c.id != ignore.id]
 
+    by_phone = [] if who.phone is None else others(clients_with_phone(db, agency_id, who.phone))
     if who.phone is not None and not who.placeholder:
+        if len(by_phone) == 1 and group_has_name(db, by_phone[0], who.key):
+            return Decision(LINK_LINKED, by_phone[0])  # the owner of the very pair wins
         confirmed = alias_client(db, agency_id, who.key, who.phone)
-        if confirmed is not None and (ignore is None or confirmed.id != ignore.id):
-            return Decision(LINK_LINKED, confirmed)
+        if confirmed is not None and (ignore is None or confirmed[0].id != ignore.id):
+            return Decision(LINK_LINKED, confirmed[0], via_alias=confirmed[1])
     if who.phone is not None:
-        by_phone = others(clients_with_phone(db, agency_id, who.phone))
         if len(by_phone) > 1:
             return Decision(LINK_AMBIGUOUS)
         if by_phone:
             owner = by_phone[0]
             if who.placeholder:
                 return Decision(LINK_NO_NAME, suggestion=owner)
-            if group_has_name(db, owner, who.key):
-                return Decision(LINK_LINKED, owner)
             return Decision(LINK_SAME_PHONE, suggestion=owner)
     if who.placeholder:
         return Decision(LINK_NO_NAME)
     named = others(clients_named(db, agency_id, who.key))
-    if not named:
-        return Decision(NEW)
+    if not named:  # a former name only ever suggests its client
+        former = others(clients_formerly_named(db, agency_id, who.key))
+        if len(former) > 1:
+            return Decision(LINK_AMBIGUOUS)
+        return Decision(LINK_SAME_NAME, suggestion=former[0]) if former else Decision(NEW)
     if len(named) > 1:
         return Decision(LINK_AMBIGUOUS)
     if who.phone is None and not has_phone(db, named[0]):
@@ -356,36 +409,205 @@ def new_client(
     return client
 
 
+def _alias_event(
+    db: Session, alias: ClientAlias, action: str, by_user_id: int, now: datetime
+) -> None:
+    db.add(
+        ClientAliasEvent(
+            agency_id=alias.agency_id, alias_id=alias.id, client_id=alias.client_id,
+            action=action, by_user_id=by_user_id, created_at=now,
+        )
+    )  # fmt: skip
+
+
+def _new_alias(
+    db: Session,
+    client: Client,
+    name: str,
+    key: str,
+    phone: str | None,
+    action: str,
+    by_user_id: int,
+    now: datetime,
+) -> ClientAlias:
+    alias = ClientAlias(
+        agency_id=client.agency_id, client_id=client.id, name=name, name_key=key, phone=phone,
+        confirmed_by_user_id=by_user_id, created_at=now,
+    )  # fmt: skip
+    db.add(alias)
+    db.flush()
+    _alias_event(db, alias, action, by_user_id, now)
+    return alias
+
+
 def remember_pair(
-    db: Session, client: Client, who: Identity, by_user_id: int, now: datetime
+    db: Session,
+    client: Client,
+    who: Identity,
+    by_user_id: int,
+    now: datetime,
+    *,
+    keep: bool = True,
 ) -> bool:
-    """A person confirmed that a sale saying ``who`` is ``client``'s: the same name and phone go
-    to it by themselves next time. Only for a real name with a phone that may identify somebody,
-    and that is not simply the client's own pair. True when something was written."""
+    """A person confirmed that a sale saying ``who`` is ``client``'s. A live pair (name, phone)
+    remembered for somebody else is withdrawn (``ALIAS_MOVED``): the sales it linked by itself
+    wait again, suggesting ``client``. With ``keep``, the pair is then remembered for ``client``,
+    so the same name and phone go to it by themselves next time, unless it is simply the client's
+    own name and phone. Only for a real name with a phone that may identify somebody. True when
+    something was written."""
     if who.phone is None or who.placeholder:
         return False
-    if who.phone == client.phone and who.key == client.name_key:
-        return False
-    alias = db.scalars(
-        select(ClientAlias).where(
-            ClientAlias.agency_id == client.agency_id,
-            ClientAlias.name_key == who.key,
-            ClientAlias.phone == who.phone,
-        )
-    ).one_or_none()
-    if alias is None:
-        db.add(
-            ClientAlias(
-                agency_id=client.agency_id, client_id=client.id, name_key=who.key,
-                phone=who.phone, confirmed_by_user_id=by_user_id, created_at=now, updated_at=now,
-            )
-        )  # fmt: skip
-    elif alias.client_id != client.id:
-        alias.client_id, alias.confirmed_by_user_id, alias.updated_at = client.id, by_user_id, now
-    else:
-        return False
+    current = live_pair(db, client.agency_id, who.key, who.phone)
+    if current is not None:
+        member = db.get(Client, current.client_id)
+        if member is not None and (member.merged_into_id or member.id) == client.id:
+            return False  # already this client's
+        withdraw_alias(db, current, ALIAS_MOVED, by_user_id, now, moved_to=client)
+    owned = who.phone == client.phone and group_has_name(db, client, who.key)
+    if keep and not owned:
+        _new_alias(db, client, who.name, who.key, who.phone, ALIAS_REMEMBERED, by_user_id, now)
+        return True
+    return current is not None
+
+
+def withdraw_alias(
+    db: Session,
+    alias: ClientAlias,
+    action: str,
+    by_user_id: int,
+    now: datetime,
+    *,
+    moved_to: Client | None = None,
+) -> int:
+    """Retire a remembered name (once; a trigger refuses anything else) and put back to waiting
+    the sales the matching linked through it that nobody confirmed, each with a suggestion: the
+    client the pair moved to, else what the matching says now, else the client it was on. A sale
+    whose client may no longer change (``may_change_client``) stays. Returns how many wait."""
+    alias.retired_at, alias.retired_by_user_id = now, by_user_id
     db.flush()
-    return True
+    _alias_event(db, alias, action, by_user_id, now)
+    links = db.scalars(
+        select(SaleClient)
+        .where(
+            SaleClient.agency_id == alias.agency_id,
+            SaleClient.via_alias_id == alias.id,
+            SaleClient.status == LINK_LINKED,
+            SaleClient.chosen_by_user_id.is_(None),
+        )
+        .order_by(SaleClient.sale_id)
+        .execution_options(populate_existing=True)
+    ).all()
+    reserved = reserved_phones(db, alias.agency_id) if links else frozenset()
+    undone = 0
+    for link in links:
+        if not may_change_client(db, link.agency_id, link.sale_id):
+            continue
+        suggestion = moved_to
+        if suggestion is None and link.name_key:
+            phone = None if link.phone is None or link.phone in reserved else link.phone
+            decided = match(db, link.agency_id, Identity(link.name_key, link.name_key, phone))
+            suggestion = decided.client or decided.suggestion
+        if suggestion is None and link.client_id is not None:
+            former = db.get(Client, link.client_id)
+            suggestion = None if former is None else db.get(Client, root_of(former))
+        put_link(
+            db, link.agency_id, link.sale_id, link.sale_version,
+            Decision(LINK_RECHECK, suggestion=suggestion), now,
+            reason=PAIR_WITHDRAWN, by_user=by_user_id,
+        )  # fmt: skip
+        undone += 1
+    return undone
+
+
+def root_of(client: Client) -> int:
+    return client.merged_into_id or client.id
+
+
+def group_aliases(db: Session, client: Client) -> list[ClientAlias]:
+    """The live remembered names of a client and of those merged into it, oldest first."""
+    members = select(Client.id).where(Client.agency_id == client.agency_id, in_group(client.id))
+    return list(
+        db.scalars(
+            select(ClientAlias)
+            .where(
+                ClientAlias.agency_id == client.agency_id,
+                ClientAlias.client_id.in_(members),
+                live(),
+            )
+            .order_by(ClientAlias.created_at, ClientAlias.id)
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+def phone_changed(
+    db: Session, client: Client, old: str | None, by_user_id: int, now: datetime
+) -> int:
+    """A person removed or changed the phone ``old`` of ``client``: the pairs remembered for it
+    (or a client merged into it) with that phone are withdrawn. Returns how many sales wait."""
+    if old is None:
+        return 0
+    return sum(
+        withdraw_alias(db, alias, ALIAS_PHONE_CHANGED, by_user_id, now)
+        for alias in group_aliases(db, client)
+        if alias.phone == old
+    )
+
+
+def renamed(
+    db: Session, client: Client, old_name: str, old_key: str, by_user_id: int, now: datetime
+) -> None:
+    """A person renamed ``client`` (already done): its former name is remembered, as a
+    suggestion only, unless it is no name; a former name equal to the new one is retired."""
+    for alias in group_aliases(db, client):
+        if alias.phone is None and alias.name_key == client.name_key:
+            withdraw_alias(db, alias, ALIAS_RENAMED, by_user_id, now)
+    if is_placeholder(old_key) or old_key == client.name_key:
+        return
+    if any(a.phone is None and a.name_key == old_key for a in group_aliases(db, client)):
+        return
+    _new_alias(db, client, old_name, old_key, None, ALIAS_FORMER_NAME, by_user_id, now)
+
+
+def claim_pairs(db: Session, client: Client, by_user_id: int, now: datetime) -> int:
+    """``client`` (active) now has, in its group, a phone and a name: it owns that very pair, and
+    the owner always wins. A live pair (that name, that phone) remembered for another client is
+    withdrawn (``ALIAS_MOVED``), and the sales it linked by itself wait again, suggesting
+    ``client``. Called after a person changed a client's name or phone, or merged. Returns how
+    many sales wait."""
+    group = list(
+        db.execute(
+            select(Client.name_key, Client.phone).where(
+                Client.agency_id == client.agency_id, in_group(client.id)
+            )
+        )
+    )
+    phones = {p for _, p in group if p is not None}
+    keys = {k for k, _ in group}
+    if not phones:
+        return 0
+    found = db.scalars(
+        select(ClientAlias)
+        .where(
+            ClientAlias.agency_id == client.agency_id,
+            ClientAlias.phone.in_(phones),
+            ClientAlias.name_key.in_(keys),
+            live(),
+        )
+        .order_by(ClientAlias.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    undone = 0
+    for alias in found:
+        member = db.get(Client, alias.client_id)
+        if member is None or root_of(member) == client.id:
+            continue
+        if [c.id for c in clients_with_phone(db, client.agency_id, alias.phone or "")] != [
+            client.id
+        ]:
+            continue  # the phone is not this client's alone: no owner to speak of
+        undone += withdraw_alias(db, alias, ALIAS_MOVED, by_user_id, now, moved_to=client)
+    return undone
 
 
 def retry_unsettled(db: Session, agency_id: int, client_ids: Collection[int]) -> None:
@@ -408,7 +630,7 @@ def retry_unsettled(db: Session, agency_id: int, client_ids: Collection[int]) ->
             SaleClient.agency_id == agency_id,
             or_(
                 and_(
-                    SaleClient.status.in_((LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS)),
+                    SaleClient.status.in_(RETRIED),
                     or_(
                         SaleClient.suggested_client_id.in_(group),
                         SaleClient.name_key.in_(names),
@@ -436,7 +658,11 @@ def put_link(
     by_user: int | None = None,
 ) -> SaleClient:
     """Write the link of a sale and, when its status or client changed, one history row.
-    ``by_user`` is the person (their choice is kept), None for the matching."""
+    ``by_user`` is the person (their choice is kept), None for the matching.
+
+    The client a sale had is never lost while it waits: ``former_client_id`` takes the client a
+    linked sale leaves, and stays through any number of waiting statuses until it is linked
+    again."""
     link = db.get(SaleClient, (agency_id, sale_id), populate_existing=True)
     client_id = None if decision.client is None else decision.client.id
     before = None if link is None else (link.status, link.client_id)
@@ -446,11 +672,19 @@ def put_link(
     if link is None:
         link = SaleClient(agency_id=agency_id, sale_id=sale_id)
         db.add(link)
+    elif client_id is None and link.client_id is not None:
+        link.former_client_id = link.client_id
+    if client_id is not None:
+        link.former_client_id = None
+    automatic = by_user is None and client_id is not None and decision.via_alias is not None
+    if automatic and reason in (FIRST, SALE_CHANGED, RETRY):
+        reason = VIA_ALIAS
     link.status = decision.status
     link.client_id = client_id
     link.suggested_client_id = None if decision.suggestion is None else decision.suggestion.id
     link.sale_version = version_no
     link.chosen_by_user_id = by_user if client_id is not None else None
+    link.via_alias_id = decision.via_alias.id if automatic and decision.via_alias else None
     if who is not None:
         link.name_key, link.phone = who.key, who.typed_phone
     link.updated_at = now
@@ -540,11 +774,19 @@ def _settle(
     if link is not None and link.client_id is not None:
         if link.chosen_by_user_id is not None:  # a person's choice is never replaced
             former = db.get(Client, link.client_id)
-            kept = None if former is None else db.get(Client, former.merged_into_id or former.id)
+            kept = None if former is None else db.get(Client, root_of(former))
             put(Decision(LINK_CHANGED, suggestion=kept))
             return
-        own = _alone(db, link)
+        # Correcting the client in place changes who the sale belongs to: asked like a move.
+        if may_change_client(db, agency_id, version.sale_id):
+            own = _alone(db, link)
     decision = match(db, agency_id, who, ignore=own)
+    rechecked = link is not None and link.sale_version == 0 and same and link.status in RETRIED
+    if decision.status == NEW and rechecked and link is not None:
+        # A re-check never creates a client: the sale keeps waiting with its suggestion.
+        link.sale_version = version.version_no
+        db.flush()
+        return
     if decision.status == NEW:
         if own is None:
             client = new_client(db, agency_id, who, now)

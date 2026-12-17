@@ -1714,15 +1714,37 @@ LINK_CHANGED = "changed"  # a person had chosen its client, then the sale's name
 LINK_NO_NAME = "no_name"  # « CLIENT » or another placeholder (decision 25)
 LINK_FAILED = "failed"  # the matching raised an error: shown to the accountant, never lost
 LINK_NOT_DIRECT = "not_direct"  # a partner sale: it belongs to the partner's account
+# Taken off its client: by a person (« Remettre à vérifier »), or because the remembered pair that
+# linked it was withdrawn. A person settles it, sale by sale.
+LINK_RECHECK = "recheck"
 LINK_STATUSES = (
     LINK_LINKED, LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS, LINK_CHANGED, LINK_NO_NAME,
-    LINK_FAILED, LINK_NOT_DIRECT,
+    LINK_FAILED, LINK_NOT_DIRECT, LINK_RECHECK,
 )  # fmt: skip
 LINK_WAITING = (
     LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS, LINK_CHANGED, LINK_NO_NAME, LINK_FAILED,
+    LINK_RECHECK,
 )  # fmt: skip
-# Why a link changed (``sale_client_events.reason``).
-LINK_REASONS = ("first", "sale_changed", "retry", "attached", "attached_new", "error")
+# The only ones a person may confirm a whole group of in one click; the others go sale by sale.
+LINK_GROUPABLE = (LINK_SAME_PHONE, LINK_SAME_NAME)
+# Why a link changed (``sale_client_events.reason``). ``via_alias``: linked by the matching
+# through a remembered pair; ``pair_withdrawn``: that pair was withdrawn, the sale waits again;
+# ``detached``: a person put the sale back to be checked.
+LINK_REASONS = (
+    "first", "sale_changed", "retry", "attached", "attached_new", "error", "via_alias",
+    "pair_withdrawn", "detached",
+)  # fmt: skip
+# What happened to a remembered name (``client_alias_events.action``).
+ALIAS_REMEMBERED = "remembered"  # a person confirmed the pair (name, phone)
+ALIAS_FORMER_NAME = "former_name"  # a person renamed the client: its former name is kept
+ALIAS_FORGOTTEN = "forgotten"  # « Oublier »
+ALIAS_MOVED = "moved"  # the pair was attached to another client, or to its true owner
+ALIAS_PHONE_CHANGED = "phone_changed"  # the client's phone was removed or changed
+ALIAS_RENAMED = "renamed"  # the client took that name back: no former name any more
+ALIAS_ACTIONS = (
+    ALIAS_REMEMBERED, ALIAS_FORMER_NAME, ALIAS_FORGOTTEN, ALIAS_MOVED, ALIAS_PHONE_CHANGED,
+    ALIAS_RENAMED,
+)  # fmt: skip
 MAX_CLIENT_NAME = 120
 MAX_CLIENT_KEY = 480  # NFKC + casefold can expand a name
 
@@ -1855,7 +1877,12 @@ class SaleClient(Base):
     how the sales stored before this table, and every later change, are picked up.
     ``chosen_by_user_id`` is set when a person attached the sale; the automatic matching then
     leaves it alone while the sale stays direct. ``client_id`` is the client it was attached to,
-    even after that client was merged into another one."""
+    even after that client was merged into another one.
+
+    ``via_alias_id`` is the remembered pair (``client_aliases``) the matching linked it through:
+    when that pair is withdrawn, the sale waits again. ``former_client_id`` is the client the sale
+    belonged to before it started waiting, kept however often it changes while it waits, so a
+    debt never vanishes (the rule G2 follows: plan 17, §3)."""
 
     __tablename__ = "sale_clients"
     __table_args__ = (
@@ -1891,8 +1918,27 @@ class SaleClient(Base):
             "suggested_client_id IS NULL OR status <> 'linked'", name="suggestion_is_waiting"
         ),
         CheckConstraint(f"phone IS NULL OR ({PHONE_E164_CHECK})", name="phone_e164"),
+        ForeignKeyConstraint(
+            ["agency_id", "via_alias_id"],
+            ["client_aliases.agency_id", "client_aliases.id"],
+            name="fk_sale_clients_agency_via_alias",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "former_client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_sale_clients_agency_former",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "via_alias_id IS NULL OR (status = 'linked' AND chosen_by_user_id IS NULL)",
+            name="via_alias_is_automatic",
+        ),
+        CheckConstraint("former_client_id IS NULL OR status <> 'linked'", name="former_is_waiting"),
         Index("ix_sale_clients_agency_client", "agency_id", "client_id"),
         Index("ix_sale_clients_agency_status", "agency_id", "status", "suggested_client_id"),
+        Index("ix_sale_clients_agency_via_alias", "agency_id", "via_alias_id"),
+        Index("ix_sale_clients_agency_former", "agency_id", "former_client_id"),
     )
 
     agency_id: Mapped[int] = mapped_column(
@@ -1907,20 +1953,30 @@ class SaleClient(Base):
     # What the sale said when the row was settled: its name key and its phone (as typed, E.164).
     name_key: Mapped[str | None] = mapped_column(String(MAX_CLIENT_KEY))
     phone: Mapped[str | None] = mapped_column(String(20))
+    via_alias_id: Mapped[int | None] = mapped_column(BigIntType)
+    former_client_id: Mapped[int | None] = mapped_column(BigIntType)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
     )
 
 
 class ClientAlias(Base):
-    """A name and phone pair a person confirmed for a client (« ESMAA » with the phone of
-    « ESMA »): the next sale with exactly that pair goes to the client by itself. Read through
-    ``Client.merged_into_id``. Never deleted; ``client_id`` moves when a person attaches the same
-    pair to another client."""
+    """A name a client is remembered by, besides its own.
+
+    * A **pair** (``phone`` set): a person confirmed that a sale saying this name and this phone
+      is the client's (« ESMAA » with the phone of « ESMA »); the next sale with exactly that pair
+      goes to the client by itself, unless a client has that very name and phone (the owner wins).
+    * A **former name** (``phone`` NULL): the client was renamed by a person. It only ever makes
+      the client a suggestion, never a link.
+
+    Read through ``Client.merged_into_id``. Never deleted and never edited: a pair that turns out
+    wrong is **retired** (``retired_at``, by whom), and a new row is made when it moves to
+    another client. At most one live pair per (name, phone); at most one live former name per
+    client and name. What happened to each row is in ``client_alias_events``."""
 
     __tablename__ = "client_aliases"
     __table_args__ = (
-        UniqueConstraint("agency_id", "name_key", "phone", name="uq_client_aliases_agency_pair"),
+        UniqueConstraint("agency_id", "id", name="uq_client_aliases_agency_id_id"),
         ForeignKeyConstraint(
             ["agency_id", "client_id"],
             ["clients.agency_id", "clients.id"],
@@ -1933,22 +1989,92 @@ class ClientAlias(Base):
             name="fk_client_aliases_agency_confirmed_by",
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["agency_id", "retired_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_aliases_agency_retired_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("length(trim(name)) >= 1", name="name_nonempty"),
         CheckConstraint("name_key <> ''", name="name_key_nonempty"),
-        CheckConstraint(PHONE_E164_CHECK, name="phone_e164"),
+        CheckConstraint(f"phone IS NULL OR ({PHONE_E164_CHECK})", name="phone_e164"),
+        CheckConstraint(
+            "(retired_at IS NULL) = (retired_by_user_id IS NULL)", name="retired_by_whom"
+        ),
         Index("ix_client_aliases_agency_client", "agency_id", "client_id"),
     )
 
     id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
     agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
     client_id: Mapped[int] = mapped_column(BigIntType)
+    name: Mapped[str] = mapped_column(String(MAX_CLIENT_NAME))  # as the sale or the form had it
     name_key: Mapped[str] = mapped_column(String(MAX_CLIENT_KEY))
-    phone: Mapped[str] = mapped_column(String(20))
+    phone: Mapped[str | None] = mapped_column(String(20))
     confirmed_by_user_id: Mapped[int] = mapped_column(BigIntType)
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
+    retired_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    retired_by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+
+
+# One live pair per (name, phone); one live former name per client and name.
+Index(
+    "ix_client_aliases_live_pair",
+    ClientAlias.agency_id,
+    ClientAlias.name_key,
+    ClientAlias.phone,
+    unique=True,
+    sqlite_where=and_(ClientAlias.phone.is_not(None), ClientAlias.retired_at.is_(None)),
+    postgresql_where=and_(ClientAlias.phone.is_not(None), ClientAlias.retired_at.is_(None)),
+)
+Index(
+    "ix_client_aliases_live_name",
+    ClientAlias.agency_id,
+    ClientAlias.name_key,
+    ClientAlias.client_id,
+    unique=True,
+    sqlite_where=and_(ClientAlias.phone.is_(None), ClientAlias.retired_at.is_(None)),
+    postgresql_where=and_(ClientAlias.phone.is_(None), ClientAlias.retired_at.is_(None)),
+)
+
+
+class ClientAliasEvent(Base):
+    """Append-only history of the remembered names: which row, for which client, what happened
+    (``action``), by whom, when. Ids only."""
+
+    __tablename__ = "client_alias_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["agency_id", "alias_id"],
+            ["client_aliases.agency_id", "client_aliases.id"],
+            name="fk_client_alias_events_agency_alias",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_alias_events_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_alias_events_agency_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in_list("action", ALIAS_ACTIONS), name="action"),
+        Index("ix_client_alias_events_agency_alias", "agency_id", "alias_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    alias_id: Mapped[int] = mapped_column(BigIntType)
+    client_id: Mapped[int] = mapped_column(BigIntType)
+    action: Mapped[str] = mapped_column(String(16))
+    by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
     )
 
 

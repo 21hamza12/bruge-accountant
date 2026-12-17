@@ -135,7 +135,7 @@ def test_a_client_is_renamed_and_its_phone_removed(w: Office) -> None:
     client = w.client(client.id)
     assert (client.name, client.phone, client.code) == ("Alpha Bis", None, "CU2612-0001")
     [event] = events(w, audit.CLIENT_EDITED)
-    assert event.details == {"client_id": client.id, "fields": ["name", "phone"]}
+    assert event.details == {"client_id": client.id, "fields": ["name", "phone"], "undone": 0}
 
 
 def test_a_phone_belongs_to_one_client(w: Office) -> None:

@@ -22,10 +22,13 @@ from sqlalchemy.schema import CheckConstraint, ForeignKeyConstraint, UniqueConst
 from app.db import Base, make_engine, make_session_factory
 from app.db_roles import GRANTS
 from app.models import (
+    ALIAS_ACTIONS,
     LINK_REASONS,
     LINK_STATUSES,
     PHONE_E164_CHECK,
     Client,
+    ClientAlias,
+    ClientAliasEvent,
     ClientMerge,
     SaleClient,
 )
@@ -33,7 +36,10 @@ from app.tenancy import rebind_tenant
 from tests.client_support import Office
 from tests.conftest import alembic_config, migrate
 
-TABLES = ("clients", "client_merges", "sale_clients", "client_aliases", "sale_client_events")
+TABLES = (
+    "clients", "client_merges", "client_aliases", "sale_clients", "sale_client_events",
+    "client_alias_events",
+)  # fmt: skip
 
 
 def _is_postgres(url: str) -> bool:
@@ -80,6 +86,7 @@ def test_0021_follows_0020_and_is_the_head() -> None:
 def test_grants_follow_the_design() -> None:
     assert GRANTS["clients"] == GRANTS["sale_clients"] == "SELECT, INSERT, UPDATE"
     assert GRANTS["client_merges"] == GRANTS["sale_client_events"] == "SELECT, INSERT"
+    assert GRANTS["client_alias_events"] == "SELECT, INSERT"
     assert GRANTS["client_aliases"] == "SELECT, INSERT, UPDATE"
 
 
@@ -88,6 +95,8 @@ def test_the_frozen_copies_match_the_models() -> None:
     assert module.PHONE_CHECK == PHONE_E164_CHECK
     assert ", ".join(f"'{s}'" for s in LINK_STATUSES) == module.STATUSES
     assert ", ".join(f"'{s}'" for s in LINK_REASONS) == module.REASONS
+    assert ", ".join(f"'{s}'" for s in ALIAS_ACTIONS) == module.ACTIONS
+    assert tuple(module.TABLES) == TABLES
 
 
 def test_up_and_down_on_sqlite(db_url: str) -> None:
@@ -168,6 +177,9 @@ def test_the_postgres_statements_use_the_models_names() -> None:
         assert f"ck_{name}_ck_" not in sql
     assert "CREATE POLICY tenant_update ON client_merges" not in sql
     assert "CREATE POLICY tenant_update ON sale_client_events" not in sql
+    assert "CREATE POLICY tenant_update ON client_alias_events" not in sql
+    assert "WHERE phone IS NOT NULL AND retired_at IS NULL" in sql
+    assert "WHERE phone IS NULL AND retired_at IS NULL" in sql
     assert "WHERE phone IS NOT NULL AND merged_into_id IS NULL" in sql
     assert "FOR DELETE" not in sql and "INSERT INTO" not in sql  # no sale is read or copied
 
@@ -221,6 +233,7 @@ def test_the_client_checks(office: Office, bad: dict[str, Any]) -> None:
         {"status": "no_name", "client_id": "client"},
         {"status": "no_name", "chosen_by_user_id": "user"},
         {"status": "no_name", "sale_version": -1},
+        {"status": "linked", "client_id": "client", "former_client_id": "client"},
     ],
     ids=str,
 )
@@ -271,3 +284,63 @@ def test_a_client_keeps_its_code_stays_merged_and_is_never_deleted(office: Offic
     office.db.rollback()
     rebind_tenant(office.db, office.agency_id)
     assert len(office.db.scalars(select(Client.id)).all()) == 2
+
+
+def test_a_remembered_name_is_only_retired_once_and_its_history_kept(office: Office) -> None:
+    made = client(office)
+    office.db.add(made)
+    office.db.commit()
+    by = office.manager.id
+    pair = ClientAlias(
+        agency_id=office.agency_id, client_id=made.id, name="Alpha Bis", name_key="alpha bis",
+        phone="+22230000001", confirmed_by_user_id=by,
+    )  # fmt: skip
+    office.db.add(pair)
+    office.db.commit()
+    office.db.add(
+        ClientAliasEvent(
+            agency_id=office.agency_id, alias_id=pair.id, client_id=made.id,
+            action="remembered", by_user_id=by,
+        )
+    )  # fmt: skip
+    office.db.commit()
+    twin = {"name": "Alpha Bis", "name_key": "alpha bis", "phone": "+22230000001"}
+    office.db.add(
+        ClientAlias(agency_id=office.agency_id, client_id=made.id, confirmed_by_user_id=by, **twin)
+    )
+    with pytest.raises(IntegrityError):  # one live pair per name and phone
+        office.db.commit()
+    office.db.rollback()
+    rebind_tenant(office.db, office.agency_id)
+    postgres = _is_postgres(str(office.db.get_bind().engine.url))
+    statements = [
+        "UPDATE client_aliases SET name_key = 'autre'",
+        "UPDATE client_aliases SET phone = NULL",
+        "UPDATE client_aliases SET retired_at = CURRENT_TIMESTAMP",  # by nobody
+    ]
+    if not postgres:
+        statements += [
+            "DELETE FROM client_aliases",
+            "DELETE FROM client_alias_events",
+            "UPDATE client_alias_events SET action = 'forgotten'",
+        ]
+    for statement in statements:
+        with pytest.raises(IntegrityError):
+            office.db.execute(text(statement))
+        office.db.rollback()
+        rebind_tenant(office.db, office.agency_id)
+    retire = text(
+        "UPDATE client_aliases SET retired_at = CURRENT_TIMESTAMP, retired_by_user_id = :by"
+    )
+    office.db.execute(retire, {"by": by})
+    office.db.commit()
+    with pytest.raises(IntegrityError):  # retired once, for good
+        office.db.execute(
+            text("UPDATE client_aliases SET retired_at = NULL, retired_by_user_id = NULL")
+        )
+    office.db.rollback()
+    rebind_tenant(office.db, office.agency_id)
+    office.db.add(
+        ClientAlias(agency_id=office.agency_id, client_id=made.id, confirmed_by_user_id=by, **twin)
+    )
+    office.db.commit()  # the pair may be remembered again once the old one is retired

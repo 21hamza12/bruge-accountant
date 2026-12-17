@@ -18,6 +18,7 @@ from app.models import (
     ChatMessage,
     Client,
     ClientAlias,
+    ClientAliasEvent,
     ClientMerge,
     ComparisonFlag,
     ComparisonRun,
@@ -70,6 +71,7 @@ class Tenant:
     entry_id: int = 0  # an AJUSTEMENT still waiting for its decision (another one has one)
     client_id: int = 0  # the client kept (phase G1, ``ledger=True``); the seeded sale is its own
     merged_client_id: int = 0  # the client merged into it
+    alias_id: int = 0  # a remembered pair of the client kept
 
 
 def seed_tenant(
@@ -155,7 +157,7 @@ def seed_tenant(
             period_id, entry_id = (
                 _seed_ledger(s, agency_id, user.id, partner.id) if ledger else (0, 0)
             )
-            clients = _seed_clients(s, agency_id, user.id, sale_id) if ledger else (0, 0)
+            clients = _seed_clients(s, agency_id, user.id, sale_id) if ledger else (0, 0, 0)
             return Tenant(
                 agency_id, slug, phone, token_hash, user.id, partner.id, day_id, sale_id,
                 run_id, upload_id, flag_id, period_id, entry_id, *clients,
@@ -354,8 +356,9 @@ def _seed_ledger(s: Session, agency_id: int, user_id: int, partner_id: int) -> t
     return period.id, pending.id
 
 
-def _seed_clients(s: Session, agency_id: int, user_id: int, sale_id: int) -> tuple[int, int]:
-    """Phase G1: a client holding the seeded sale, and another one merged into it."""
+def _seed_clients(s: Session, agency_id: int, user_id: int, sale_id: int) -> tuple[int, int, int]:
+    """Phase G1: a client holding the seeded sale, another one merged into it, and a remembered
+    pair (with its history row)."""
     kept, merged = (
         Client(agency_id=agency_id, seq=n, code=f"CU2610-{n:04d}", name=name, name_key=name.lower())
         for n, name in ((1, "Client Un"), (2, "Client Deux"))
@@ -376,10 +379,16 @@ def _seed_clients(s: Session, agency_id: int, user_id: int, sale_id: int) -> tup
             agency_id=agency_id, sale_id=sale_id, client_id=kept.id, status="linked", sale_version=1
         )
     )
+    alias = ClientAlias(
+        agency_id=agency_id, client_id=kept.id, name="Client Un Bis", name_key="client un bis",
+        phone="+22230009999", confirmed_by_user_id=user_id,
+    )  # fmt: skip
+    s.add(alias)
+    s.flush()
     s.add(
-        ClientAlias(
-            agency_id=agency_id, client_id=kept.id, name_key="client un bis",
-            phone="+22230009999", confirmed_by_user_id=user_id,
+        ClientAliasEvent(
+            agency_id=agency_id, alias_id=alias.id, client_id=kept.id, action="remembered",
+            by_user_id=user_id,
         )
     )  # fmt: skip
     s.add(
@@ -389,7 +398,7 @@ def _seed_clients(s: Session, agency_id: int, user_id: int, sale_id: int) -> tup
         )
     )  # fmt: skip
     s.commit()
-    return kept.id, merged.id
+    return kept.id, merged.id, alias.id
 
 
 def insert_unscoped_audit_event(session: Session, event_type: str = "login_failed") -> None:

@@ -107,6 +107,39 @@ def test_the_whole_flow_as_the_application_role(agency: int, app_engine: Engine)
         assert first in {line.sale_id for line in clients.client_sales(s, manager, keep.id).rows}
 
 
+def test_a_wrong_confirmation_is_undone_as_the_application_role(
+    agency: int, app_engine: Engine
+) -> None:
+    """The pairs and their history under FORCE RLS and the app role's grants: remember, move,
+    forget, detach; the retired row is never edited again (the trigger)."""
+    with _session(app_engine, agency) as s:
+        manager = _manager(s)
+        _sell(s, "Ahmed Synth", P1)
+        first = _sell(s, "Fatima Synth", P1)
+        assert client_links.sweep(s, agency, NOW) == 0
+        [ahmed] = s.scalars(select(Client)).all()
+        clients.attach_sale(s, manager, first, ahmed.id, seen_version=1, seen_client=None, now=NOW)
+        s.commit()
+        second = _sell(s, "Fatima Synth", P1)
+        assert client_links.sweep(s, agency, NOW) == 0
+        link = s.get(SaleClient, (agency, second), populate_existing=True)
+        assert link is not None and link.client_id == ahmed.id and link.via_alias_id is not None
+        fatima = clients.attach_sale_to_new(
+            s, manager, first, name="Fatima Synth", phone="", request_key="p" * 24,
+            seen_version=1, seen_client=ahmed.id, now=NOW,
+        )  # fmt: skip
+        s.commit()
+        link = s.get(SaleClient, (agency, second), populate_existing=True)
+        assert link is not None and (link.status, link.former_client_id) == ("recheck", ahmed.id)
+        assert link.suggested_client_id == fatima.id
+        [pair] = clients.remembered_names(s, manager, fatima.id)
+        assert clients.forget_name(s, manager, fatima.id, pair.id, now=NOW) == 0
+        clients.detach_sale(s, manager, first, seen_version=1, seen_client=fatima.id, now=NOW)
+        s.commit()
+        actions = s.scalars(text("SELECT action FROM client_alias_events ORDER BY id")).all()
+        assert actions == ["remembered", "moved", "remembered", "forgotten"]
+
+
 def test_two_sales_of_the_same_new_client_at_once_give_one_client(
     agency: int, app_engine: Engine
 ) -> None:

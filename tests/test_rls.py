@@ -30,6 +30,7 @@ from app.models import (
     ChatMessage,
     Client,
     ClientAlias,
+    ClientAliasEvent,
     ClientMerge,
     ComparisonFlag,
     ComparisonRun,
@@ -104,6 +105,7 @@ SCOPED_MODELS: list[Any] = [
     SaleClient,
     ClientAlias,
     SaleClientEvent,
+    ClientAliasEvent,
 ]
 
 
@@ -406,6 +408,7 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "client_aliases": ClientAlias(
             agency_id=b.agency_id,
             client_id=b.client_id,
+            name="Forged",
             name_key="forged",
             phone="+22230008888",
             confirmed_by_user_id=b.user_id,
@@ -416,6 +419,13 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
             sale_version=1,
             status="no_name",
             reason="first",
+        ),
+        "client_alias_events": ClientAliasEvent(
+            agency_id=b.agency_id,
+            alias_id=b.alias_id,
+            client_id=b.client_id,
+            action="forgotten",
+            by_user_id=b.user_id,
         ),
         "uploads": Upload(
             agency_id=b.agency_id,
@@ -463,6 +473,7 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "sale_clients",
         "client_aliases",
         "sale_client_events",
+        "client_alias_events",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -744,6 +755,7 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("sale_clients", {"SELECT", "INSERT", "UPDATE"}),
         ("client_aliases", {"SELECT", "INSERT", "UPDATE"}),
         ("sale_client_events", {"SELECT", "INSERT"}),
+        ("client_alias_events", {"SELECT", "INSERT"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:
@@ -1156,8 +1168,10 @@ def test_clients_links_and_merges_are_never_deleted_nor_a_merge_changed(world: W
         delete(ClientMerge),
         delete(ClientAlias),
         delete(SaleClientEvent),
+        delete(ClientAliasEvent),
         update(ClientMerge).values(created_at=NOW),
         update(SaleClientEvent).values(created_at=NOW),
+        update(ClientAliasEvent).values(created_at=NOW),
     ):
         with app_session(db) as s:
             bind_tenant(s, a.agency_id)
@@ -1166,6 +1180,24 @@ def test_clients_links_and_merges_are_never_deleted_nor_a_merge_changed(world: W
                     s.execute(statement)
             else:  # the owner: no policy matches
                 assert affected(s.execute(statement)) == 0
+
+
+def test_a_remembered_name_is_only_ever_retired_once_on_postgres(world: World) -> None:
+    db, a, _ = world
+    pair = update(ClientAlias).where(ClientAlias.id == a.alias_id)
+    for values in ({"name_key": "autre"}, {"client_id": a.merged_client_id}, {"phone": None}):
+        with app_session(db) as s:
+            bind_tenant(s, a.agency_id)
+            with pytest.raises(DBAPIError, match="only ever retired"):
+                s.execute(pair.values(**values))
+    with app_session(db) as s:
+        bind_tenant(s, a.agency_id)
+        assert affected(s.execute(pair.values(retired_at=NOW, retired_by_user_id=a.user_id))) == 1
+        s.commit()
+    with app_session(db) as s:
+        bind_tenant(s, a.agency_id)
+        with pytest.raises(DBAPIError, match="only ever retired"):
+            s.execute(pair.values(retired_at=None, retired_by_user_id=None))
 
 
 # --- report days and sales (migration 0008) -----------------------------------------

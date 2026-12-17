@@ -84,6 +84,8 @@ CLIENT_CREATED = "client_created"
 CLIENT_EDITED = "client_edited"
 CLIENT_MERGED = "client_merged"
 CLIENT_SALE_ATTACHED = "client_sale_attached"
+CLIENT_SALE_DETACHED = "client_sale_detached"  # « Remettre à vérifier »
+CLIENT_NAME_FORGOTTEN = "client_name_forgotten"  # « Oublier » a remembered name
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

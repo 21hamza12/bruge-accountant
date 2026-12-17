@@ -16,7 +16,7 @@ from sqlalchemy import select
 from app import client_links, sales
 from app.auth import ratelimit
 from app.formatting import NARROW_NBSP
-from app.models import ROLE_ACCOUNTANT, Client, Sale, SaleClient, User
+from app.models import ROLE_ACCOUNTANT, Client, ClientAlias, Sale, SaleClient, User
 from app.sales import SaleInput
 from app.tenancy import rebind_tenant
 from tests.client_support import P1, P2, sale_data
@@ -409,3 +409,52 @@ def test_attaching_by_hand_changes_the_record_only_when_asked(env: Env) -> None:
     assert client.phone == P2
     [event] = audit_events(env.db.owner_url, env.seeded.agency_a, "client_sale_attached")
     assert event.details["fields"] == ["phone"] and P2 not in str(event.details)
+
+
+# --- undoing a confirmation (review 3) ------------------------------------------------------
+
+
+def test_a_remembered_name_is_forgotten_and_a_sale_detached_from_the_client_page(
+    env: Env,
+) -> None:
+    store(env, sale_data("Ahmed Synth", P1))
+    [first] = store(env, sale_data("Fatima Synth", P1))
+    with accountant(env) as c:
+        c.get("/clients")
+        ahmed = clients_of(env)["Ahmed Synth"]
+        form = c.get(f"/clients/sales/{first}/attach").text
+        seen = {"version": hidden(form, "version"), "from_client": hidden(form, "from_client")}
+        assert (
+            post(c, f"/clients/sales/{first}/attach", client_id=str(ahmed), **seen).status_code
+            == 303
+        )
+    [second] = store(env, sale_data("Fatima Synth", P1))
+    with env.as_user(ACCOUNTANT_PHONE, PASSWORD_S) as c:
+        page = html.unescape(c.get(f"/clients/{ahmed}").text)
+        assert "Noms retenus" in page and "Fatima Synth" in page and "Par un nom retenu" in page
+        [pair] = rows(env, ClientAlias)
+        action = f"/clients/{ahmed}/names/{pair.id}/forget"
+        assert f'action="{action}"' in page
+        for target in re.findall(r'(?:href|action)="([^"]*)"', page):
+            assert "fatima" not in target.lower() and "3000000" not in target
+        done = post(c, action)
+        assert done.status_code == 303 and done.headers["location"].endswith("fait=oublie")
+        links = {x.sale_id: x for x in rows(env, SaleClient)}
+        assert (links[second].status, links[second].former_client_id) == ("recheck", ahmed)
+        assert "Remise à vérifier" in html.unescape(c.get("/clients/unattached").text)
+        detail = c.get(f"/clients/{ahmed}").text
+        assert "1 vente de ce client attend une vérification" in html.unescape(detail)
+        detached = post(c, f"/clients/sales/{first}/detach", version="1", from_client=str(ahmed))
+        assert detached.status_code == 303 and detached.headers["location"].endswith(
+            "fait=verifier"
+        )
+        again = post(c, f"/clients/sales/{second}/detach", version="1", from_client=str(ahmed))
+        assert again.status_code == 303  # already waiting: the same click again
+        nothing = post(c, f"/clients/sales/{second}/detach", version="1", from_client="")
+        assert nothing.status_code == 409
+    links = {x.sale_id: x for x in rows(env, SaleClient)}
+    assert (links[first].status, links[first].former_client_id) == ("recheck", ahmed)
+    kinds = {e.event_type for e in audit_events(env.db.owner_url, env.seeded.agency_a)}
+    assert {"client_name_forgotten", "client_sale_detached"} <= kinds
+    for event in audit_events(env.db.owner_url, env.seeded.agency_a):
+        assert "Fatima" not in str(event.details) and P1 not in str(event.details)

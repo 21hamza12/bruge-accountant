@@ -19,8 +19,13 @@ naming that client's code (merge them, or leave the phone out).
 **Attaching by hand** never changes the client's record silently: taking the sale's phone or
 name is a choice on the form, audited by field name. A confirmed pair (name, phone) is
 remembered (``client_links.remember_pair``), so the next sale saying it goes to that client.
-« Ventes sans client » comes in groups: one suggested client and one name and phone, the
-likeliest first, each confirmed in one click (``attach_sales``, the count on the button).
+« Ventes sans client » comes in groups: one reason, one suggested client and one name and phone,
+the likeliest first, each confirmed in one click (``attach_sales``, the count on the button).
+
+**Undoing.** A remembered name is listed on the client's page and can be forgotten
+(``forget_name``); a sale can be put back to be checked (``detach_sale``). Renaming remembers the
+former name; changing or removing a phone withdraws the pairs that use it. Either way, the sales a
+withdrawn pair linked by itself wait again, their former client kept.
 
 **Double clicks and stale pages.** Attaching twice to the same client, saving the same name twice
 and merging twice change nothing more. « Nouveau client » carries a ``request_key``. The attach
@@ -47,17 +52,21 @@ from app.client_links import Decision, Identity, LinkFrozen, identity, in_group,
 from app.errors import UserError
 from app.models import (
     AG_DIRECT,
+    ALIAS_FORGOTTEN,
     LINK_AMBIGUOUS,
     LINK_CHANGED,
     LINK_FAILED,
+    LINK_GROUPABLE,
     LINK_LINKED,
     LINK_NO_NAME,
+    LINK_RECHECK,
     LINK_SAME_NAME,
     LINK_SAME_PHONE,
     LINK_WAITING,
     MAX_CLIENT_NAME,
     SALE_ACTIVE,
     Client,
+    ClientAlias,
     ClientMerge,
     ReportDay,
     Sale,
@@ -76,8 +85,8 @@ MAX_BULK = 50  # sales of one group shown, and confirmed in one click
 GROUP_PAGE = 20  # groups per page of « Ventes sans client »
 # The likeliest first: the same phone, a person's former choice, the same name, then the rest.
 _PRIORITY = {
-    LINK_SAME_PHONE: 0, LINK_CHANGED: 1, LINK_SAME_NAME: 2, LINK_NO_NAME: 3, LINK_AMBIGUOUS: 4,
-    LINK_FAILED: 5,
+    LINK_SAME_PHONE: 0, LINK_CHANGED: 1, LINK_RECHECK: 1, LINK_SAME_NAME: 2, LINK_NO_NAME: 3,
+    LINK_AMBIGUOUS: 4, LINK_FAILED: 5,
 }  # fmt: skip
 
 NO_PERMISSION = "Seuls le gérant et le comptable gèrent les clients."
@@ -99,6 +108,8 @@ STALE_SALE = "La vente a changé entre-temps : vérifiez-la et recommencez."
 CLIENT_MERGED = "Ce client a été fusionné avec un autre : rechargez la page."
 SAME_CLIENT = "Choisissez deux clients différents."
 KEY_REUSED = "Ce formulaire a déjà servi : rechargez la page et recommencez."
+NAME_NOT_FOUND = "Ce nom retenu n'existe plus : rechargez la page."
+NOT_ATTACHED = "Cette vente n'est rattachée à aucun client."
 
 
 class ClientError(UserError):
@@ -144,6 +155,8 @@ class SaleLine:
     suggested_id: int | None = None  # while it waits: the client suggested
     link_key: str | None = None  # what the sale said when settled
     link_phone: str | None = None
+    former_id: int | None = None  # while it waits: the client it belonged to before
+    via_alias: bool = False  # linked by the matching through a remembered pair
 
 
 @dataclass(frozen=True)
@@ -155,6 +168,11 @@ class Group:
     suggestion: ClientRow | None
     total: int
     lines: Sequence[SaleLine]  # the first ``MAX_BULK``, newest first
+
+    @property
+    def groupable(self) -> bool:
+        """Only « même téléphone » and « même nom » are confirmed for a whole group."""
+        return self.status in LINK_GROUPABLE and self.suggestion is not None and bool(self.lines)
 
     @property
     def name(self) -> str:
@@ -301,6 +319,27 @@ def merged_into(db: Session, actor: User, client_id: int) -> list[Client]:
     )
 
 
+def remembered_names(db: Session, actor: User, client_id: int) -> list[ClientAlias]:
+    """The live names a client is remembered by (pairs and former names), its merged ones'
+    included, oldest first."""
+    _require(db, actor, "get_client")
+    return client_links.group_aliases(db, _client(db, actor.agency_id, client_id))
+
+
+def waiting_from(db: Session, actor: User, client_id: int) -> int:
+    """Active direct sales that belonged to this client (or one merged into it) and now wait
+    for a person: still its debt until they are settled (plan 17, §3)."""
+    _require(db, actor, "get_client")
+    members = select(Client.id).where(Client.agency_id == actor.agency_id, in_group(client_id))
+    query = _sale_lines(actor.agency_id).where(
+        SaleClient.status.in_(WITHOUT_CLIENT), SaleClient.former_client_id.in_(members)
+    )
+    return int(
+        db.scalar(select(func.count()).select_from(query.with_only_columns(Sale.id).subquery()))
+        or 0
+    )
+
+
 _Member = aliased(Client)  # the client the link names
 _Root = aliased(Client)  # the active client it stands for
 type LineSelect = Select[Sale, SaleVersion, date, SaleClient, Client]
@@ -356,6 +395,8 @@ def _line(row: Any) -> SaleLine:
         suggested_id=None if link is None else link.suggested_client_id,
         link_key=None if link is None else link.name_key,
         link_phone=None if link is None else link.phone,
+        former_id=None if link is None else link.former_client_id,
+        via_alias=link is not None and link.via_alias_id is not None,
     )
 
 
@@ -590,9 +631,12 @@ def _attach(
     *,
     take: Collection[str] = (),
     new: bool = False,
+    remember: bool = True,
 ) -> None:
     """Attach as the person's choice. ``take`` names what the person chose to copy from the sale
-    onto the client's record (``phone``, ``name``); nothing else of the record changes."""
+    onto the client's record (``phone``, ``name``); nothing else of the record changes. A pair
+    remembered for somebody else is withdrawn; with ``remember`` the sale's pair is remembered
+    for ``client``."""
     agency_id = actor.agency_id
     reserved = client_links.reserved_phones(db, agency_id)
     who = identity(version.clt, version.ap, reserved)
@@ -606,12 +650,17 @@ def _attach(
             client.phone = who.phone
             fields.append("phone")
     if "name" in take and not who.placeholder and who.key != client.name_key:
+        old_name, old_key = client.name, client.name_key
         client.name, client.name_key = who.name, who.key
         fields.append("name")
+        db.flush()
+        client_links.renamed(db, client, old_name, old_key, actor.id, now)
     if fields:
         client.edited_by_user_id, client.updated_at = actor.id, now
         db.flush()
-    remembered = client_links.remember_pair(db, client, who, actor.id, now)
+    remembered = client_links.remember_pair(db, client, who, actor.id, now, keep=remember)
+    if fields or new:
+        client_links.claim_pairs(db, client, actor.id, now)
     try:
         client_links.put_link(
             db, agency_id, version.sale_id, version.version_no, Decision(LINK_LINKED, client), now,
@@ -754,7 +803,9 @@ def edit_client(
     ip: str | None = None,
 ) -> Client:
     """Change a client's name and phone (an empty phone removes it). The sales keep what was typed
-    on them, and stay with the client."""
+    on them, and stay with the client. The former name is remembered (it suggests the client,
+    never links it). A phone removed or changed withdraws the pairs remembered with it: the sales
+    they linked by themselves wait again."""
     _require(db, actor, "edit_client", now, ip)
     client_links.lock_clients(db, actor.agency_id)
     client = _active(db, actor.agency_id, client_id)
@@ -766,13 +817,103 @@ def edit_client(
     ]
     if not fields:
         return client
+    old_name, old_key, old_phone = client.name, client.name_key, client.phone
     client.name, client.name_key, client.phone = who.name, who.key, who.phone
     client.edited_by_user_id = actor.id
     client.updated_at = now
     db.flush()
+    undone = 0
+    if old_phone != who.phone:
+        undone = client_links.phone_changed(db, client, old_phone, actor.id, now)
+    if old_key != who.key:
+        client_links.renamed(db, client, old_name, old_key, actor.id, now)
+    undone += client_links.claim_pairs(db, client, actor.id, now)
     client_links.retry_unsettled(db, actor.agency_id, [client.id])
-    _audit(db, audit.CLIENT_EDITED, actor, now, ip, client_id=client.id, fields=fields)
+    _audit(
+        db, audit.CLIENT_EDITED, actor, now, ip, client_id=client.id, fields=fields, undone=undone
+    )
     return client
+
+
+def forget_name(
+    db: Session,
+    actor: User,
+    client_id: int,
+    alias_id: int,
+    *,
+    now: datetime,
+    ip: str | None = None,
+) -> int:
+    """« Oublier » a name the client is remembered by (a pair or a former name). The sales the
+    pair linked by itself, that nobody confirmed, wait again with a suggestion. Forgetting twice
+    changes nothing more. Returns how many sales wait again."""
+    _require(db, actor, "forget_name", now, ip)
+    agency_id = actor.agency_id
+    client_links.lock_clients(db, agency_id)
+    client = _active(db, agency_id, client_id)
+    members = select(Client.id).where(Client.agency_id == agency_id, in_group(client.id))
+    alias = db.scalars(
+        select(ClientAlias)
+        .where(
+            ClientAlias.agency_id == agency_id,
+            ClientAlias.id == alias_id,
+            ClientAlias.client_id.in_(members),
+        )
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if alias is None:
+        raise ClientNotFound(NAME_NOT_FOUND)
+    if alias.retired_at is not None:
+        return 0  # the same click again
+    undone = client_links.withdraw_alias(db, alias, ALIAS_FORGOTTEN, actor.id, now)
+    client_links.retry_unsettled(db, agency_id, [client.id])
+    _audit(
+        db, audit.CLIENT_NAME_FORGOTTEN, actor, now, ip,
+        client_id=client.id, alias_id=alias.id, undone=undone,
+    )  # fmt: skip
+    return undone
+
+
+def detach_sale(
+    db: Session,
+    actor: User,
+    sale_id: int,
+    *,
+    seen_version: int | None,
+    seen_client: int | None,
+    now: datetime,
+    ip: str | None = None,
+) -> int:
+    """« Remettre à vérifier »: take a sale off its client; it waits in « Ventes sans client »
+    (``recheck``), its former client suggested and kept as such, until a person attaches it.
+    Returns the client it was on. Twice changes nothing more."""
+    _require(db, actor, "detach_sale", now, ip)
+    agency_id = actor.agency_id
+    client_links.lock_clients(db, agency_id)
+    version, current = _sale_to_attach(db, agency_id, sale_id)
+    link = db.get(SaleClient, (agency_id, sale_id), populate_existing=True)
+    if (
+        current is None
+        and link is not None
+        and link.status == LINK_RECHECK
+        and link.former_client_id is not None
+        and seen_client is not None
+        and client_links.root_of(_client(db, agency_id, link.former_client_id)) == seen_client
+    ):
+        return seen_client  # the same click again
+    if current is None:
+        raise ClientConflict(NOT_ATTACHED)
+    _check_seen(version, current, seen_version, seen_client)
+    try:
+        client_links.put_link(
+            db, agency_id, sale_id, version.version_no,
+            Decision(LINK_RECHECK, suggestion=_client(db, agency_id, current)), now,
+            reason=client_links.DETACHED, by_user=actor.id,
+        )  # fmt: skip
+    except LinkFrozen:
+        raise ClientConflict(FROZEN) from None
+    _audit(db, audit.CLIENT_SALE_DETACHED, actor, now, ip, sale_id=sale_id, client_id=current)
+    return current
 
 
 def merge_clients(
@@ -821,8 +962,10 @@ def merge_clients(
         )
     )
     db.flush()
+    undone = client_links.claim_pairs(db, keep, actor.id, now)  # the owner of a pair wins
     client_links.retry_unsettled(db, agency_id, [keep.id])
     _audit(
-        db, audit.CLIENT_MERGED, actor, now, ip, merged_client_id=merged.id, kept_client_id=keep.id
-    )
+        db, audit.CLIENT_MERGED, actor, now, ip,
+        merged_client_id=merged.id, kept_client_id=keep.id, undone=undone,
+    )  # fmt: skip
     return keep

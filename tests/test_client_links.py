@@ -410,8 +410,10 @@ def test_a_persons_correction_does_not_set_off_doubtful_links(w: Office) -> None
     w.db.commit()
     assert w.sweep() == 0
     assert waits(w, nameless) == ("no_name", ali.id)  # a placeholder still waits for a person
-    other = w.client_of(with_p2)  # nobody has its name any more: a client of its own
-    assert other is not None and other.id != ali.id and other.phone == P2
+    # Nobody has its name any more, but a re-check never creates a client: it keeps waiting,
+    # and the former name still suggests the renamed client.
+    assert waits(w, with_p2) == ("same_name", ali.id)
+    assert [c.id for c in w.clients()] == [ali.id]
 
 
 def test_a_sale_that_raises_anything_does_not_break_the_page(

@@ -8,7 +8,7 @@
 {{ waiting_note(waiting) }}
 <section class="card" aria-labelledby="un-title">
   <h2 class="card-title" id="un-title">{{ _("Ventes sans client") }} ({{ total }})</h2>
-  <p class="help">{{ _("Une vente n'est rattachée toute seule que si rien ne la contredit. Les autres attendent ici, groupées par client proposé, les plus probables d'abord. Une confirmation est retenue : la même paire nom et téléphone ira ensuite toute seule à ce client.") }}</p>
+  <p class="help">{{ _("Une vente n'est rattachée toute seule que si rien ne la contredit. Les autres attendent ici, groupées par client proposé, les plus probables d'abord. Une vente qui attend reste au compte de son ancien client, sinon du client proposé, sinon elle compte comme une dette sans nom.") }}</p>
   {% for group in found.groups %}
   {% set gid = "group-%d" | format(loop.index) %}
   <section class="card" aria-labelledby="{{ gid }}">

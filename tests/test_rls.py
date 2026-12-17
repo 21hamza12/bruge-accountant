@@ -1649,6 +1649,8 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("client_aliases", "tenant_update", "UPDATE"),
         ("sale_client_events", "tenant_read", "SELECT"),
         ("sale_client_events", "tenant_insert", "INSERT"),
+        ("client_alias_events", "tenant_read", "SELECT"),
+        ("client_alias_events", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_read", "SELECT"),
         ("partner_periods", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_update", "UPDATE"),

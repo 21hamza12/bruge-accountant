@@ -98,7 +98,10 @@ NAME_REQUIRED = "Saisissez le nom du client."
 NAME_TOO_LONG = f"Le nom ne peut pas dépasser {MAX_CLIENT_NAME} caractères."
 NAME_IS_PLACEHOLDER = "« CLIENT » n'est pas un nom : saisissez le vrai nom du client."
 PHONE_RESERVED = "Ce numéro est celui de l'agence ou d'un membre du personnel : pas d'un client."
-FROZEN = "Le client de cette vente ne peut plus changer."
+FROZEN = (
+    "Un paiement a été mis sur cette vente ({numbers}) : elle reste à ce client. Ouvrez le "
+    "compte du client et cliquez sur « Retirer ce choix » sous ce paiement, puis recommencez."
+)
 NOTHING_CHOSEN = "Aucune vente choisie."
 PHONE_TAKEN = (
     "Ce numéro est déjà celui du client {code}. Fusionnez les deux clients s'il s'agit de la "
@@ -671,13 +674,19 @@ def _attach(
             by_user=actor.id,
         )  # fmt: skip
     except LinkFrozen:
-        raise ClientConflict(FROZEN) from None
+        raise ClientConflict(_frozen(db, agency_id, version.sale_id)) from None
     client_links.retry_unsettled(db, agency_id, [client.id])
     _audit(
         db, audit.CLIENT_SALE_ATTACHED, actor, now, ip,
         sale_id=version.sale_id, client_id=client.id, from_client_id=before, fields=fields,
         remembered=remembered,
     )  # fmt: skip
+
+
+def _frozen(db: Session, agency_id: int, sale_id: int) -> str:
+    """Why the client of a sale may not change, and how to undo it (G2: a ticked payment)."""
+    numbers = ", ".join(client_links.frozen_by(db, agency_id, sale_id)) or "-"
+    return FROZEN.format(numbers=numbers)
 
 
 def _phone_owner(db: Session, agency_id: int, phone: str) -> str:
@@ -935,7 +944,7 @@ def detach_sale(
             reason=client_links.DETACHED, by_user=actor.id,
         )  # fmt: skip
     except LinkFrozen:
-        raise ClientConflict(FROZEN) from None
+        raise ClientConflict(_frozen(db, agency_id, sale_id)) from None
     undone = 0
     if link is not None and link.name_key and link.phone:
         pair = client_links.live_pair(db, agency_id, link.name_key, link.phone)

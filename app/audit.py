@@ -86,6 +86,12 @@ CLIENT_MERGED = "client_merged"
 CLIENT_SALE_ATTACHED = "client_sale_attached"
 CLIENT_SALE_DETACHED = "client_sale_detached"  # « Remettre à vérifier »
 CLIENT_NAME_FORGOTTEN = "client_name_forgotten"  # « Oublier » a remembered name
+# Client accounts (phase G2): ids, numbers, amounts and dates, never a name, phone or reason.
+CLIENT_PAYMENT_RECORDED = "client_payment_recorded"
+CLIENT_CHOICE_WITHDRAWN = "client_payment_choice_withdrawn"
+CLIENT_REFUND_ENTERED = "client_refund_entered"
+CLIENT_CANCELLATION_ENTERED = "client_payment_cancellation_entered"
+CLIENT_ACCOUNT_DECIDED = "client_account_decided"
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

@@ -4,7 +4,8 @@
 only (``can_export_partner_statement``; staff get the 403 page and a ``permission_denied``
 audit event). The agency is the session's: a partner of another agency, or a period that does
 not exist, is a 404. Counted against ``PARTNER_STATEMENT_USER``; every download is a
-``partner_statement_downloaded`` audit event (ids and dates only). The file name holds the
+``partner_statement_downloaded`` audit event (ids and dates only: the half asked for, and every
+half printed in ``halves``). The file name holds the
 partner's id and the period's dates, never a name; ``Content-Disposition: attachment`` and
 ``Cache-Control: no-store``. The workbook is ``app/partner_statement.py`` (a closed period from
 its frozen snapshot only, an open one marked « PROVISOIRE »).
@@ -75,6 +76,7 @@ def statement_download(
             **shell_context(db, auth, ACTIVE_PARTNER_ACCOUNTS),
             partner_id=partner_id,
             error=str(exc),
+            half=None if exc.half is None else partner_statement.half_label(exc.half),
         )
     audit.record(
         db,
@@ -87,6 +89,15 @@ def statement_download(
             "period_start": statement.start.isoformat(),
             "period_id": statement.period_id,
             "provisional": statement.provisional,
+            "halves": [
+                {
+                    "start": half.start.isoformat(),
+                    "end": half.end.isoformat(),
+                    "period_id": half.period_id,
+                    "provisional": half.provisional,
+                }
+                for half in statement.halves
+            ],
         },
         now=now,
     )

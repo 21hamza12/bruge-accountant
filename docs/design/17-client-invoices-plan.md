@@ -109,6 +109,74 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 | **G0** | The agencies' Excel invoice in the layout they know: one tab per month, the two halves side by side, the same columns, the totals box and the payments with « Solde net ». Replaces the layout of slice F3; the figures and the frozen periods do not change | the owner's OK on the sample |
 | **G5** | Switch-over: the unpaid invoices of the old software, entered once per client | the list, on that day |
 
+## G0 as built (17 Dec 2026)
+
+The owner: « their invoice is the one that is an excel sheet »; on the sample (invented data,
+`intake/`, never committed): « yes it looks right ». Code: `app/partner_statement.py` (the
+workbook), `report_seq_numbers` in `app/partner_accounts.py`, `_snapshot` in `app/partner_book.py`.
+Tests: `tests/test_partner_statement.py`. No migration: the new fields live in the snapshot JSON.
+
+- **One tab per month** (« JAN » … « DEC »), title « <agency> — Compte : <partner> — <Mois année> ».
+  Each half is a block: its title (« Du 1 au 15 octobre », « — PROVISOIRE » for an open half),
+  the ticket table (DATE, SEQ NO, A/L, DOC NM, TOTAL DOC, PAX NAME, AS, TRNC, RLOC, Frais BRG,
+  P.T; the fee column is « Frais », not the sample's « Frais BRG », because several agencies use
+  the application) with its « Total » row, then two columns further the box TT PT / TT DOC and the ledger
+  (Date, Credit, Debit; « Solde précédent », the payments with their method and reference, Total,
+  Solde, « Solde net », the sentence). The second block starts 19 columns after the first, as in
+  the sample. Colours, number formats (`#,##0`, `#,##0.00` when there are cents) and `d-mmm`
+  dates are the sample's.
+- **Which halves:** the first half's file has the left block only; the second half's file has
+  both, the first on the left. A half the account does not have (an account that starts on the
+  16th) is left out and the other takes the left place. The second half must open on the first
+  one's closing balance, or nothing is printed (`StatementError`, the 409 page).
+- **Figures unchanged:** a closed half still comes only from its frozen row and snapshot, checked
+  to add up; only the snapshots of the halves printed are read (one or two queries by id). An open
+  half is live. File name, permission and rate limit are F3's; the file name follows the half
+  asked for (the right-hand one). The audit event keeps F3's keys for that half and adds
+  `halves`: every half printed, as start, end, period id and provisional (ids and dates only).
+  The 409 page names the half that cannot be printed (« Demi-mois qui ne peut pas être
+  imprimé : du 1 au 15 octobre 2026. »).
+- **Signs, the partners' way:** « Solde précédent » is in Debit (a credit in the partner's favour
+  is a negative debit), « Solde » = payments − previous balance, « Solde net » = Solde − TT PT,
+  i.e. minus the application's balance: negative when the partner owes. The last line: « Reste à
+  payer à <agency> : … MRU », « Crédit en faveur de <partner> : … MRU » or « Compte soldé ». The
+  agency is the French name of « Coordonnées de l'agence », else `agencies.name`.
+- **« Pour payer »** (review, 17 Dec): under the last sentence of the newest half only, one line
+  each for bank, account, Bankily, Masrvi, Sedad, phones and NIF from « Coordonnées de l'agence »;
+  only what is filled in, and no block at all when nothing is. It sits below everything else of
+  its block, so nothing of the approved layout moves. The Arabic name, the address and the e-mail
+  are not on this sheet; the help text of the details page says what is printed where.
+- **Correction lines** never show the sale's internal id: « Vente #12 modifiée après … » becomes
+  « Billet 3940000001 : vente modifiée après … » (« Billets a, b : … » for several). The ticket
+  numbers come from the sale's latest version with tickets (`sale_doc_numbers`): frozen as
+  `doc_numbers` in the snapshot by a close since this change, read live for an open half. Without
+  them (an older snapshot) the text is neutral: « Vente modifiée après … ». The stored reason is
+  unchanged (the application's pages keep « Vente #12 »).
+- **The line form** says under « Motif » that the reason is printed on the sheet sent to the
+  partner.
+- **Manual lines** are rows of the ticket table after the tickets: date, the label under PAX NAME
+  (« Pénalité compagnie (ADM) : <reason> », « Remboursement … », « Frais de changement : … », a
+  correction's own text), the kind's code under TRNC, the signed amount under TOTAL DOC and P.T,
+  no fee. So TT DOC = Σ TOTAL DOC (lines included), Frais BRG total = Σ fees, TT PT = TT DOC +
+  fees, as in the sample. A rejected or still pending line is not printed at all (the totals never
+  counted it).
+- **SEQ NO and AS:** AS is the sale's agent sign; SEQ NO is the SEQ NO of the ticket's line in the
+  latest Amadeus report uploaded for the sale's day (`report_seq_numbers`, one query; an identical
+  re-upload is followed to the upload holding the lines). A ticket the report does not hold, or
+  holds only as RFND/CANX, has a blank SEQ NO. A close since G0 writes `staff_sign` per sale and
+  `seq_no` per ticket into the snapshot; an open half reads them live. A snapshot closed before G0
+  has neither: those cells stay blank, never filled from live data.
+- **Unchanged guards:** every typed text goes through `clean_text` then `neutralise` and is a
+  string cell; a typed part joined into a longer text (the title, the payment note, the label, the
+  sentence) is cleaned on its own first. Amounts are `Decimal`, dates real dates, nothing is a
+  formula.
+- **Size and printing:** tested with 200 tickets and 30 payments in a half. Landscape A4, one page
+  wide, as many pages long as needed, rows 1–4 repeated on each page.
+
+Only Postgres on GitHub can verify: the `report_seq_numbers` and `sale_doc_numbers` queries
+under FORCE RLS (both also filter on the agency explicitly), and the close writing the new
+snapshot fields there.
+
 ## 5. G1 as built (17 Dec 2026, review 3 on 18 Dec)
 
 Migration `0021` (six tables), the matching `app/client_links.py`, the person's side

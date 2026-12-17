@@ -1,7 +1,8 @@
 """Command line interface.
 
 ``python -m app <command>`` with command one of: init-db, add-agency, bootstrap-agency,
-reset-password, ai-budget, ai-smoke, grant-app-role, purge-expired, import, seed-demo.
+reset-password, ai-budget, ai-smoke, grant-app-role, purge-expired, import, seed-demo,
+link-clients.
 
 Exit codes: 0 success, 1 failure (database, file, parse), 2 usage or refusal (bad arguments, a
 name already taken, a role that may not be used), 130 interrupted at the password prompt.
@@ -15,6 +16,7 @@ import logging
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -27,10 +29,10 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
 from pydantic import ValidationError
-from sqlalchemy import inspect
+from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 
-from app import alerting, audit, db_roles
+from app import alerting, audit, client_links, db_roles, models
 from app.ai import budget as ai_budget
 from app.ai import pricing as ai_pricing
 from app.ai.chat_client import AnthropicChatClient, ChatRequest
@@ -244,6 +246,21 @@ def _build_parser() -> argparse.ArgumentParser:
     switch = ai.add_mutually_exclusive_group()
     switch.add_argument("--disable", action="store_true", help="switch the AI off for the agency")
     switch.add_argument("--enable", action="store_true", help="switch the AI back on")
+
+    link = sub.add_parser(
+        "link-clients",
+        parents=[db_option],
+        allow_abbrev=False,
+        help="settle the client of one agency's waiting sales, in batches (counts only)",
+        description=(
+            "Find the client of every sale of the agency that is not settled yet (the sales "
+            "stored before phase G, and any changed since), 100 per short transaction, under the "
+            "same rule as the pages: a sale is linked only when nothing contradicts it, the "
+            "others wait in « Ventes sans client ». Safe to run again, and while the agency "
+            "works: a sale being edited is left for the next run. Prints counts only."
+        ),
+    )
+    link.add_argument("--agency", required=True, help="the agency's slug")
 
     imp = sub.add_parser("import", parents=[db_option], help="import an Amadeus daily report")
     imp.add_argument("file", type=Path, help="Amadeus report (.xlsx)")
@@ -685,6 +702,76 @@ def _date_warning(result: IngestResult) -> str | None:
     )
 
 
+LINK_PAUSE_S = 0.1  # between two batches: the lock is free for the pages and the sale forms
+LINK_RETRIES = 3  # a batch that lost a lock race is tried again this many times
+
+
+def _link_clients(url: str, slug: str) -> int:
+    """Settle the client of every waiting sale of one agency, in batches of
+    ``client_links.BATCH``, each its own short transaction under the agency's clients lock.
+    Safe to run again and while the agency works: a sale being edited is skipped (the next run or
+    page takes it), a save never waits for it. Prints counts only, never a name or a phone."""
+    engine = make_engine(url)
+    try:
+        with make_session_factory(engine)() as session:
+            agency = get_agency_by_slug(session, slug)
+            if agency is None:
+                return _fail(f"unknown agency {slug!r}", EXIT_USAGE)
+            agency_id = agency.id
+            bind_tenant(session, agency_id)  # row-level security: everything below is this agency
+            before = client_links.pending_count(session, agency_id)
+            session.commit()
+            looked = batches = retries = 0
+            limit = before // client_links.BATCH + 10  # new sales keep coming: never endless
+            while batches < limit:
+                try:
+                    done = client_links.sync_sales(
+                        session, agency_id, utc_now(), limit=client_links.BATCH
+                    )
+                    session.commit()
+                except DBAPIError as exc:
+                    session.rollback()
+                    if not client_links.lost_lock(exc) or retries >= LINK_RETRIES:
+                        raise
+                    retries += 1
+                    time.sleep(LINK_PAUSE_S * 10)
+                    continue
+                batches += 1
+                looked += done
+                if done < client_links.BATCH:
+                    break
+                time.sleep(LINK_PAUSE_S)
+            status = models.SaleClient.status
+            by_status = dict(
+                session.execute(
+                    select(status, func.count())
+                    .where(models.SaleClient.agency_id == agency_id)
+                    .group_by(status)
+                ).all()
+            )
+            clients = session.scalar(
+                select(func.count())
+                .select_from(models.Client)
+                .where(models.Client.agency_id == agency_id, models.Client.merged_into_id.is_(None))
+            )
+            left = client_links.pending_count(session, agency_id)
+            session.commit()
+    finally:
+        engine.dispose()
+    _emit(
+        {
+            "agency": slug,
+            "batches": batches,
+            "sales_settled": looked,
+            "to_settle_before": before,
+            "to_settle_now": left,
+            "links": {str(k): int(v) for k, v in sorted(by_status.items())},
+            "active_clients": int(clients or 0),
+        }
+    )
+    return EXIT_OK
+
+
 def _import(url: str, file: Path, slug: str, override: date | None) -> int:
     engine = make_engine(url)
     try:
@@ -762,7 +849,8 @@ def _default_url_for(command_name: str) -> str:
     return settings.database_url.get_secret_value() or default_database_url()
 
 
-JOB_COMMANDS = frozenset({"init-db", "purge-expired"})  # run by Render: a failure must alert
+# Run by Render, or by the operator on a deploy day: a failure must alert.
+JOB_COMMANDS = frozenset({"init-db", "purge-expired", "link-clients"})
 
 
 def _start_alerting() -> bool:
@@ -847,6 +935,8 @@ def _dispatch(args: argparse.Namespace, url: str) -> int:
         return _purge_expired(url)
     if args.command == "seed-demo":
         return _seed_demo(url, args)
+    if args.command == "link-clients":
+        return _link_clients(url, args.agency)
     return _import(url, args.file, args.agency, args.date)
 
 

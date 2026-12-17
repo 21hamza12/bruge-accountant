@@ -433,7 +433,14 @@ changes zero rows. Test it on a copy with at least two agencies.
 Migration 0021 only creates the six client tables; it reads no sale, so it takes the same short
 time whatever the number of sales. Every sale stored before is then **work to do**: the pages
 « Clients » settle up to 500 of them per view, and a new or edited sale is settled right after it
-is saved. To settle the backlog of an agency at once, after the deploy is live:
+is saved.
+
+- [ ] **Before the deploy**, for each agency: « Coordonnées de l'agence » holds its phones and its
+      Bankily, Masrvi and Sedad numbers. These never identify a client; if they are missing, the
+      first sale typed with the agency's own number creates a client that holds it, and every
+      later sale with that number is suggested to that client.
+
+To settle the backlog of an agency at once, after the deploy is live:
 
 ```bash
 python -m app link-clients --agency <slug>

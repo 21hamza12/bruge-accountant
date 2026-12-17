@@ -908,6 +908,8 @@ def detach_sale(
 ) -> int:
     """« Remettre à vérifier »: take a sale off its client; it waits in « Ventes sans client »
     (``recheck``), its former client suggested and kept as such, until a person attaches it.
+    If its name and phone are remembered for that client, the pair is forgotten too: the next sale
+    must not go to a client just found wrong, and those the pair linked by itself wait again.
     Returns the client it was on. Twice changes nothing more."""
     _require(db, actor, "detach_sale", now, ip)
     agency_id = actor.agency_id
@@ -934,7 +936,17 @@ def detach_sale(
         )  # fmt: skip
     except LinkFrozen:
         raise ClientConflict(FROZEN) from None
-    _audit(db, audit.CLIENT_SALE_DETACHED, actor, now, ip, sale_id=sale_id, client_id=current)
+    undone = 0
+    if link is not None and link.name_key and link.phone:
+        pair = client_links.live_pair(db, agency_id, link.name_key, link.phone)
+        if pair is not None and client_links.root_of(_client(db, agency_id, pair.client_id)) == (
+            current
+        ):
+            undone = client_links.withdraw_alias(db, pair, ALIAS_FORGOTTEN, actor.id, now)
+    _audit(
+        db, audit.CLIENT_SALE_DETACHED, actor, now, ip,
+        sale_id=sale_id, client_id=current, undone=undone,
+    )  # fmt: skip
     return current
 
 

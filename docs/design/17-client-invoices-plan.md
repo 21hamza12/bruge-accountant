@@ -216,7 +216,8 @@ client cases of `tests/test_rls.py`.
   sales it linked by itself that nobody confirmed then wait as `recheck`, with a suggestion: the
   client it moved to, else what the matching says now, else the client they were on. A sale
   whose client may no longer change (`may_change_client`) stays. « Remettre à vérifier » on a
-  client's page puts one sale back the same way (reason `detached`).
+  client's page puts one sale back the same way (reason `detached`), and forgets the pair of its
+  name and phone when it leads to that client, so the next sale does not go there by itself.
 - **Existing sales, and every change.** A sale whose `sale_clients` row is missing or behind
   `sales.current_version` is work to do (version 0: look again). The migration reads no sale.
   `sync_sales` settles such sales in batches of 100, each batch one short transaction: right after

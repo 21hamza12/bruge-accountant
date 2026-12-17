@@ -199,9 +199,34 @@ def test_detaching_a_sale_puts_it_back_to_be_checked(w: Office) -> None:
     )  # fmt: skip
     assert again == ahmed.id  # twice
     assert w.sweep() == 0 and w.link(first).status == LINK_RECHECK  # the matching leaves it
-    assert clients.waiting_from(w.db, w.accountant, ahmed.id) == 1
+    # this sale, and the one the forgotten pair had linked by itself
+    assert clients.waiting_from(w.db, w.accountant, ahmed.id) == 2
     with pytest.raises(ClientConflict):
         clients.detach_sale(w.db, w.accountant, first, now=NOW, seen_version=1, seen_client=None)
+
+
+@pytest.mark.parametrize("which", [1, 2])
+def test_detaching_a_sale_forgets_the_pair_that_misled(w: Office, which: int) -> None:
+    """Whether she detaches the sale she confirmed or the one the pair linked: nothing more goes
+    to the wrong client by itself."""
+    ahmed, first, second = wrongly_confirmed(w)
+    sale = (first, second)[which - 1]
+    clients.detach_sale(w.db, w.accountant, sale, now=NOW, **seen(w, sale))
+    w.db.commit()
+    waits_again(w, sale, ahmed, ahmed)
+    waits_again(w, second, ahmed, ahmed)
+    third = w.swept(FATIMA, P1)
+    assert w.client_of(third) is None and w.link(third).status == LINK_SAME_PHONE
+    assert alias_actions(w) == ["remembered", "forgotten"]
+
+
+def test_detaching_a_sale_leaves_the_pair_of_another_client(w: Office) -> None:
+    ahmed, first, _ = wrongly_confirmed(w)
+    own = w.swept(AHMED, P1)  # his own name and phone: no pair is involved
+    clients.detach_sale(w.db, w.accountant, own, now=NOW, **seen(w, own))
+    w.db.commit()
+    assert [a.retired_at for a in aliases(w)] == [None]
+    assert w.client_of(first) == ahmed and w.client_of(w.swept(FATIMA, P1)) == ahmed
 
 
 # --- the owner wins, and the history ------------------------------------------------------------

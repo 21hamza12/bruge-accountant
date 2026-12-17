@@ -38,7 +38,7 @@ PREVIOUS: Final = "Précédente"
 PRICE_TEXT: Final = "Saisir le bon prix"
 VOID_TEXT: Final = "Annuler la vente (tous les billets sont annulés)"
 UNCHANGED_NOTE: Final = (
-    "Ventes directes dont un billet annulé a été retiré sans baisse du P.B : elles comptent, "
+    "Ventes directes dont un billet a été retiré sans que le P.B baisse d'autant : elles comptent, "
     "vérifiez le prix (le profit peut être surestimé)."
 )
 TO_CORRECT_NOTE: Final = (
@@ -181,8 +181,8 @@ def _to_correct(wb: openpyxl.Workbook, report: Report) -> None:
 
 
 def _unchanged(wb: openpyxl.Workbook, report: Report) -> None:
-    """The direct sales whose cancelled ticket was removed without lowering the P.B."""
-    ws = wb.create_sheet("Prix non modifié")
+    """The direct sales that lost a ticket without their P.B being lowered enough."""
+    ws = wb.create_sheet("Prix à vérifier")
     _text(ws, 1, 1, UNCHANGED_NOTE)
     titles = ("Vente", "Période", "Jour", "Agent", "Signe", "P.B avant", "P.B maintenant")
     _head(ws, 2, (*titles, "Coût du billet retiré", "Peut ajouter au profit"))
@@ -223,7 +223,7 @@ def build_report_xlsx(report: Report, *, agency_name: str, currency: str) -> byt
         note = f"{now} (période précédente : {report.previous_to_correct})"
         facts.append(("Ventes à corriger, hors des chiffres", note))
     if report.unchanged_prices:
-        facts.append(("Prix non modifié après une annulation", str(len(report.unchanged_prices))))
+        facts.append(("Prix à vérifier après un billet retiré", str(len(report.unchanged_prices))))
     if report.has_refunds:
         facts.append(("Remboursements", REFUNDS_NOTE))
     if report.refunds_without_amount or report.previous_refunds_without_amount:

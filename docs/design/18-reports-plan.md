@@ -18,8 +18,8 @@ she sees today, plus what clients and partners owe. Agents see nothing new (deci
 - **A direct sale holding a cancelled ticket** (decision 31) is left out of every figure and listed
   apart, « Ventes à corriger », until the agent enters the right price (or voids it, when every
   ticket is cancelled): its one P.B covers every ticket, and the agency gives the client the money
-  back. Once the cancelled ticket is removed it counts again; if its P.B was not lowered it is
-  listed under « Prix non modifié après une annulation », which informs and does not block.
+  back. Once the cancelled ticket is removed it counts again; if its P.B was not lowered enough it
+  is listed under « Prix à vérifier après un billet retiré », which informs and does not block.
 - **Refunds** (decision 30): an `RFND` line of the report lowers the revenue **and** the cost by its
   Amadeus amount (what the airline gives back, not what the client got), so the profit does not
   move, and the margin is taken on the P.B before refunds. Shown on its own line
@@ -69,16 +69,16 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
   do: enter the right price, or void the sale when every ticket is cancelled. It counts again once
   corrected: the sale's edit form, the cancelled ticket removed and the P.B fixed (tested). The rule
   is in one place (`direct_sale_with_cancelled_ticket` and `KEEP_DIRECT_PRICE_WITH_CANCELLED`).
-- **« Prix non modifié après une annulation »** (both periods, page and Excel): a direct sale that
-  counts again after a cancelled ticket was removed, read from the sale's versions (one statement).
-  `base` is the version just before the first removed ticket was cancelled (or the first version,
-  when the sale was entered so). Listed when the P.B now is not below the P.B of the last version
-  that still held a removed ticket, and the profit of the sale now (P.B − every ticket's cost) is
-  above its profit at `base` (P.B − every ticket's cost, the cancelled ones included) by more than
-  10 % of the cost removed by that last step. Shown: old and new P.B, that cost, and the difference
-  of profit (« Peut ajouter au profit »). A reissue that costs about the same changes the profit by
-  little and is not listed; a removal in two steps is judged on its last step against the price
-  before it. It informs and never blocks.
+- **« Prix à vérifier après un billet retiré »** (both periods, page and Excel): a direct sale that
+  lost a ticket and earns clearly more since, read from the sale's versions (one statement). The
+  ticket counts as lost whether the agent marked it cancelled first or not. `base` is the version
+  just before the first lost ticket was cancelled or removed (the first version, when the sale was
+  entered with it cancelled). Listed when the profit of the sale now (P.B − every ticket's cost) is
+  above its profit at `base` by more than 10 % of the cost removed by the last step; whether the
+  P.B went down does not matter (lowering it by 1 hides nothing). Shown: old and new P.B, that cost,
+  and the difference of profit (« Peut ajouter au profit »). A reissue that costs about the same is
+  not listed. It informs and never blocks. Not seen: a sale voided and entered again as a new one
+  (the void and its reason stay in the history).
 - **Refunds** (decision 30): every `RFND` line, counted on the date of the report that lists it, once
   per ticket: its line of the latest report date, then of the latest upload, decides, so the result
   never depends on the period asked. The refund lines read run to 92 days after the period
@@ -116,7 +116,7 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
   tickets and airlines, cancelled tickets, edited, moved, voided), reports uploaded twice, tickets in
   no sale, and refunds of sold, voided and unknown tickets: every breakdown equals the totals, and
   the totals equal a plain model of the sales.
-- **Excel:** the same tables (the « Ventes à corriger » and « Prix non modifié » sheets when there
+- **Excel:** the same tables (the « Ventes à corriger » and « Prix à vérifier » sheets when there
   is any),
   `sales_report_downloaded` in the audit log with the two dates only; 60 downloads and 300 page
   views an hour for each user.

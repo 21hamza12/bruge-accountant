@@ -358,12 +358,12 @@ def test_a_price_not_lowered_after_a_removal_is_listed_on_the_page_and_in_the_fi
     )
     assert r.status_code == 303
     html = c.get(f"{URL}?period=today").text
-    assert "Prix non modifié après une annulation" in html and f'href="/sales/{sale_id}"' in html
+    assert "Prix à vérifier après un billet retiré" in html and f'href="/sales/{sale_id}"' in html
     (row,) = table_rows(html, "unchanged")[1:]
     assert row[4:] == [fr(24000), fr(24000), "500", "500"]
     assert table_rows(html, "by-day")[-1][3] == fr(24000)  # it counts: this informs only
     sheets = workbook(c.get(export_link(html)).content)
-    assert sheets["Prix non modifié"][2][5:] == (24000, 24000, 500, 500)
+    assert sheets["Prix à vérifier"][2][5:] == (24000, 24000, 500, 500)
 
 
 @pytest.mark.parametrize("path", [URL, EXPORT])

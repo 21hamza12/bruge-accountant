@@ -12,8 +12,9 @@ docs/design/18-reports-plan.md section 2 holds the rules of the figures; decisio
   the application cannot know what was given back (decision 31): it is left out of every figure and
   listed in « Ventes à corriger » (the right price to enter, or the sale to void when every ticket
   is cancelled); ``direct_sale_with_cancelled_ticket`` is the one place of that rule. Once the
-  cancelled ticket is removed the sale counts again; when its P.B was not lowered, it is listed in
-  « Prix non modifié après une annulation » (``_unchanged_price``, from the sale's versions).
+  cancelled ticket is removed the sale counts again; a direct sale that lost a ticket and earns
+  clearly more since is listed in « Prix à vérifier après un billet retiré »
+  (``_unchanged_price``, from the sale's versions).
 * **Revenue** = P.B, **cost** = TOTAL DOC. The **commission** is ``COMM`` of the Amadeus report for
   the tickets of these sales; **profit** = revenue - cost + commission (decision 13) and **margin**
   = profit / revenue before refunds, None when that is zero.
@@ -79,7 +80,7 @@ LATE_REPORT: Final = timedelta(days=31)
 # its latest date only, whatever period is asked; one listed again later than that would count in
 # both periods (an Amadeus report lists a refund once, on the day it is made).
 REFUND_LOOKAHEAD: Final = timedelta(days=92)
-# A removed cancelled ticket is « Prix non modifié » when the profit grows by more than this share
+# A removed ticket makes a « Prix à vérifier » when the profit grows by more than this share
 # of its cost: a reissue that costs about the same is a normal case, not an alarm.
 REISSUE_TOLERANCE: Final = Decimal("0.10")
 # The reports read for the commission start this long before the period before; a ticket issued
@@ -310,16 +311,16 @@ class ToCorrect:
 
 @dataclass(frozen=True)
 class UnchangedPrice:
-    """A direct sale counted again after its cancelled ticket was removed, its P.B not lowered
-    (« Prix non modifié après une annulation »). It informs, it does not block."""
+    """A direct sale that lost a ticket and earns clearly more since: its P.B was not lowered
+    enough (« Prix à vérifier après un billet retiré »). It informs, it does not block."""
 
     sale_id: int
     day: date
     sign: str
     agent: str
-    old_pb: Decimal  # the P.B of the last version that still held the cancelled ticket
+    old_pb: Decimal  # the P.B of the last version that still held the removed ticket
     new_pb: Decimal
-    removed_cost: Decimal  # of the cancelled tickets removed by the last step
+    removed_cost: Decimal  # of the tickets removed by the last step
     may_add: Decimal  # what this may add to the profit
     previous: bool
 
@@ -576,34 +577,46 @@ class _Version:
 def _unchanged_price(
     versions: Sequence[_Version], current: _Version
 ) -> tuple[Decimal, Decimal, Decimal] | None:
-    """``(old P.B, cost removed, what it may add to the profit)`` when a direct sale had cancelled
-    tickets removed without its P.B being lowered, else None.
+    """``(old P.B, cost removed, what it may add to the profit)`` when a direct sale lost a ticket
+    and earns clearly more since, else None.
 
-    The cancelled tickets that are gone now are looked for in the earlier versions; ``base`` is the
-    version just before the first of them was cancelled (or that version, when the sale was
-    entered so). What the removal may add to the profit is how much more the sale earns now than
-    at ``base``: a reissue that costs about the same adds nearly nothing, and so does a P.B
-    lowered as it should be. Listed when the P.B is not below the one of the last version that
-    still held a removed ticket, and the growth is above ``REISSUE_TOLERANCE`` of the cost
-    removed."""
+    A ticket of an earlier version that the sale no longer holds is gone, whether it was marked
+    cancelled before its removal or not (Amadeus may have cancelled it without the agent marking
+    it). ``base`` is the version just before the first of them was cancelled or removed, or the
+    first version when the sale was entered with it cancelled. What the removal may add is how
+    much more the sale earns now than at ``base``: nearly nothing for a reissue that costs about
+    the same or for a P.B lowered as it should be. Only that amount decides, never whether the
+    P.B went down: a price lowered by 1 is as wrong as one left alone."""
     if current.ag_kind == AG_PARTNER:
         return None
     now = {_doc(t) for t in current.tickets}
 
     def gone(version: _Version) -> list[TicketLine]:
-        return [t for t in version.tickets if t.trnc == TRNC_CANX and _doc(t) not in now]
+        if version.ag_kind == AG_PARTNER:
+            return []
+        return [t for t in version.tickets if t.trnc != TRNC_RFND and _doc(t) not in now]
 
-    held = [n for n, v in enumerate(versions) if v.ag_kind != AG_PARTNER and gone(v)]
+    held = [n for n, version in enumerate(versions) if gone(version)]
     if not held:
         return None
-    first, last = held[0], versions[held[-1]]
-    base = versions[first - 1] if first > 0 else versions[first]
+    lost = {_doc(t) for n in held for t in gone(versions[n])}
+    seen: set[str] = set()
+    first = len(versions)  # the version that cancels or drops the first of them; now, if none does
+    for n, version in enumerate(versions):
+        live = {_doc(t) for t in version.tickets if t.trnc != TRNC_CANX}
+        cancelled = {_doc(t) for t in version.tickets if t.trnc == TRNC_CANX}
+        if (seen - live) or (cancelled & lost):
+            first = n
+            break
+        seen |= live & lost
+    base = versions[max(first - 1, 0)]
     if base.ag_kind == AG_PARTNER:
-        base = versions[first]
+        base = versions[held[0]]
+    last = versions[held[-1]]
     # the tickets removed by the last step (an earlier step may have lowered the price already)
     removed_cost = sum((t.total_doc for t in gone(last)), ZERO)
     may_add = (current.pb - current.cost) - (base.pb - base.cost)
-    if current.pb < last.pb or may_add <= removed_cost * REISSUE_TOLERANCE:
+    if may_add <= removed_cost * REISSUE_TOLERANCE:
         return None
     return last.pb, removed_cost, may_add
 

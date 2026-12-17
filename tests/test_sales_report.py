@@ -671,6 +671,35 @@ def test_a_price_lowered_with_the_removal_is_not_pointed_out(books: Books) -> No
     assert unchanged(books) == []
 
 
+def test_a_price_lowered_by_too_little_is_still_pointed_out(books: Books) -> None:
+    keep, gone = books.ticket("1000"), books.ticket("700", trnc="CANX")
+    sale_id = books.sell(OCT_1, keep, gone, pb="2000")
+    edit(books, sale_id, [keep], "1999")  # by 1 only, with the removal
+    assert unchanged(books) == [(sale_id, D("2000"), D("1999"), D("700"), D("699"))]
+    edit(books, sale_id, [keep], "1998")  # or in an edit of its own
+    assert unchanged(books) == [(sale_id, D("2000"), D("1998"), D("700"), D("698"))]
+    edit(books, sale_id, [keep], "1370")  # a small part kept: within the tolerance
+    assert unchanged(books) == []
+    edit(books, sale_id, [keep], "1371")
+    assert [x[4] for x in unchanged(books)] == [D("71")]
+
+
+def test_a_removed_ticket_never_marked_cancelled_is_pointed_out(books: Books) -> None:
+    keep, gone = books.ticket("1000"), books.ticket("700")
+    sale_id = books.sell(OCT_1, keep, gone, pb="2000")
+    edit(books, sale_id, [keep, gone], "2100")  # the price before the removal is the reference
+    edit(books, sale_id, [keep], "2100")
+    assert unchanged(books) == [(sale_id, D("2100"), D("2100"), D("700"), D("700"))]
+    edit(books, sale_id, [keep], "1400")
+    assert unchanged(books) == []
+
+
+def test_a_corrected_ticket_number_is_not_pointed_out(books: Books) -> None:
+    sale_id = books.sell(OCT_1, books.ticket("1000"), pb="1500")
+    edit(books, sale_id, [books.ticket("1000")], "1500")
+    assert unchanged(books) == []
+
+
 def test_a_removal_in_two_steps(books: Books) -> None:
     keep = books.ticket("1000")
     b, c = books.ticket("700", trnc="CANX"), books.ticket("500", trnc="CANX")

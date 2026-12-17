@@ -156,9 +156,9 @@
 
 {% if report.unchanged_prices %}
 <section class="card" aria-labelledby="unchanged-title">
-  <h2 class="card-title" id="unchanged-title">{{ _("Prix non modifié après une annulation") }}</h2>
-  <p>{{ _("Un billet annulé a été retiré de ces ventes directes sans que leur P.B baisse. Elles comptent dans les chiffres : vérifiez que le prix est juste, le profit peut être surestimé.") }}</p>
-  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Prix non modifié après une annulation (défilement horizontal)') }}">
+  <h2 class="card-title" id="unchanged-title">{{ _("Prix à vérifier après un billet retiré") }}</h2>
+  <p>{{ _("Un billet a été retiré de ces ventes directes sans que leur P.B baisse d'autant. Elles comptent dans les chiffres : vérifiez que le prix est juste, le profit peut être surestimé.") }}</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Prix à vérifier après un billet retiré (défilement horizontal)') }}">
     <table class="table" id="unchanged" aria-labelledby="unchanged-title">
       <thead>
         <tr>

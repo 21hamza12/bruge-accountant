@@ -349,6 +349,15 @@ DATABASE_URL="$MIGRATION_DATABASE_URL" APP_DB_ROLE=bruge_app python -m alembic d
 - The « Questions de prix » page was removed without a migration: `tickets.price_status` (and its
   CHECK) stay in the schema, written as `awaiting_price` by the import, and nothing reads them. A
   rollback to the release before is therefore safe.
+- **A rollback to a release older than the database.** `preDeployCommand` runs `init-db` again
+  on a rollback, and the older release does not know the newer migration. `init-db` now sees
+  that the database's revision is a four-digit number above its own head, prints « warning: the
+  database is at revision N, newer than this release », changes nothing and exits 0, so the
+  rollback deploys. The newer tables stay; they are expand-only, so the older code ignores
+  them. Any other unknown revision (not four digits, or below the head) still fails the deploy.
+  **This only protects a rollback TO this release or a later one**: a release from before it
+  still fails with "Can't locate revision"; for those, `alembic downgrade` first as above.
+  Proof: `tests/test_cli_init_db_ahead.py`.
 - Proof: `tests/test_rollback_invariant.py` shows an unbound session seeing 0 rows after 0003,
   and working again after `downgrade 0002`, in both deployment modes.
 

@@ -11,6 +11,7 @@ import argparse
 import dataclasses
 import getpass
 import json
+import logging
 import re
 import sqlite3
 import sys
@@ -22,6 +23,8 @@ from typing import Any, NoReturn
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
 from pydantic import ValidationError
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
@@ -65,6 +68,8 @@ EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130  # the shell convention for Ctrl-C
+
+_log = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -274,10 +279,48 @@ def _fail(message: str, code: int) -> int:
     return code
 
 
+_REVISION = re.compile(r"\d{4}", re.ASCII)
+
+
+def _ahead_of_scripts(cfg: Config, url: str) -> list[str]:
+    """The database's revisions when it was migrated by a NEWER release: every one unknown here,
+    a four-digit number above our head (revisions are numbered in order). Empty otherwise, also
+    for an unknown revision that is not simply later: then the upgrade fails, as it should."""
+    script = ScriptDirectory.from_config(cfg)
+    known = {r.revision for r in script.walk_revisions()}
+    heads = script.get_heads()
+    if not heads or not all(_REVISION.fullmatch(h) for h in heads):
+        return []
+    try:
+        engine = make_engine(url)
+        try:
+            with engine.connect() as conn:
+                current = MigrationContext.configure(conn).get_current_heads()
+        finally:
+            engine.dispose()
+    except SQLAlchemyError:
+        return []  # the upgrade reports it
+    unknown = [r for r in current if r not in known]
+    newest = max(int(h) for h in heads)
+    if unknown and all(_REVISION.fullmatch(r) and int(r) > newest for r in unknown):
+        return list(current)
+    return []
+
+
 def _init_db(url: str) -> int:
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    ahead = _ahead_of_scripts(cfg, url)
+    if ahead:
+        heads = ", ".join(ScriptDirectory.from_config(cfg).get_heads())
+        message = (
+            f"warning: the database is at revision {', '.join(ahead)}, newer than this release "
+            f"({heads}): a rollback. Nothing was changed."
+        )
+        print(message, file=sys.stderr)
+        _log.warning("init-db: database ahead of this release, nothing changed")
+        return EXIT_OK
     try:
         command.upgrade(cfg, "head")
     except CommandError as exc:

@@ -15,3 +15,14 @@
 </nav>
 {% endif %}
 {% endmacro %}
+
+{% macro reason(status, suggestion) %}
+{%- set who = (suggestion.name ~ " (" ~ suggestion.code ~ ")") if suggestion else _("un autre client") -%}
+{%- if status == "same_phone" -%}{{ _("Même téléphone que %(who)s", who=who) }}
+{%- elif status == "same_name" -%}{{ _("Même nom que %(who)s", who=who) }}
+{%- elif status == "changed" -%}{{ _("La vente a changé ; avant : %(who)s", who=who) }}
+{%- elif status == "no_name" and suggestion -%}{{ _("Sans nom ; même téléphone que %(who)s", who=who) }}
+{%- elif status == "no_name" -%}{{ _("Sans nom ni téléphone de client") }}
+{%- elif status == "ambiguous" -%}{{ _("Plusieurs clients possibles") }}
+{%- else -%}{{ _("À vérifier") }}{%- endif -%}
+{% endmacro %}

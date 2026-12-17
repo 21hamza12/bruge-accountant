@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "clients/_parts.html" import tickets %}
+{% from "clients/_parts.html" import tickets, reason %}
 {% block title %}{{ _("Rattacher une vente") }}{% endblock %}
 {% macro seen() %}
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -16,6 +16,7 @@
     <dt>{{ _("P.B") }}</dt><dd class="num">{{ line.pb | money_fr }} {{ agency.currency }}</dd>
     <dt>{{ _("Paiement") }}</dt><dd>{{ payments.get(line.payment_method, line.payment_method) }}</dd>
     <dt>{{ _("Saisi sur la vente") }}</dt><dd>{{ line.clt }}{% if line.ap %} <span class="num">{{ line.ap }}</span>{% endif %}</dd>
+    {% if line.status and line.status != "linked" %}<dt>{{ _("Raison") }}</dt><dd>{{ reason(line.status, none) }}</dd>{% endif %}
     <dt>{{ _("Client actuel") }}</dt><dd>{% if line.client %}{{ line.client.name }} (<span class="num">{{ line.client.code }}</span>){% else %}{{ _("Aucun") }}{% endif %}</dd>
   </dl>
 </section>
@@ -46,6 +47,8 @@
             <form class="inline-form" method="post" action="/clients/sales/{{ line.sale_id }}/attach">
               {{ seen() }}
               <input type="hidden" name="client_id" value="{{ row.client.id }}">
+              {% if typed.phone and not row.client.phone %}<div class="field-check"><input id="tp-{{ row.client.id }}" name="take_phone" type="checkbox" value="1"><label for="tp-{{ row.client.id }}">{{ _("Ajouter le numéro de la vente à la fiche") }}</label></div>{% endif %}
+              {% if not typed.placeholder and typed.key != row.client.name_key %}<div class="field-check"><input id="tn-{{ row.client.id }}" name="take_name" type="checkbox" value="1"><label for="tn-{{ row.client.id }}">{{ _("Prendre le nom de la vente pour la fiche") }}</label></div>{% endif %}
               <button class="btn btn-primary" type="submit">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("à %(code)s", code=row.client.code) }}</span></button>
             </form>
           </td>

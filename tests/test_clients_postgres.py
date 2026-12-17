@@ -193,3 +193,30 @@ def test_a_sale_being_edited_and_a_matching_do_not_deadlock(
 def test_an_unbound_session_matches_nothing(app_engine: Engine, agency: int) -> None:
     with make_session_factory(app_engine)() as s:
         assert client_links.sync_sales(s, agency, NOW) == 0
+
+
+def test_a_batch_skips_a_sale_being_edited_instead_of_waiting(
+    agency: int, app_engine: Engine
+) -> None:
+    with _session(app_engine, agency) as holder:
+        busy, free = _sell(holder, "Alpha", P1), _sell(holder, "Beta", P2)
+        holder.execute(select(Sale).where(Sale.id == busy).with_for_update())  # an edit, held
+
+        def batch() -> None:
+            with _session(app_engine, agency) as s:
+                assert client_links.sync_sales(s, agency, NOW) == 1
+                s.commit()
+
+        _run(batch)  # returns at once
+        holder.rollback()
+        assert client_links.pending_count(holder, agency) == 1
+        assert client_links.sweep(holder, agency, NOW) == 0
+        assert holder.scalar(select(func.count()).select_from(Client)) == 2
+        del free
+
+
+def test_the_clients_lock_bounds_every_other_wait(agency: int, app_engine: Engine) -> None:
+    with _session(app_engine, agency) as s:
+        client_links.lock_clients(s, agency)
+        assert s.scalar(text("SHOW lock_timeout")) == "2s"
+        s.rollback()

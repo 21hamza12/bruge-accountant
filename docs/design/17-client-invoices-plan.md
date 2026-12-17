@@ -49,11 +49,24 @@ would seem to owe nothing.
 - Payments are append-only. A mistake is cancelled by a reversal with a reason, never edited.
 - A sale corrected or voided after it was paid changes what is owed; the payment never moves.
 
-**Client:** found by phone first, then by exact name; a new one is created otherwise. Two clients
-found to be the same person are merged (accountant or manager), and the merge is recorded. A sale
-under « CLIENT » (decision 25) with no phone belongs to nobody: it is listed apart, and the
-accountant can attach it to a client. On credit, such a sale is shown as a debt **without a name**,
-so it is never lost.
+**Client** (owner, 17 Dec 2026, replacing "found by phone first"): **a link is made automatically
+only when nothing contradicts it. Otherwise the sale waits in « Ventes sans client » with a
+suggestion**, and a person confirms it.
+- The same phone and the same name: linked. The same phone and another name (a family, a
+  spelling): it waits, « Même téléphone que … ». A confirmation is remembered: the same name and
+  phone pair then goes to that client by itself.
+- The same name: linked only when neither the sale nor the client has a phone and exactly one
+  client has that name; otherwise it waits, « Même nom que … ».
+- Nobody fits: a new client. The automatic matching never writes a phone or a name onto an
+  existing client.
+- A phone of the agency (its details) or of one of its users never identifies a client.
+- « CLIENT » and the like (« CLIENT DIRECT », « PASSAGER », « X », a single letter) are no name:
+  without a phone the sale belongs to nobody; with one it waits; no client is created or renamed
+  from it. On credit, such a sale is shown as a debt **without a name**, so it is never lost.
+- A person's choice stays while the sale's name and phone stay; when they change, the sale waits
+  again with the former client suggested. A switch to a partner sale clears the link.
+- Two clients found to be the same person are merged (accountant or manager), and the merge is
+  recorded. Every change of a link is kept in an append-only history.
 
 **Invoice:**
 - Lines are the picked sales, one line per ticket. A sale with several tickets has one price, so
@@ -85,7 +98,7 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 
 ## 5. G1 as built (17 Dec 2026)
 
-Migration `0021` (three tables), the matching `app/client_links.py`, the person's side
+Migration `0021` (five tables), the matching `app/client_links.py`, the person's side
 `app/clients.py`, the pages `app/web/routes/clients.py` (`/clients`), one new check
 `permissions.can_manage_clients` (manager, accountant). Tests: `tests/test_client_links.py`,
 `tests/test_clients.py`, `tests/test_client_pages.py`, `tests/test_migration_0021.py`, and on
@@ -96,26 +109,42 @@ Postgres only `tests/test_clients_postgres.py` and the client cases of `tests/te
   (append-only), `sale_clients` (one row per sale: the client, a status, and the sale version it
   was settled for). The sale versions are not touched: CLT and AP stay as typed. Nothing is ever
   deleted; a trigger keeps a client's id, agency, `seq`, `code` and `created_at`, and refuses an
-  un-merge. FORCE RLS on all three, `GRANTS` extended.
-- **Matching.** Phone first; then the exact normalised name (NFKC, case and spaces ignored) when
-  one client has it and no phone conflicts; else a new client. Several clients with that name, or
-  the same name with another phone: `ambiguous`, listed in « Ventes sans client ». « CLIENT »
-  without a phone: `no_name`, never matched, never a client; with a phone, only the phone counts.
-  A partner sale: `not_direct`. A matching that raises: `failed`, listed too.
+  un-merge. `client_aliases` (confirmed name and phone pairs) and `sale_client_events` (the
+  history, append-only). FORCE RLS on all five, `GRANTS` extended.
+- **Matching** (rule of §3, revised after review): a confirmed pair (`client_aliases`); the same
+  phone with the same name (the client's or one merged into it); the name alone when no phone is on
+  either side and one client has it; else a new client. Everything else waits with a status
+  (`same_phone`, `same_name`, `ambiguous`, `changed`, `no_name`, `failed`) and a suggested client.
+  The agency's numbers (users, details, wallets) are ignored. Placeholders: « CLIENT », « CLIENT
+  DIRECT », « PASSAGER », « INCONNU », « X », one letter, no letter at all.
 - **Existing sales, and every change.** A sale whose `sale_clients` row is missing or behind
-  `sales.current_version` is work to do. The migration reads no sale (it takes the same time
-  whatever the data). `sync_sales` settles such sales in batches of 100, each batch one short
-  transaction under the agency's advisory lock: right after a sale is saved on the form (that sale
-  only, after its own commit), and when a « Clients » page is opened (up to 5 batches; the page
-  says how many are still waiting). Repeating it is harmless. Edits, a switch direct/partner and a
-  day move all bump the version, whoever made them, so they are picked up the same way. A price
-  or day change keeps the client; a new name or phone is matched again (a client made by that one
-  sale only is corrected in place). A link chosen by a person stays unless the sale stops being
-  direct. A void keeps the link; every list counts active sales only.
+  `sales.current_version` is work to do (version 0: look again). The migration reads no sale.
+  `sync_sales` settles such sales in batches of 100, each batch one short transaction: right after
+  a sale is saved on the form (that sale only, after its own commit), and when a « Clients » page
+  is opened (up to 5 batches; the page says how many are still waiting). Repeating it is
+  harmless. A price or day change keeps the link. A new name or phone is matched again; a person's
+  choice then waits as `changed`. A client created by one sale alone follows a typo correction;
+  when the corrected sale goes to somebody else, that client loses its phone. One sale that raises
+  anything is marked `failed` and the page still opens.
+- **A person's correction** (edit, merge, attach) makes only the waiting sales that name, suggest
+  or share a phone with the clients touched look again, under the same rule; `changed` and
+  `no_name` still wait for a person.
+- **Attaching by hand** changes the client's record only when the person ticks « Ajouter le
+  numéro » or « Prendre le nom », audited by field name. « Ventes sans client » shows groups (one
+  suggested client, one name and phone), the same phone first, then former choices, the same name,
+  the rest; each group up to 50 sales is confirmed in one click, the count on the button; a sale
+  that changed meanwhile is left out and the page says so.
+- **History and G2/G3.** `sale_client_events`: every change of status or client, with the sale
+  version, a reason code (`first`, `sale_changed`, `retry`, `attached`, `attached_new`, `error`),
+  the person or NULL for the matching, the time. `client_links.may_change_client` (yes for now) is
+  asked by every path that moves a link; G2 and G3 make it say no for a sale invoiced or paid.
 - **Locks.** One advisory lock per agency (namespace 170021), always the first lock of its
   transaction, never asked for by a transaction holding a report-day, sale or partner lock. After
   a save it is only tried (`pg_try_advisory_xact_lock`): an agent never waits; a sale that lost the
   race is settled by the next sweep. Two sales of the same new client therefore give one client.
+  A batch then takes KEY SHARE on its sales with SKIP LOCKED (a sale being edited is left for the
+  next batch) and sets `lock_timeout` to 2 s; a timeout counts as a lost lock. The migration sets
+  `lock_timeout` to 5 s. A trigger refuses a merge into a client that is itself merged.
 - **Merge.** Recorded in `client_merges`; the merged client points at the kept one (clients merged
   into it earlier are re-pointed, so it is one level deep); links are not rewritten, they are read
   through `merged_into_id`. Its code is never reused. G2 and G3 can keep the client id they were

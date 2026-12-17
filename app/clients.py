@@ -16,6 +16,12 @@ decided it. It cannot be undone.
 **Phones.** One phone belongs to one client: giving a client a phone somebody else has is refused,
 naming that client's code (merge them, or leave the phone out).
 
+**Attaching by hand** never changes the client's record silently: taking the sale's phone or
+name is a choice on the form, audited by field name. A confirmed pair (name, phone) is
+remembered (``client_links.remember_pair``), so the next sale saying it goes to that client.
+« Ventes sans client » comes in groups: one suggested client and one name and phone, the
+likeliest first, each confirmed in one click (``attach_sales``, the count on the button).
+
 **Double clicks and stale pages.** Attaching twice to the same client, saving the same name twice
 and merging twice change nothing more. « Nouveau client » carries a ``request_key``. The attach
 form carries the sale's version and the client it showed; if either moved, it is refused.
@@ -26,25 +32,29 @@ fields changed. Functions never commit (except the audit row of a refusal)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, and_, func, or_, select, update
+from sqlalchemy import Select, and_, case, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from app import audit, client_links, partner_book, permissions
 from app.auth.phone import InvalidPhoneError, normalize_phone
-from app.client_links import Identity, identity, in_group, root_id
+from app.client_links import Decision, Identity, LinkFrozen, identity, in_group, root_id
 from app.errors import UserError
 from app.models import (
     AG_DIRECT,
     LINK_AMBIGUOUS,
+    LINK_CHANGED,
     LINK_FAILED,
     LINK_LINKED,
     LINK_NO_NAME,
+    LINK_SAME_NAME,
+    LINK_SAME_PHONE,
+    LINK_WAITING,
     MAX_CLIENT_NAME,
     SALE_ACTIVE,
     Client,
@@ -61,7 +71,14 @@ from app.sales_rules import lines_from_json
 PAGE_SIZE = 50
 MAX_CHOICES = 20  # clients offered by a search inside a form
 MIN_PHONE_DIGITS = 3
-WITHOUT_CLIENT = (LINK_AMBIGUOUS, LINK_NO_NAME, LINK_FAILED)
+WITHOUT_CLIENT = LINK_WAITING
+MAX_BULK = 50  # sales of one group shown, and confirmed in one click
+GROUP_PAGE = 20  # groups per page of « Ventes sans client »
+# The likeliest first: the same phone, a person's former choice, the same name, then the rest.
+_PRIORITY = {
+    LINK_SAME_PHONE: 0, LINK_CHANGED: 1, LINK_SAME_NAME: 2, LINK_NO_NAME: 3, LINK_AMBIGUOUS: 4,
+    LINK_FAILED: 5,
+}  # fmt: skip
 
 NO_PERMISSION = "Seuls le gérant et le comptable gèrent les clients."
 NOT_FOUND = "Client introuvable."
@@ -69,6 +86,9 @@ SALE_NOT_FOUND = "Vente introuvable."
 NAME_REQUIRED = "Saisissez le nom du client."
 NAME_TOO_LONG = f"Le nom ne peut pas dépasser {MAX_CLIENT_NAME} caractères."
 NAME_IS_PLACEHOLDER = "« CLIENT » n'est pas un nom : saisissez le vrai nom du client."
+PHONE_RESERVED = "Ce numéro est celui de l'agence ou d'un membre du personnel : pas d'un client."
+FROZEN = "Le client de cette vente ne peut plus changer."
+NOTHING_CHOSEN = "Aucune vente choisie."
 PHONE_TAKEN = (
     "Ce numéro est déjà celui du client {code}. Fusionnez les deux clients s'il s'agit de la "
     "même personne, sinon laissez le numéro vide."
@@ -121,6 +141,28 @@ class SaleLine:
     status: str | None  # the link's, None when the sale is not settled yet
     client: Client | None  # the active client it belongs to
     chosen: bool  # attached by a person
+    suggested_id: int | None = None  # while it waits: the client suggested
+    link_key: str | None = None  # what the sale said when settled
+    link_phone: str | None = None
+
+
+@dataclass(frozen=True)
+class Group:
+    """Sales of « Ventes sans client » that wait for the same reason, the same suggested client,
+    with the same name and phone: most likely one person, confirmed in one click."""
+
+    status: str
+    suggestion: ClientRow | None
+    total: int
+    lines: Sequence[SaleLine]  # the first ``MAX_BULK``, newest first
+
+    @property
+    def name(self) -> str:
+        return self.lines[0].clt if self.lines else ""
+
+    @property
+    def phone(self) -> str | None:
+        return self.lines[0].ap if self.lines else None
 
 
 @dataclass(frozen=True)
@@ -176,14 +218,24 @@ def _counts(db: Session, agency_id: int, client_ids: Sequence[int]) -> dict[int,
             and_(SaleClient.agency_id == Client.agency_id, SaleClient.client_id == Client.id),
         )
         .join(Sale, and_(Sale.agency_id == SaleClient.agency_id, Sale.id == SaleClient.sale_id))
+        .join(SaleVersion, _current_version())
         .where(
             Client.agency_id == agency_id,
             or_(Client.id.in_(client_ids), Client.merged_into_id.in_(client_ids)),
             Sale.status == SALE_ACTIVE,
+            SaleVersion.ag_kind == AG_DIRECT,
         )
         .group_by(root_id())
     )
     return {int(client_id): int(n) for client_id, n in rows}
+
+
+def _current_version() -> Any:
+    return and_(
+        SaleVersion.agency_id == Sale.agency_id,
+        SaleVersion.sale_id == Sale.id,
+        SaleVersion.version_no == Sale.current_version,
+    )
 
 
 def _rows(db: Session, agency_id: int, found: Sequence[Client]) -> list[ClientRow]:
@@ -301,6 +353,9 @@ def _line(row: Any) -> SaleLine:
         status=None if link is None else link.status,
         client=client,
         chosen=link is not None and link.chosen_by_user_id is not None,
+        suggested_id=None if link is None else link.suggested_client_id,
+        link_key=None if link is None else link.name_key,
+        link_phone=None if link is None else link.phone,
     )
 
 
@@ -328,18 +383,92 @@ def unattached_sales(db: Session, actor: User, page: int = 1) -> Page[SaleLine]:
 
 
 def unattached_count(db: Session, actor: User) -> int:
+    """The same count as the page « Ventes sans client »."""
     _require(db, actor, "unattached_sales")
-    query = (
-        select(func.count())
-        .select_from(SaleClient)
-        .join(Sale, and_(Sale.agency_id == SaleClient.agency_id, Sale.id == SaleClient.sale_id))
-        .where(
-            SaleClient.agency_id == actor.agency_id,
-            SaleClient.status.in_(WITHOUT_CLIENT),
-            Sale.status == SALE_ACTIVE,
-        )
+    query = _sale_lines(actor.agency_id).where(SaleClient.status.in_(WITHOUT_CLIENT))
+    return int(
+        db.scalar(select(func.count()).select_from(query.with_only_columns(Sale.id).subquery()))
+        or 0
     )
-    return int(db.scalar(query) or 0)
+
+
+_GROUP_KEY = (
+    SaleClient.status, SaleClient.suggested_client_id, SaleClient.name_key, SaleClient.phone,
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class GroupPage:
+    groups: Sequence[Group]
+    number: int
+    more: bool  # another page follows
+
+
+def unattached_groups(db: Session, actor: User, page: int = 1) -> tuple[GroupPage, int]:
+    """« Ventes sans client » in groups, the likeliest first, then the biggest; and the number of
+    sales waiting. Three statements whatever the size."""
+    _require(db, actor, "unattached_sales")
+    agency_id = actor.agency_id
+    waiting = _sale_lines(agency_id).where(SaleClient.status.in_(WITHOUT_CLIENT))
+    keys = waiting.with_only_columns(*_GROUP_KEY, Sale.id).subquery()
+    rank = case(
+        *((keys.c.status == status, n) for status, n in _PRIORITY.items()), else_=len(_PRIORITY)
+    )
+    columns = (keys.c.status, keys.c.suggested_client_id, keys.c.name_key, keys.c.phone)
+    by_group = select(*columns, func.count()).group_by(*columns)
+    found = db.execute(
+        by_group.order_by(
+            rank, keys.c.suggested_client_id.is_(None), func.count().desc(), keys.c.name_key
+        )
+        .offset((max(1, page) - 1) * GROUP_PAGE)
+        .limit(GROUP_PAGE + 1)
+    ).all()
+    more = len(found) > GROUP_PAGE
+    found = found[:GROUP_PAGE]
+    groups: list[Group] = []
+    if found:
+        wanted = or_(
+            *(
+                and_(*(c.is_not_distinct_from(v) for c, v in zip(_GROUP_KEY, row[:4], strict=True)))
+                for row in found
+            )
+        )
+        numbered = (
+            waiting.where(wanted)
+            .with_only_columns(
+                Sale.id,
+                func.row_number()
+                .over(partition_by=_GROUP_KEY, order_by=(ReportDay.day.desc(), Sale.id.desc()))
+                .label("n"),
+            )
+            .subquery()
+        )
+        shown = select(numbered.c.id).where(numbered.c.n <= MAX_BULK)
+        lines = [
+            _line(r)
+            for r in db.execute(
+                waiting.where(Sale.id.in_(shown)).order_by(ReportDay.day.desc(), Sale.id.desc())
+            )
+        ]
+        suggested = {
+            r.client.id: r
+            for r in _rows(
+                db, agency_id,
+                list(db.scalars(select(Client).where(
+                    Client.agency_id == agency_id,
+                    Client.id.in_([row[1] for row in found if row[1] is not None]),
+                ))),
+            )
+        }  # fmt: skip
+        for status, suggested_id, key, phone, count in found:
+            mine = [
+                ln for ln in lines
+                if (ln.status, ln.suggested_id, ln.link_key, ln.link_phone)
+                == (status, suggested_id, key, phone)
+            ]  # fmt: skip
+            row = None if suggested_id is None else suggested.get(suggested_id)
+            groups.append(Group(status, row, int(count), mine))
+    return GroupPage(groups, max(1, page), more), unattached_count(db, actor)
 
 
 def sale_line(db: Session, actor: User, sale_id: int) -> SaleLine:
@@ -354,8 +483,10 @@ def sale_line(db: Session, actor: User, sale_id: int) -> SaleLine:
 def suggestions(db: Session, actor: User, line: SaleLine) -> list[ClientRow]:
     """The clients a sale without a client could belong to: the same phone or the same name."""
     _require(db, actor, "attach_sale")
-    who = identity(line.clt, line.ap)
+    who = identity(line.clt, line.ap, client_links.reserved_phones(db, actor.agency_id))
     wanted = [] if who.placeholder else [Client.name_key == who.key]
+    if line.suggested_id is not None:
+        wanted.append(Client.id == line.suggested_id)
     if who.phone is not None:
         wanted.append(Client.phone == who.phone)
     if not wanted:
@@ -390,6 +521,8 @@ def _typed(db: Session, agency_id: int, name: str, phone: str, *, own: Client | 
     who = identity(text, number)
     if who.placeholder:
         raise ClientError(NAME_IS_PLACEHOLDER)
+    if number is not None and number in client_links.reserved_phones(db, agency_id):
+        raise ClientError(PHONE_RESERVED)
     if number is not None:
         for other in client_links.clients_with_phone(db, agency_id, number):
             if own is None or other.id != own.id:
@@ -454,17 +587,50 @@ def _attach(
     before: int | None,
     now: datetime,
     ip: str | None,
+    *,
+    take: Collection[str] = (),
+    new: bool = False,
 ) -> None:
-    client_links.complete(db, client, identity(version.clt, version.ap), now)
-    client_links.put_link(
-        db, actor.agency_id, version.sale_id, version.version_no, LINK_LINKED, client, now,
-        chosen_by=actor.id,
-    )  # fmt: skip
-    client_links.retry_unsettled(db, actor.agency_id)
+    """Attach as the person's choice. ``take`` names what the person chose to copy from the sale
+    onto the client's record (``phone``, ``name``); nothing else of the record changes."""
+    agency_id = actor.agency_id
+    reserved = client_links.reserved_phones(db, agency_id)
+    who = identity(version.clt, version.ap, reserved)
+    fields: list[str] = []
+    if "phone" in take and who.phone is not None and who.phone != client.phone:
+        if any(
+            o.id != client.id for o in client_links.clients_with_phone(db, agency_id, who.phone)
+        ):
+            raise ClientConflict(PHONE_TAKEN.format(code=_phone_owner(db, agency_id, who.phone)))
+        if client.phone is None:
+            client.phone = who.phone
+            fields.append("phone")
+    if "name" in take and not who.placeholder and who.key != client.name_key:
+        client.name, client.name_key = who.name, who.key
+        fields.append("name")
+    if fields:
+        client.edited_by_user_id, client.updated_at = actor.id, now
+        db.flush()
+    remembered = client_links.remember_pair(db, client, who, actor.id, now)
+    try:
+        client_links.put_link(
+            db, agency_id, version.sale_id, version.version_no, Decision(LINK_LINKED, client), now,
+            reason=client_links.ATTACHED_NEW if new else client_links.ATTACHED, who=who,
+            by_user=actor.id,
+        )  # fmt: skip
+    except LinkFrozen:
+        raise ClientConflict(FROZEN) from None
+    client_links.retry_unsettled(db, agency_id, [client.id])
     _audit(
         db, audit.CLIENT_SALE_ATTACHED, actor, now, ip,
-        sale_id=version.sale_id, client_id=client.id, from_client_id=before,
+        sale_id=version.sale_id, client_id=client.id, from_client_id=before, fields=fields,
+        remembered=remembered,
     )  # fmt: skip
+
+
+def _phone_owner(db: Session, agency_id: int, phone: str) -> str:
+    found = client_links.clients_with_phone(db, agency_id, phone)
+    return found[0].code if found else ""
 
 
 def _audit(
@@ -493,6 +659,7 @@ def attach_sale(
     seen_client: int | None,
     now: datetime,
     ip: str | None = None,
+    take: Collection[str] = (),
 ) -> Client:
     """« Rattacher » a sale to an existing client, as the person's choice. ``seen_version`` and
     ``seen_client`` are what the form showed."""
@@ -503,8 +670,39 @@ def attach_sale(
     if current == client.id and _chosen(db, actor.agency_id, sale_id):
         return client  # the same click again
     _check_seen(version, current, seen_version, seen_client)
-    _attach(db, actor, version, client, current, now, ip)
+    _attach(db, actor, version, client, current, now, ip, take=take)
     return client
+
+
+def attach_sales(
+    db: Session,
+    actor: User,
+    client_id: int,
+    seen: Sequence[tuple[int, int]],
+    *,
+    now: datetime,
+    ip: str | None = None,
+) -> tuple[int, int]:
+    """Confirm a group of « Ventes sans client » for one client in one click: ``seen`` is the
+    (sale id, version) the page showed, at most ``MAX_BULK``. A sale that changed, or got a
+    client meanwhile, is left out. Returns (attached, left out)."""
+    _require(db, actor, "attach_sale", now, ip)
+    if not seen:
+        raise ClientError(NOTHING_CHOSEN)
+    agency_id = actor.agency_id
+    client_links.lock_clients(db, agency_id)
+    client = _active(db, agency_id, client_id)
+    done = skipped = 0
+    for sale_id, version_no in list(dict.fromkeys(seen))[:MAX_BULK]:
+        try:
+            version, current = _sale_to_attach(db, agency_id, sale_id)
+            _check_seen(version, current, version_no, None)
+        except ClientError:
+            skipped += 1
+            continue
+        _attach(db, actor, version, client, current, now, ip)
+        done += 1
+    return done, skipped
 
 
 def attach_sale_to_new(
@@ -541,7 +739,7 @@ def attach_sale_to_new(
     who = _typed(db, agency_id, name, phone, own=None)
     client = client_links.new_client(db, agency_id, who, now, by_user_id=actor.id, request_key=key)
     _audit(db, audit.CLIENT_CREATED, actor, now, ip, client_id=client.id, code=client.code)
-    _attach(db, actor, version, client, current, now, ip)
+    _attach(db, actor, version, client, current, now, ip, new=True)
     return client
 
 
@@ -572,7 +770,7 @@ def edit_client(
     client.edited_by_user_id = actor.id
     client.updated_at = now
     db.flush()
-    client_links.retry_unsettled(db, actor.agency_id)
+    client_links.retry_unsettled(db, actor.agency_id, [client.id])
     _audit(db, audit.CLIENT_EDITED, actor, now, ip, client_id=client.id, fields=fields)
     return client
 
@@ -623,7 +821,7 @@ def merge_clients(
         )
     )
     db.flush()
-    client_links.retry_unsettled(db, agency_id)
+    client_links.retry_unsettled(db, agency_id, [keep.id])
     _audit(
         db, audit.CLIENT_MERGED, actor, now, ip, merged_client_id=merged.id, kept_client_id=keep.id
     )

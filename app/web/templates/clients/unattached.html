@@ -1,37 +1,55 @@
 {% extends "base.html" %}
-{% from "clients/_parts.html" import waiting_note, tickets, pager %}
+{% from "clients/_parts.html" import waiting_note, tickets, reason %}
 {% block title %}{{ _("Ventes sans client") }}{% endblock %}
 {% block content %}
 <p><a class="card-link card-link-back" href="/clients">{{ _("Retour aux clients") }}</a></p>
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
 {{ waiting_note(waiting) }}
 <section class="card" aria-labelledby="un-title">
-  <h2 class="card-title" id="un-title">{{ _("Ventes sans client") }} ({{ found.total }})</h2>
-  <p class="help">{{ _("Ces ventes directes n'ont pas de nom, ou leur nom correspond à plusieurs clients ou à un client qui a un autre numéro. Rattachez chacune à son client.") }}</p>
-  {% if found.rows %}
-  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Ventes sans client (défilement horizontal)') }}">
-    <table class="table" aria-labelledby="un-title">
-      <thead>
-        <tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billets et passagers") }}</th><th scope="col">{{ _("P.B") }}</th><th scope="col">{{ _("Paiement") }}</th><th scope="col">{{ _("Saisi sur la vente") }}</th><th scope="col">{{ _("Raison") }}</th><th scope="col">{{ _("Action") }}</th></tr>
-      </thead>
-      <tbody>
-      {% for line in found.rows %}
-        <tr>
-          <td><a href="/sales/{{ line.sale_id }}">{{ line.day | date_fr }}</a></td>
-          <td>{{ tickets(line) }}</td>
-          <td class="num">{{ line.pb | money_fr }}</td>
-          <td>{{ payments.get(line.payment_method, line.payment_method) }}</td>
-          <td>{{ line.clt }}{% if line.ap %} <span class="num">{{ line.ap }}</span>{% endif %}</td>
-          <td>{% if line.status == "no_name" %}{{ _("Sans nom ni téléphone") }}{% elif line.status == "ambiguous" %}{{ _("Plusieurs clients possibles, ou numéro différent") }}{% else %}{{ _("À vérifier") }}{% endif %}</td>
-          <td><a class="btn" href="/clients/sales/{{ line.sale_id }}/attach">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a></td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {{ pager(found, "/clients/unattached") }}
+  <h2 class="card-title" id="un-title">{{ _("Ventes sans client") }} ({{ total }})</h2>
+  <p class="help">{{ _("Une vente n'est rattachée toute seule que si rien ne la contredit. Les autres attendent ici, groupées par client proposé, les plus probables d'abord. Une confirmation est retenue : la même paire nom et téléphone ira ensuite toute seule à ce client.") }}</p>
+  {% for group in found.groups %}
+  {% set gid = "group-%d" | format(loop.index) %}
+  <section class="card" aria-labelledby="{{ gid }}">
+    <h3 class="card-title" id="{{ gid }}">{{ group.name }}{% if group.phone %} <span class="num">{{ group.phone }}</span>{% endif %} : {{ ngettext("%(num)d vente", "%(num)d ventes", group.total) }}</h3>
+    <p>{{ reason(group.status, group.suggestion.client if group.suggestion else none) }}</p>
+    {% if group.suggestion and group.lines %}
+    <form class="inline-form" method="post" action="/clients/unattached/attach">
+      {% include "_csrf.html" %}
+      <input type="hidden" name="client_id" value="{{ group.suggestion.client.id }}">
+      {% for line in group.lines %}<input type="hidden" name="sale" value="{{ line.sale_id }}:{{ line.version_no }}">{% endfor %}
+      <button class="btn btn-primary" type="submit">{{ ngettext("Rattacher cette vente à %(name)s (%(code)s)", "Rattacher les %(num)d ventes à %(name)s (%(code)s)", group.lines | length, name=group.suggestion.client.name, code=group.suggestion.client.code) }}</button>
+    </form>
+    {% endif %}
+    {% if group.total > group.lines | length %}<p class="muted">{{ _("Les %(num)d suivantes viendront ensuite.", num=group.total - group.lines | length) }}</p>{% endif %}
+    <div class="table-wrap" tabindex="0" role="region" aria-labelledby="{{ gid }}">
+      <table class="table">
+        <thead>
+          <tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billets et passagers") }}</th><th scope="col">{{ _("P.B") }}</th><th scope="col">{{ _("Paiement") }}</th><th scope="col">{{ _("Action") }}</th></tr>
+        </thead>
+        <tbody>
+        {% for line in group.lines %}
+          <tr>
+            <td><a href="/sales/{{ line.sale_id }}">{{ line.day | date_fr }}</a></td>
+            <td>{{ tickets(line) }}</td>
+            <td class="num">{{ line.pb | money_fr }}</td>
+            <td>{{ payments.get(line.payment_method, line.payment_method) }}</td>
+            <td><a class="btn" href="/clients/sales/{{ line.sale_id }}/attach">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
   {% else %}
   <p class="muted">{{ _("Toutes les ventes directes ont un client.") }}</p>
+  {% endfor %}
+  {% if found.number > 1 or found.more %}
+  <nav class="actions" aria-label="{{ _('Pages') }}">
+    {% if found.number > 1 %}<a class="btn" href="/clients/unattached?page={{ found.number - 1 }}">{{ _("Page précédente") }}</a>{% endif %}
+    {% if found.more %}<a class="btn" href="/clients/unattached?page={{ found.number + 1 }}">{{ _("Page suivante") }}</a>{% endif %}
+  </nav>
   {% endif %}
 </section>
 {% endblock %}

@@ -28,7 +28,7 @@ from app import client_links, clients, partner_book, permissions
 from app.auth import ratelimit
 from app.clients import ClientConflict, ClientError, ClientForbidden, ClientNotFound
 from app.clock import Clock
-from app.errors import RETRY_LATER, is_lock_conflict
+from app.errors import RETRY_LATER
 from app.models import Client
 from app.web import sale_forms
 from app.web.csrf import csrf_protect
@@ -51,6 +51,8 @@ PageNo = Annotated[int, Query(alias="page", ge=1, le=MAX_PAGE)]
 # What a page says after a write (``?fait=...``): a fixed word in the URL, never data.
 DONE = {
     "rattachee": "Vente rattachée.",
+    "groupe": "Ventes rattachées.",
+    "partiel": "Ventes rattachées ; certaines avaient changé entre-temps et restent à vérifier.",
     "modifie": "Client enregistré.",
     "fusion": "Clients fusionnés.",
     "fusionne": "Le client demandé a été fusionné avec celui-ci.",
@@ -80,7 +82,7 @@ def _problem(db: Session, exc: ClientError | DBAPIError) -> tuple[int, str]:
     so is any database error that is not a lock conflict."""
     db.rollback()
     if isinstance(exc, DBAPIError):
-        if is_lock_conflict(exc):
+        if client_links.lost_lock(exc):  # a deadlock, or the short lock_timeout expired
             return 409, RETRY_LATER
         raise exc
     if isinstance(exc, ClientNotFound):
@@ -135,20 +137,67 @@ def client_search(request: Request, db: Db, clock: Now, auth: Auth, posted: Post
 # --- sales without a client (before /{client_id}) ---------------------------------------------
 
 
+def _unattached_page(
+    db: Session,
+    auth: AuthContext,
+    clock: Clock,
+    number: int = 1,
+    *,
+    notice: str | None = None,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    waiting = _sweep(db, auth, clock)
+    found, total = clients.unattached_groups(db, auth.user, number)
+    return page(
+        "clients/unattached.html",
+        status_code=status_code,
+        headers=NO_STORE,
+        **shell_context(db, auth, ACTIVE_CLIENTS),
+        found=found,
+        total=total,
+        payments=sale_forms.PAYMENT_NAME,
+        waiting=waiting,
+        notice=notice,
+        error=error,
+    )
+
+
 @router.get("/unattached")
 def unattached(
     request: Request, db: Db, clock: Now, auth: Auth, number: PageNo = 1, fait: Done = None
 ) -> Response:
     _read(db, request, auth, clock)
-    waiting = _sweep(db, auth, clock)
-    return page(
-        "clients/unattached.html",
-        headers=NO_STORE,
-        **shell_context(db, auth, ACTIVE_CLIENTS),
-        found=clients.unattached_sales(db, auth.user, number),
-        payments=sale_forms.PAYMENT_NAME,
-        waiting=waiting,
-        notice=DONE.get(fait or ""),
+    return _unattached_page(db, auth, clock, number, notice=DONE.get(fait or ""))
+
+
+def _seen_sales(posted: Posted) -> list[tuple[int, int]]:
+    """The ``sale`` fields of a group form: ``<sale id>:<version>``, ids only."""
+    found: list[tuple[int, int]] = []
+    for raw in posted.getlist("sale")[: clients.MAX_BULK]:
+        sale_id, _, version = raw.partition(":") if isinstance(raw, str) else ("", "", "")
+        a, b = parse_db_id(sale_id), parse_db_id(version)
+        if a is not None and b is not None:
+            found.append((a, b))
+    return found
+
+
+@router.post("/unattached/attach")
+def attach_group(request: Request, db: Db, clock: Now, auth: Auth, posted: Posted) -> Response:
+    """Confirm one group of « Ventes sans client » for its suggested client."""
+    _write(db, request, auth, clock)
+    client_id = parse_db_id(posted.get("client_id")) or 0
+    try:
+        done, skipped = clients.attach_sales(
+            db, auth.user, client_id, _seen_sales(posted), now=clock(), ip=client_ip(request)
+        )
+        db.commit()
+    except (ClientError, DBAPIError) as exc:
+        status, message = _problem(db, exc)
+        return _unattached_page(db, auth, clock, error=message, status_code=status)
+    del done
+    return RedirectResponse(
+        f"/clients/unattached?fait={'partiel' if skipped else 'groupe'}", status_code=303
     )
 
 
@@ -170,7 +219,8 @@ def _attach_page(
         choices = clients.list_clients(db, auth.user, query, size=clients.MAX_CHOICES).rows
     else:
         choices = clients.suggestions(db, auth.user, line)
-    typed = client_links.identity(line.clt, line.ap)
+    reserved = client_links.reserved_phones(db, auth.user.agency_id)
+    typed = client_links.identity(line.clt, line.ap, reserved)
     return page(
         "clients/attach.html",
         status_code=status_code,
@@ -180,7 +230,8 @@ def _attach_page(
         choices=choices,
         query=query,
         payments=sale_forms.PAYMENT_NAME,
-        form=form or {"name": "" if typed.placeholder else typed.name, "phone": line.ap or ""},
+        typed=typed,
+        form=form or {"name": "" if typed.placeholder else typed.name, "phone": typed.phone or ""},
         request_key=partner_book.new_request_key(),
         error=error,
     )
@@ -211,12 +262,13 @@ def attach(
     seen_client = parse_db_id(posted.get("from_client"))
     form = {name: _text(posted, name) for name in ("name", "phone")}
     existing = "client_id" in posted
+    take = [t for t in ("phone", "name") if posted.get(f"take_{t}") == "1"]
     try:
         if existing:
             client = clients.attach_sale(
                 db, auth.user, sale_id, parse_db_id(posted.get("client_id")) or 0,
                 seen_version=seen_version, seen_client=seen_client,
-                now=clock(), ip=client_ip(request),
+                now=clock(), ip=client_ip(request), take=take,
             )  # fmt: skip
         else:
             client = clients.attach_sale_to_new(

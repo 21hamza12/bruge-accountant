@@ -21,12 +21,19 @@ from sqlalchemy.schema import CheckConstraint, ForeignKeyConstraint, UniqueConst
 
 from app.db import Base, make_engine, make_session_factory
 from app.db_roles import GRANTS
-from app.models import LINK_STATUSES, PHONE_E164_CHECK, Client, ClientMerge, SaleClient
+from app.models import (
+    LINK_REASONS,
+    LINK_STATUSES,
+    PHONE_E164_CHECK,
+    Client,
+    ClientMerge,
+    SaleClient,
+)
 from app.tenancy import rebind_tenant
 from tests.client_support import Office
 from tests.conftest import alembic_config, migrate
 
-TABLES = ("clients", "client_merges", "sale_clients")
+TABLES = ("clients", "client_merges", "sale_clients", "client_aliases", "sale_client_events")
 
 
 def _is_postgres(url: str) -> bool:
@@ -72,13 +79,15 @@ def test_0021_follows_0020_and_is_the_head() -> None:
 
 def test_grants_follow_the_design() -> None:
     assert GRANTS["clients"] == GRANTS["sale_clients"] == "SELECT, INSERT, UPDATE"
-    assert GRANTS["client_merges"] == "SELECT, INSERT"
+    assert GRANTS["client_merges"] == GRANTS["sale_client_events"] == "SELECT, INSERT"
+    assert GRANTS["client_aliases"] == "SELECT, INSERT, UPDATE"
 
 
 def test_the_frozen_copies_match_the_models() -> None:
     module = _module()
     assert module.PHONE_CHECK == PHONE_E164_CHECK
     assert ", ".join(f"'{s}'" for s in LINK_STATUSES) == module.STATUSES
+    assert ", ".join(f"'{s}'" for s in LINK_REASONS) == module.REASONS
 
 
 def test_up_and_down_on_sqlite(db_url: str) -> None:
@@ -158,6 +167,7 @@ def test_the_postgres_statements_use_the_models_names() -> None:
         assert f"CREATE POLICY tenant_insert ON {name} " in sql
         assert f"ck_{name}_ck_" not in sql
     assert "CREATE POLICY tenant_update ON client_merges" not in sql
+    assert "CREATE POLICY tenant_update ON sale_client_events" not in sql
     assert "WHERE phone IS NOT NULL AND merged_into_id IS NULL" in sql
     assert "FOR DELETE" not in sql and "INSERT INTO" not in sql  # no sale is read or copied
 
@@ -255,4 +265,9 @@ def test_a_client_keeps_its_code_stays_merged_and_is_never_deleted(office: Offic
             office.db.execute(text(statement))
         office.db.rollback()
         rebind_tenant(office.db, office.agency_id)
+    into_merged = text("UPDATE clients SET merged_into_id = :gone WHERE id = :kept")
+    with pytest.raises(IntegrityError):  # a merge into a client that is itself merged
+        office.db.execute(into_merged, {"gone": gone.id, "kept": kept.id})
+    office.db.rollback()
+    rebind_tenant(office.db, office.agency_id)
     assert len(office.db.scalars(select(Client.id)).all()) == 2

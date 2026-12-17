@@ -329,3 +329,83 @@ def test_a_broken_matching_never_stops_a_sale(env: Env, monkeypatch: pytest.Monk
         assert saved.status_code == 303
         assert c.get(saved.headers["location"]).status_code == 200
     assert len(rows(env, Sale)) == 1 and rows(env, SaleClient) == []
+
+
+# --- « Ventes sans client » in groups -----------------------------------------------------------
+
+
+def test_waiting_sales_come_in_groups_the_likeliest_first(env: Env) -> None:
+    store(env, sale_data("ESMA", P1), sale_data("Ali Synth"))
+    store(
+        env, sale_data("Ali Synth", P2),  # the same name, a phone on one side
+        sale_data("ESMAA", P1), sale_data("ESMAA", P1),  # the same phone: first
+        sale_data(None),
+    )  # fmt: skip
+    with accountant(env) as c:
+        assert "Ventes sans client (4)" in c.get("/clients").text  # L4: one count everywhere
+        text = html.unescape(c.get("/clients/unattached").text)
+        assert "Ventes sans client (4)" in text
+        phone, name, nobody = (
+            text.index("Même téléphone que ESMA"),
+            text.index("Même nom que Ali Synth"),
+            text.index("Sans nom ni téléphone de client"),
+        )
+        assert phone < name < nobody
+        assert "Rattacher les 2 ventes à ESMA" in text
+
+
+def test_a_group_is_confirmed_in_one_click_and_remembered(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    waiting = store(env, sale_data("ESMAA", P1), sale_data("ESMAA", P1))
+    with accountant(env) as c:
+        page = c.get("/clients/unattached").text
+        esma = clients_of(env)["ESMA"]
+        seen = re.findall(r'name="sale" value="([^"]*)"', page)
+        assert sorted(int(v.split(":")[0]) for v in seen) == sorted(waiting)
+        done = c.post(
+            "/clients/unattached/attach",
+            data={"csrf_token": csrf_for(c, "/clients"), "client_id": str(esma), "sale": seen},
+            follow_redirects=False,
+        )
+        assert done.status_code == 303 and done.headers["location"].endswith("fait=groupe")
+        assert "Toutes les ventes directes ont un client." in c.get("/clients/unattached").text
+    links = {x.sale_id: x for x in rows(env, SaleClient)}
+    assert all(links[s].client_id == esma and links[s].chosen_by_user_id for s in waiting)
+    [later] = store(env, sale_data("ESMAA", P1))
+    with env.as_user(ACCOUNTANT_PHONE, PASSWORD_S) as c:
+        c.get("/clients")
+    assert next(x for x in rows(env, SaleClient) if x.sale_id == later).client_id == esma
+    assert [c.name for c in rows(env, Client)] == ["ESMA"]  # the record was not changed
+
+
+def test_a_group_that_changed_meanwhile_is_left_out(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    [sale] = store(env, sale_data("ESMAA", P1))
+    with accountant(env) as c:
+        c.get("/clients/unattached")
+        esma = clients_of(env)["ESMA"]
+        done = c.post(
+            "/clients/unattached/attach",
+            data={"csrf_token": csrf_for(c, "/clients"), "client_id": str(esma),
+                  "sale": f"{sale}:9"},
+            follow_redirects=False,
+        )  # fmt: skip
+        assert done.headers["location"].endswith("fait=partiel")
+    assert next(x for x in rows(env, SaleClient) if x.sale_id == sale).client_id is None
+
+
+def test_attaching_by_hand_changes_the_record_only_when_asked(env: Env) -> None:
+    store(env, sale_data("Ali Synth"))
+    [sale] = store(env, sale_data("Ali Synth", P2))
+    with accountant(env) as c:
+        c.get("/clients")
+        ali = clients_of(env)["Ali Synth"]
+        form = c.get(f"/clients/sales/{sale}/attach").text
+        assert 'name="take_phone"' in form
+        seen = {"version": hidden(form, "version"), "from_client": hidden(form, "from_client")}
+        done = post(c, f"/clients/sales/{sale}/attach", client_id=str(ali), take_phone="1", **seen)
+        assert done.status_code == 303
+    [client] = rows(env, Client)
+    assert client.phone == P2
+    [event] = audit_events(env.db.owner_url, env.seeded.agency_a, "client_sale_attached")
+    assert event.details["fields"] == ["phone"] and P2 not in str(event.details)

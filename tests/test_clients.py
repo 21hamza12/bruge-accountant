@@ -182,7 +182,7 @@ def test_merges_stay_one_level_deep(w: Office) -> None:
     assert clients.client_sales(w.db, w.manager, c.id).total == 3
     assert [m.id for m in clients.merged_into(w.db, w.manager, c.id)] == [a.id, b.id]
     assert len(list(w.db.scalars(select(ClientMerge)))) == 2
-    assert w.found("Alpha").id == c.id
+    assert w.found("Alpha", P1).id == c.id  # a name and a phone of the group
 
 
 def test_a_merged_client_cannot_be_used_again(w: Office) -> None:
@@ -216,7 +216,8 @@ def test_a_merge_settles_the_sales_that_hesitated_between_the_two(w: Office) -> 
     sale = w.swept("Alpha")
     assert w.link(sale).status == "ambiguous"
     merge(w, first, second)
-    assert w.sweep() == 0 and w.link(sale).client_id == first
+    assert w.sweep() == 0  # one client now, but it has phones and the sale none: still asked
+    assert (w.link(sale).status, w.link(sale).suggested_client_id) == ("same_name", first)
 
 
 # --- reading ----------------------------------------------------------------------------------
@@ -246,8 +247,8 @@ def test_the_search_finds_the_kept_client_by_an_old_code(w: Office) -> None:
 
 def test_the_lists_are_paged(w: Office, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clients, "PAGE_SIZE", 2)
-    for name in ("Alpha", "Beta", "Gamma"):
-        w.swept(name, P1)
+    for _ in range(3):
+        w.swept("Alpha", P1)
     [client] = w.clients()
     pages = [clients.client_sales(w.db, w.manager, client.id, n) for n in (1, 2)]
     assert [len(p.rows) for p in pages] == [2, 1]

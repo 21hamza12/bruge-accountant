@@ -1,43 +1,48 @@
 """Which client a direct sale belongs to (phase G, slice G1): the automatic part.
 
+**The rule (owner, 17 Dec 2026): a link is made automatically only when nothing contradicts it.
+Otherwise the sale waits in « Ventes sans client », with a suggestion.** Links will carry debts
+(G2), so a wrong person is worse than a sale left for the accountant.
+
 **The link** is one ``sale_clients`` row per sale, beside the append-only sale versions. It holds
-the version of the sale it was settled for, so « work to do » is simply an active sale whose row is
-missing or behind ``sales.current_version``. Nothing has to be told about a change: a creation, an
-edit, a switch between direct and partner and a day move all bump the version, whoever made them
-(the form, an approval, the comparison, a server still running the previous release). The sales
-stored before phase G are the same case.
+the version of the sale it was settled for and what the sale said then (name key, phone). « Work
+to do » is an active sale whose row is missing or behind ``sales.current_version``: a creation,
+an edit, a switch between direct and partner and a day move all bump the version, whoever made
+them. The sales stored before phase G are the same case. Version 0 means « look again » (after a
+person changed a client, ``retry_unsettled``).
 
-``sync_sales`` settles a batch of them, oldest first. It runs:
+**Matching** (``_match``), for a direct sale with the name CLT and the phone AP. A phone of the
+agency (its details, its wallets) or of one of its users is no client's phone: it is ignored.
 
-* right after a sale saved from the form has been COMMITTED (``link_after_save``, for that one
-  sale). It never raises and never waits for another matching: whatever goes wrong, the sale is
-  stored and the next sweep picks it up;
-* when a manager or the accountant opens a « Clients » page (``sweep``: a few batches, each
-  committed on its own). Anything that reads clients' accounts must sweep first.
+1. A pair (name, phone) a person confirmed before (``client_aliases``): that client.
+2. A client has the phone: the same name (its own, or that of a client merged into it): linked.
+   Another name: ``same_phone``, suggested. A placeholder name: ``no_name``, suggested.
+3. A placeholder (« CLIENT », « PASSAGER », « X »…) without a known phone: ``no_name``; never a
+   new client.
+4. One client has the name: linked only when neither the sale nor that client has a phone;
+   otherwise ``same_name``, suggested. Several: ``ambiguous``.
+5. Nobody: a new client, with the sale's name and phone.
 
-**Matching** (``_match``), for a direct sale with the name CLT and the phone AP:
+The automatic matching never writes a name or a phone onto an existing client, with one
+exception: a client created by one sale that nobody else uses, edited or confirmed follows a
+correction of that sale (a typo); when the corrected sale goes to somebody else, the client left
+empty loses its phone, so that phone identifies nobody wrongly (it keeps its name and code).
 
-1. by phone: the client that has it;
-2. else by exact normalised name (NFKC; case and runs of spaces ignored). One client, and no
-   conflicting phone: that one (it takes the sale's phone when it has none). Several clients, or a
-   client with another phone: ``ambiguous``, left to the accountant;
-3. else a new client.
+**A changed sale.** The same name and phone as when it was settled: nothing moves. Otherwise it is
+matched again, except that a client chosen by a person is not replaced: the sale waits
+(``changed``) with that client suggested. A switch to a partner sale clears any link. A void keeps
+the link; readers only count active sales. Before any link moves, ``may_change_client`` is asked
+(G2 and G3 will refuse once a sale is invoiced or paid).
 
-« CLIENT » (decision 25) is not a name: without a phone the sale is ``no_name``; with one, only
-the phone counts. A client merged into another is still found by its own name and phone, and
-leads to the client kept.
-
-**A changed sale.** Same name and phone as when it was settled (a price, a day): nothing moves,
-even if the client was renamed since. Another name or phone: matched again; when its client was
-made by this very sale and nobody else uses or edited it, that client is corrected in place
-rather than left behind empty. A client chosen by a person stays, unless the sale became a partner
-sale. A void keeps the link; readers only count active sales.
+**History.** Every change of a link's status or client is one ``sale_client_events`` row: ids, a
+reason code, the person or NULL for the matching, the time.
 
 **Locks.** Everything that writes a client or a link first takes one advisory lock per agency
 (``lock_clients``), so two sales of the same new client give one client and the codes have no
 gaps. It is always the FIRST lock of its transaction, and no transaction that holds a report-day,
-sale or partner lock ever asks for it (the sale's own transaction is over by then). Its holder
-may wait for a sale row (the foreign key) but nobody waits the other way round: no cycle.
+sale or partner lock ever asks for it (the sale's own transaction is over by then). A batch then
+takes a KEY SHARE lock on its sales up front with SKIP LOCKED: a sale being edited is left for the
+next batch, never waited for; ``lock_timeout`` bounds any other wait, and a timeout is a lost lock.
 
 Logs carry ids and counts only.
 """
@@ -45,6 +50,7 @@ Logs carry ids and counts only.
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -55,73 +61,144 @@ from sqlalchemy import Integer, and_, cast, func, literal, or_, select, update
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.auth.phone import InvalidPhoneError, normalize_phone
 from app.errors import is_lock_conflict
 from app.models import (
     AG_DIRECT,
     LINK_AMBIGUOUS,
+    LINK_CHANGED,
     LINK_FAILED,
     LINK_LINKED,
     LINK_NO_NAME,
     LINK_NOT_DIRECT,
+    LINK_SAME_NAME,
+    LINK_SAME_PHONE,
     MAX_CLIENT_KEY,
     MAX_CLIENT_NAME,
     SALE_ACTIVE,
+    AgencyDetails,
     Client,
+    ClientAlias,
     Sale,
     SaleClient,
+    SaleClientEvent,
     SaleVersion,
+    User,
 )
 from app.parsing.amadeus import clean_text
 from app.sales_rules import DEFAULT_CLIENT
+from app.tenancy import set_local_lock_timeout
 
 log = logging.getLogger(__name__)
 
 ADVISORY_NAMESPACE = 170021  # 170017 is the partner accounts' (migration 0017)
 BATCH = 100  # sales settled in one transaction: the lock is held for a short time
 SWEEP_BATCHES = 5  # batches per page view
-PLACEHOLDER_KEY = DEFAULT_CLIENT.casefold()
+LOCK_TIMEOUT = "2s"
+LOCK_NOT_AVAILABLE = "55P03"  # lock_timeout expired
 NEW = "new"  # ``_match``: nobody fits, a client is to be created
+
+# Names that say nobody (decision 25 and its usual variants), compared without punctuation.
+PLACEHOLDERS = frozenset(
+    {
+        DEFAULT_CLIENT.casefold(), "client direct", "clients", "cliente", "direct", "passager",
+        "passagere", "passagère", "passagers", "inconnu", "inconnue", "anonyme", "sans nom",
+        "nn", "na", "n a", "xx", "xxx", "divers", "comptoir",
+    }
+)  # fmt: skip
+_NOT_WORD = re.compile(r"[\W_]+")
+_PHONE_SPLIT = re.compile(r"[/,;]")
+
+# Reasons of a link change (``models.LINK_REASONS``).
+FIRST, SALE_CHANGED, RETRY, ATTACHED, ATTACHED_NEW, ERROR = (
+    "first", "sale_changed", "retry", "attached", "attached_new", "error",
+)  # fmt: skip
+
+
+class LinkFrozen(Exception):
+    """The client of this sale may no longer change (``may_change_client``)."""
+
+
+def may_change_client(db: Session, agency_id: int, sale_id: int) -> bool:
+    """Whether the client of a sale may still change. Always yes in G1; G2 and G3 will say no for
+    a sale on an invoice or paid on account. Every path that moves a link asks it."""
+    del db, agency_id, sale_id
+    return True
 
 
 def lock_clients(db: Session, agency_id: int, *, wait: bool = True) -> bool:
-    """Postgres: the transaction's exclusive advisory lock on the agency's clients. True once it
-    is held; with ``wait=False``, False at once when somebody else holds it. SQLite: nothing (one
-    writer at a time; the unique keys refuse the loser of a race)."""
+    """Postgres: the transaction's exclusive advisory lock on the agency's clients, then a short
+    ``lock_timeout`` for the rest of the transaction. True once it is held; with ``wait=False``,
+    False at once when somebody else holds it. SQLite: nothing (one writer at a time)."""
     if db.get_bind().dialect.name != "postgresql":
         return True
     key = (cast(literal(ADVISORY_NAMESPACE), Integer), cast(literal(agency_id), Integer))
     if wait:
         db.execute(select(func.pg_advisory_xact_lock(*key)))
+    elif not db.scalar(select(func.pg_try_advisory_xact_lock(*key))):
+        return False
+    set_local_lock_timeout(db, LOCK_TIMEOUT)
+    return True
+
+
+def lost_lock(exc: BaseException) -> bool:
+    """A deadlock, a serialization refusal or an expired ``lock_timeout``."""
+    if is_lock_conflict(exc):
         return True
-    return bool(db.scalar(select(func.pg_try_advisory_xact_lock(*key))))
+    original = getattr(exc, "orig", None)
+    code = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    return isinstance(exc, DBAPIError) and code == LOCK_NOT_AVAILABLE
 
 
-# --- names ------------------------------------------------------------------------------------
+# --- names and phones -------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class Identity:
-    """What a sale (or a form) says about a client."""
+    """What a sale (or a form) says about a client. ``phone`` is the one that may identify a
+    client (None for the agency's own numbers); ``typed_phone`` is the sale's, as typed."""
 
     name: str
     key: str
     phone: str | None
+    typed_phone: str | None = None
 
     @property
     def placeholder(self) -> bool:
-        """« CLIENT » (or nothing readable): not a name."""
-        return self.key in ("", PLACEHOLDER_KEY)
+        return is_placeholder(self.key)
 
 
-def identity(name: str | None, phone: str | None) -> Identity:
+def is_placeholder(key: str) -> bool:
+    """« CLIENT », « PASSAGER », « X », a single letter, no letter at all: not a name."""
+    bare = " ".join(_NOT_WORD.sub(" ", key).split())
+    letters = [ch for ch in bare if ch.isalpha()]
+    return bare in PLACEHOLDERS or len(bare.replace(" ", "")) <= 1 or not letters
+
+
+def identity(name: str | None, phone: str | None, reserved: Collection[str] = ()) -> Identity:
     clean = " ".join(unicodedata.normalize("NFC", clean_text(name or "")).split())
     clean = clean[:MAX_CLIENT_NAME].strip() or DEFAULT_CLIENT
-    return Identity(clean, name_key(clean), phone)
+    usable = None if phone is None or phone in reserved else phone
+    return Identity(clean, name_key(clean), usable, phone)
 
 
 def name_key(text: str) -> str:
     key = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
     return key[:MAX_CLIENT_KEY]
+
+
+def reserved_phones(db: Session, agency_id: int) -> frozenset[str]:
+    """The agency's own numbers: its users' and those of its details (phones and wallets)."""
+    found = set(db.scalars(select(User.phone).where(User.agency_id == agency_id)))
+    details = db.scalars(select(AgencyDetails).where(AgencyDetails.agency_id == agency_id)).first()
+    if details is not None:
+        texts = (details.phones, details.bankily, details.masrvi, details.sedad)
+        for part in (p for t in texts if t for p in _PHONE_SPLIT.split(t)):
+            try:
+                found.add(normalize_phone(re.sub(r"[()]", "", part)))
+            except InvalidPhoneError:
+                continue
+    return frozenset(p for p in found if p)
 
 
 # --- finding clients --------------------------------------------------------------------------
@@ -138,8 +215,8 @@ def in_group(client_id: int) -> Any:
 
 
 def _roots(db: Session, agency_id: int, wanted: Any) -> list[Client]:
-    """The active clients behind the client rows matching ``wanted`` (their own row or that of a
-    client merged into them). At most three: callers only tell none, one and several apart."""
+    """The active clients behind the client rows matching ``wanted``. At most three: callers
+    only tell none, one and several apart."""
     found = list(
         db.scalars(
             select(root_id())
@@ -179,26 +256,72 @@ def has_phone(db: Session, client: Client) -> bool:
     return found is not None
 
 
-def _match(
-    db: Session, agency_id: int, who: Identity, *, ignore: Client | None = None
-) -> tuple[str, Client | None]:
-    """``(linked, client)``, ``(new, None)``, ``(ambiguous, None)`` or ``(no_name, None)``."""
+def group_has_name(db: Session, client: Client, key: str) -> bool:
+    """The client, or one merged into it, has this name."""
+    found = db.scalars(
+        select(Client.id)
+        .where(Client.agency_id == client.agency_id, in_group(client.id), Client.name_key == key)
+        .limit(1)
+    ).first()
+    return found is not None
+
+
+def alias_client(db: Session, agency_id: int, key: str, phone: str) -> Client | None:
+    """The active client a person confirmed this pair for."""
+    found = db.scalar(
+        select(root_id())
+        .select_from(ClientAlias)
+        .join(
+            Client,
+            and_(Client.agency_id == ClientAlias.agency_id, Client.id == ClientAlias.client_id),
+        )
+        .where(
+            ClientAlias.agency_id == agency_id,
+            ClientAlias.name_key == key,
+            ClientAlias.phone == phone,
+        )
+    )
+    return None if found is None else db.get(Client, found, populate_existing=True)
+
+
+@dataclass(frozen=True)
+class Decision:
+    status: str  # a ``LINK_*`` or ``NEW``
+    client: Client | None = None  # the client linked
+    suggestion: Client | None = None  # the client suggested while it waits
+
+
+def match(db: Session, agency_id: int, who: Identity, *, ignore: Client | None = None) -> Decision:
+    """What the rule says for a sale saying ``who`` (see the module's docstring)."""
 
     def others(found: list[Client]) -> list[Client]:
         return [c for c in found if ignore is None or c.id != ignore.id]
 
+    if who.phone is not None and not who.placeholder:
+        confirmed = alias_client(db, agency_id, who.key, who.phone)
+        if confirmed is not None and (ignore is None or confirmed.id != ignore.id):
+            return Decision(LINK_LINKED, confirmed)
     if who.phone is not None:
-        found = others(clients_with_phone(db, agency_id, who.phone))
-        if found:
-            return (LINK_LINKED, found[0]) if len(found) == 1 else (LINK_AMBIGUOUS, None)
+        by_phone = others(clients_with_phone(db, agency_id, who.phone))
+        if len(by_phone) > 1:
+            return Decision(LINK_AMBIGUOUS)
+        if by_phone:
+            owner = by_phone[0]
+            if who.placeholder:
+                return Decision(LINK_NO_NAME, suggestion=owner)
+            if group_has_name(db, owner, who.key):
+                return Decision(LINK_LINKED, owner)
+            return Decision(LINK_SAME_PHONE, suggestion=owner)
     if who.placeholder:
-        return (LINK_NO_NAME, None) if who.phone is None else (NEW, None)
-    found = others(clients_named(db, agency_id, who.key))
-    if not found:
-        return NEW, None
-    if len(found) > 1 or (who.phone is not None and has_phone(db, found[0])):
-        return LINK_AMBIGUOUS, None
-    return LINK_LINKED, found[0]
+        return Decision(LINK_NO_NAME)
+    named = others(clients_named(db, agency_id, who.key))
+    if not named:
+        return Decision(NEW)
+    if len(named) > 1:
+        return Decision(LINK_AMBIGUOUS)
+    if who.phone is None and not has_phone(db, named[0]):
+        return Decision(LINK_LINKED, named[0])
+    return Decision(LINK_SAME_NAME, suggestion=named[0])
 
 
 # --- writing ----------------------------------------------------------------------------------
@@ -233,30 +356,67 @@ def new_client(
     return client
 
 
-def complete(db: Session, client: Client, who: Identity, now: datetime) -> None:
-    """What a sale adds to the client it belongs to: a phone when it has none (and nobody else
-    has that one), a real name when all it had was « CLIENT »."""
-    if (
-        who.phone is not None
-        and not has_phone(db, client)
-        and not clients_with_phone(db, client.agency_id, who.phone)
-    ):
-        client.phone = who.phone
-        client.updated_at = now
-    if not who.placeholder and client.name_key == PLACEHOLDER_KEY:
-        client.name, client.name_key = who.name, who.key
-        client.updated_at = now
+def remember_pair(
+    db: Session, client: Client, who: Identity, by_user_id: int, now: datetime
+) -> bool:
+    """A person confirmed that a sale saying ``who`` is ``client``'s: the same name and phone go
+    to it by themselves next time. Only for a real name with a phone that may identify somebody,
+    and that is not simply the client's own pair. True when something was written."""
+    if who.phone is None or who.placeholder:
+        return False
+    if who.phone == client.phone and who.key == client.name_key:
+        return False
+    alias = db.scalars(
+        select(ClientAlias).where(
+            ClientAlias.agency_id == client.agency_id,
+            ClientAlias.name_key == who.key,
+            ClientAlias.phone == who.phone,
+        )
+    ).one_or_none()
+    if alias is None:
+        db.add(
+            ClientAlias(
+                agency_id=client.agency_id, client_id=client.id, name_key=who.key,
+                phone=who.phone, confirmed_by_user_id=by_user_id, created_at=now, updated_at=now,
+            )
+        )  # fmt: skip
+    elif alias.client_id != client.id:
+        alias.client_id, alias.confirmed_by_user_id, alias.updated_at = client.id, by_user_id, now
+    else:
+        return False
     db.flush()
+    return True
 
 
-def retry_unsettled(db: Session, agency_id: int) -> None:
-    """After a person created, changed or merged a client: the sales left aside are looked at
-    again by the next sweep (what was ambiguous may have one answer now)."""
+def retry_unsettled(db: Session, agency_id: int, client_ids: Collection[int]) -> None:
+    """After a person created, changed, confirmed or merged the clients ``client_ids``: the sales
+    that waited because of them are looked at again by the next sweep, under the same rule (so
+    nothing doubtful is linked): those suggested one of them, or saying one of their names or
+    phones, and those that failed. A sale whose person's choice
+    was undone by a change (``changed``), and one without a name, still wait for a person."""
+    ids = list(client_ids)
+    group = select(Client.id).where(
+        Client.agency_id == agency_id, or_(Client.id.in_(ids), Client.merged_into_id.in_(ids))
+    )
+    names = select(Client.name_key).where(Client.agency_id == agency_id, Client.id.in_(group))
+    phones = select(Client.phone).where(
+        Client.agency_id == agency_id, Client.id.in_(group), Client.phone.is_not(None)
+    )
     db.execute(
         update(SaleClient)
         .where(
             SaleClient.agency_id == agency_id,
-            SaleClient.status.in_((LINK_AMBIGUOUS, LINK_FAILED)),
+            or_(
+                and_(
+                    SaleClient.status.in_((LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS)),
+                    or_(
+                        SaleClient.suggested_client_id.in_(group),
+                        SaleClient.name_key.in_(names),
+                        SaleClient.phone.in_(phones),
+                    ),
+                ),
+                SaleClient.status == LINK_FAILED,
+            ),
         )
         .values(sale_version=0)
         .execution_options(synchronize_session=False)
@@ -268,98 +428,134 @@ def put_link(
     agency_id: int,
     sale_id: int,
     version_no: int,
-    status: str,
-    client: Client | None,
+    decision: Decision,
     now: datetime,
     *,
-    chosen_by: int | None = None,
+    reason: str,
+    who: Identity | None = None,
+    by_user: int | None = None,
 ) -> SaleClient:
+    """Write the link of a sale and, when its status or client changed, one history row.
+    ``by_user`` is the person (their choice is kept), None for the matching."""
     link = db.get(SaleClient, (agency_id, sale_id), populate_existing=True)
+    client_id = None if decision.client is None else decision.client.id
+    before = None if link is None else (link.status, link.client_id)
+    moves = link is not None and link.client_id is not None and link.client_id != client_id
+    if moves and not may_change_client(db, agency_id, sale_id):
+        raise LinkFrozen
     if link is None:
         link = SaleClient(agency_id=agency_id, sale_id=sale_id)
         db.add(link)
-    link.status = status
-    link.client_id = None if client is None else client.id
+    link.status = decision.status
+    link.client_id = client_id
+    link.suggested_client_id = None if decision.suggestion is None else decision.suggestion.id
     link.sale_version = version_no
-    link.chosen_by_user_id = chosen_by
+    link.chosen_by_user_id = by_user if client_id is not None else None
+    if who is not None:
+        link.name_key, link.phone = who.key, who.typed_phone
     link.updated_at = now
+    if before != (link.status, client_id):
+        db.add(
+            SaleClientEvent(
+                agency_id=agency_id, sale_id=sale_id, sale_version=version_no,
+                status=link.status, client_id=client_id,
+                from_client_id=None if before is None else before[1],
+                reason=reason, by_user_id=by_user, created_at=now,
+            )
+        )  # fmt: skip
     db.flush()
     return link
 
 
-def _made_by_this_sale_only(db: Session, link: SaleClient) -> Client | None:
+def _alone(db: Session, link: SaleClient) -> Client | None:
     """The client of ``link`` when nothing but this sale made it what it is: created by the
-    matching, never edited by a person, no merge, no other sale (voided ones count)."""
-    client = db.scalars(
-        select(Client)
-        .where(Client.agency_id == link.agency_id, Client.id == link.client_id)
-        .execution_options(populate_existing=True)
-    ).one()
-    if client.edited_by_user_id is not None or client.merged_into_id is not None:
+    matching, never edited by a person, no merge, no confirmed pair, no other sale."""
+    client = db.get(Client, link.client_id, populate_existing=True)
+    if client is None or client.edited_by_user_id is not None or client.merged_into_id is not None:
         return None
-    other_sale = select(SaleClient.sale_id).where(
-        SaleClient.agency_id == link.agency_id,
-        SaleClient.client_id == client.id,
-        SaleClient.sale_id != link.sale_id,
+    checks = (
+        select(SaleClient.sale_id).where(
+            SaleClient.agency_id == link.agency_id,
+            or_(SaleClient.client_id == client.id, SaleClient.suggested_client_id == client.id),
+            SaleClient.sale_id != link.sale_id,
+        ),
+        select(Client.id).where(
+            Client.agency_id == link.agency_id, Client.merged_into_id == client.id
+        ),
+        select(ClientAlias.id).where(
+            ClientAlias.agency_id == link.agency_id, ClientAlias.client_id == client.id
+        ),
     )
-    merged = select(Client.id).where(
-        Client.agency_id == link.agency_id, Client.merged_into_id == client.id
-    )
-    if db.scalar(other_sale.limit(1)) is not None or db.scalar(merged.limit(1)) is not None:
+    if any(db.scalar(q.limit(1)) is not None for q in checks):
         return None
     return client
 
 
-def _same_client_data(db: Session, link: SaleClient, who: Identity) -> bool:
-    """The sale says the same about its client as when the link was settled, or only dropped the
-    phone (the same name: still the same person)."""
-    before = db.execute(
-        select(SaleVersion.clt, SaleVersion.ap).where(
-            SaleVersion.agency_id == link.agency_id,
-            SaleVersion.sale_id == link.sale_id,
-            SaleVersion.version_no == link.sale_version,
-        )
-    ).one_or_none()
-    if before is None:
-        return False
-    old = identity(before.clt, before.ap)
-    if old.key != who.key:
-        return False
-    return old.phone == who.phone or (who.phone is None and not who.placeholder)
-
-
 def _settle(
-    db: Session, agency_id: int, version: SaleVersion, link: SaleClient | None, now: datetime
+    db: Session,
+    agency_id: int,
+    version: SaleVersion,
+    link: SaleClient | None,
+    reserved: frozenset[str],
+    now: datetime,
 ) -> None:
     """Bring one sale's link up to ``version`` (its current one)."""
+    who = identity(version.clt, version.ap, reserved)
+    reason = FIRST if link is None else (RETRY if link.sale_version == 0 else SALE_CHANGED)
 
-    def put(status: str, client: Client | None = None) -> None:
-        put_link(db, agency_id, version.sale_id, version.version_no, status, client, now)
+    def put(decision: Decision) -> None:
+        put_link(
+            db,
+            agency_id,
+            version.sale_id,
+            version.version_no,
+            decision,
+            now,
+            reason=reason,
+            who=who,
+        )
 
-    if version.ag_kind != AG_DIRECT:
-        put(LINK_NOT_DIRECT)
+    if (
+        link is not None
+        and link.client_id is not None
+        and not may_change_client(db, agency_id, version.sale_id)
+    ):
+        link.sale_version = version.version_no
+        db.flush()
         return
-    who = identity(version.clt, version.ap)
+    if version.ag_kind != AG_DIRECT:
+        put(Decision(LINK_NOT_DIRECT))
+        return
+    same = link is not None and link.name_key == who.key and link.phone == who.typed_phone
+    settled = link is not None and link.status != LINK_NOT_DIRECT and link.sale_version != 0
+    if (
+        settled
+        and link is not None
+        and (link.status == LINK_CHANGED or (same and link.status != LINK_FAILED))
+    ):
+        link.sale_version = version.version_no  # nothing new to decide
+        db.flush()
+        return
     own: Client | None = None
     if link is not None and link.client_id is not None:
-        if link.chosen_by_user_id is not None or _same_client_data(db, link, who):
-            link.sale_version = version.version_no
-            link.updated_at = now
-            db.flush()
+        if link.chosen_by_user_id is not None:  # a person's choice is never replaced
+            former = db.get(Client, link.client_id)
+            kept = None if former is None else db.get(Client, former.merged_into_id or former.id)
+            put(Decision(LINK_CHANGED, suggestion=kept))
             return
-        own = _made_by_this_sale_only(db, link)
-    status, client = _match(db, agency_id, who, ignore=own)
-    if status == NEW:
-        status = LINK_LINKED
+        own = _alone(db, link)
+    decision = match(db, agency_id, who, ignore=own)
+    if decision.status == NEW:
         if own is None:
             client = new_client(db, agency_id, who, now)
-        else:
-            own.name, own.name_key, own.phone = who.name, who.key, who.phone
-            own.updated_at = now
+        else:  # the sale was corrected: its own client follows
+            own.name, own.name_key, own.phone, own.updated_at = who.name, who.key, who.phone, now
             client = own
-    elif client is not None:
-        complete(db, client, who, now)
-    put(status, client)
+        decision = Decision(LINK_LINKED, client)
+    elif own is not None and own.phone is not None:
+        own.phone, own.updated_at = None, now  # left empty: its phone identifies nobody now
+    db.flush()
+    put(decision)
 
 
 # --- the work to do ---------------------------------------------------------------------------
@@ -391,14 +587,26 @@ def sync_sales(
     limit: int = BATCH,
     wait: bool = True,
 ) -> int:
-    """Settle up to ``limit`` sales (only ``sale_ids`` when given); returns how many. The caller
-    commits. 0 when there is nothing to do, or when the lock is taken and ``wait`` is False. One
-    sale that cannot be settled is marked ``failed`` (the accountant sees it) and does not hold
-    back the others; a deadlock or a lost connection is raised."""
+    """Settle up to ``limit`` sales (only ``sale_ids`` when given); returns how many were looked
+    at. The caller commits. 0 when there is nothing to do, or when the lock is taken and ``wait``
+    is False. A sale being changed right now is skipped (the next batch takes it). One sale that
+    cannot be settled is marked ``failed`` (the accountant sees it) and does not hold back the
+    others; a lost lock or a lost connection is raised."""
     if not lock_clients(db, agency_id, wait=wait):
         return 0
     on, condition = _pending(agency_id)
-    query = (
+    heads = (
+        select(Sale.id).outerjoin(SaleClient, on).where(condition).order_by(Sale.id).limit(limit)
+    )
+    if sale_ids is not None:
+        heads = heads.where(Sale.id.in_(list(sale_ids)))
+    if db.get_bind().dialect.name == "postgresql":
+        heads = heads.with_for_update(of=Sale, key_share=True, skip_locked=True)
+    chosen = list(db.scalars(heads))
+    if not chosen:
+        return 0
+    reserved = reserved_phones(db, agency_id)
+    rows = db.execute(
         select(SaleVersion, SaleClient)
         .select_from(Sale)
         .join(
@@ -410,34 +618,45 @@ def sync_sales(
             ),
         )
         .outerjoin(SaleClient, on)
-        .where(condition)
+        .where(Sale.agency_id == agency_id, Sale.id.in_(chosen))
         .order_by(Sale.id)
-        .limit(limit)
         .execution_options(populate_existing=True)
     )
-    if sale_ids is not None:
-        query = query.where(Sale.id.in_(list(sale_ids)))
-    todo = [(v, link, v.sale_id, v.version_no) for v, link in db.execute(query)]
+    todo = [(v, link, v.sale_id, v.version_no) for v, link in rows]
     for version, link, sale_id, version_no in todo:
         try:
             with db.begin_nested():
-                _settle(db, agency_id, version, link, now)
-        except SQLAlchemyError as exc:
+                _settle(db, agency_id, version, link, reserved, now)
+        except Exception as exc:  # one sale never stops the others, whatever it raised
             lost = isinstance(exc, DBAPIError) and exc.connection_invalidated
-            if lost or is_lock_conflict(exc):
+            if lost or lost_lock(exc):
                 raise
             log.warning(
                 "the client of a sale could not be settled",
                 extra={"agency_id": agency_id, "sale_id": sale_id, "error": type(exc).__name__},
             )
-            with db.begin_nested():
-                put_link(db, agency_id, sale_id, version_no, LINK_FAILED, None, now)
+            _mark_failed(db, agency_id, sale_id, version_no, now)
     return len(todo)
 
 
+def _mark_failed(db: Session, agency_id: int, sale_id: int, version_no: int, now: datetime) -> None:
+    try:
+        with db.begin_nested():
+            put_link(db, agency_id, sale_id, version_no, Decision(LINK_FAILED), now, reason=ERROR)
+    except LinkFrozen:
+        return
+    except SQLAlchemyError as exc:
+        if lost_lock(exc):
+            raise
+        log.warning(
+            "a failed sale could not be marked", extra={"agency_id": agency_id, "sale_id": sale_id}
+        )
+
+
 def link_after_save(db: Session, agency_id: int, sale_id: int, now: datetime) -> None:
-    """Find the client of a sale that was just saved AND COMMITTED. Never raises: the sale is
-    stored whatever happens here, and the next sweep settles what this could not."""
+    """Find the client of a sale that was just saved AND COMMITTED. Never raises and never
+    waits: the sale is stored whatever happens here, and the next sweep settles what this could
+    not."""
     try:
         sync_sales(db, agency_id, now, sale_ids=(sale_id,), wait=False)
         db.commit()
@@ -448,16 +667,20 @@ def link_after_save(db: Session, agency_id: int, sale_id: int, now: datetime) ->
 def sweep(db: Session, agency_id: int, now: datetime) -> int:
     """Settle the waiting sales, a few batches at most, each committed; returns how many are
     still waiting. Safe to repeat and to run from two pages at once (the second one leaves the
-    work to the first). Never raises for a batch that failed: the count says so."""
+    work to the first). Never raises: the count says what is left."""
     try:
         for _ in range(SWEEP_BATCHES):
             done = sync_sales(db, agency_id, now, limit=BATCH, wait=False)
             db.commit()
             if done < BATCH:
                 break
+    except Exception as exc:
+        _gave_up(db, agency_id, exc)
+    try:
+        return pending_count(db, agency_id)
     except SQLAlchemyError as exc:
         _gave_up(db, agency_id, exc)
-    return pending_count(db, agency_id)
+        return 0
 
 
 def _gave_up(db: Session, agency_id: int, exc: Exception) -> None:

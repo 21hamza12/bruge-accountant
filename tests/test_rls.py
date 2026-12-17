@@ -29,6 +29,7 @@ from app.models import (
     AuditEvent,
     ChatMessage,
     Client,
+    ClientAlias,
     ClientMerge,
     ComparisonFlag,
     ComparisonRun,
@@ -46,6 +47,7 @@ from app.models import (
     ReportDay,
     Sale,
     SaleClient,
+    SaleClientEvent,
     SaleTicket,
     SaleVersion,
     StaffSignLink,
@@ -100,6 +102,8 @@ SCOPED_MODELS: list[Any] = [
     Client,
     ClientMerge,
     SaleClient,
+    ClientAlias,
+    SaleClientEvent,
 ]
 
 
@@ -399,6 +403,20 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "sale_clients": SaleClient(
             agency_id=b.agency_id, sale_id=b.sale_id, status="no_name", sale_version=1
         ),
+        "client_aliases": ClientAlias(
+            agency_id=b.agency_id,
+            client_id=b.client_id,
+            name_key="forged",
+            phone="+22230008888",
+            confirmed_by_user_id=b.user_id,
+        ),
+        "sale_client_events": SaleClientEvent(
+            agency_id=b.agency_id,
+            sale_id=b.sale_id,
+            sale_version=1,
+            status="no_name",
+            reason="first",
+        ),
         "uploads": Upload(
             agency_id=b.agency_id,
             filename="x.xlsx",
@@ -443,6 +461,8 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "clients",
         "client_merges",
         "sale_clients",
+        "client_aliases",
+        "sale_client_events",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -722,6 +742,8 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("clients", {"SELECT", "INSERT", "UPDATE"}),
         ("client_merges", {"SELECT", "INSERT"}),
         ("sale_clients", {"SELECT", "INSERT", "UPDATE"}),
+        ("client_aliases", {"SELECT", "INSERT", "UPDATE"}),
+        ("sale_client_events", {"SELECT", "INSERT"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:
@@ -1117,6 +1139,7 @@ def test_a_client_keeps_its_code_and_stays_merged_on_postgres(world: World) -> N
         (a.client_id, {"code": "CU2610-0777"}),
         (a.client_id, {"seq": 777}),
         (a.merged_client_id, {"merged_into_id": None}),
+        (a.client_id, {"merged_into_id": a.merged_client_id}),  # into a merged client
     ]
     for client_id, values in changes:
         with app_session(db) as s:
@@ -1131,7 +1154,10 @@ def test_clients_links_and_merges_are_never_deleted_nor_a_merge_changed(world: W
         delete(Client),
         delete(SaleClient),
         delete(ClientMerge),
+        delete(ClientAlias),
+        delete(SaleClientEvent),
         update(ClientMerge).values(created_at=NOW),
+        update(SaleClientEvent).values(created_at=NOW),
     ):
         with app_session(db) as s:
             bind_tenant(s, a.agency_id)
@@ -1586,6 +1612,11 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("sale_clients", "tenant_read", "SELECT"),
         ("sale_clients", "tenant_insert", "INSERT"),
         ("sale_clients", "tenant_update", "UPDATE"),
+        ("client_aliases", "tenant_read", "SELECT"),
+        ("client_aliases", "tenant_insert", "INSERT"),
+        ("client_aliases", "tenant_update", "UPDATE"),
+        ("sale_client_events", "tenant_read", "SELECT"),
+        ("sale_client_events", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_read", "SELECT"),
         ("partner_periods", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_update", "UPDATE"),

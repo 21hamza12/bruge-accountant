@@ -1,4 +1,8 @@
-"""app/client_links.py: which client a direct sale belongs to, for new, old and changed sales."""
+"""app/client_links.py: which client a direct sale belongs to, for new, old and changed sales.
+
+The rule: a link is made automatically only when nothing contradicts it; otherwise the sale waits
+in « Ventes sans client » with a suggestion. Above all, the wrong-person cases: a family sharing a
+phone, two people with one name, an agent typing the agency's number, a spelling confirmed once."""
 
 from __future__ import annotations
 
@@ -12,13 +16,29 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import client_links, clients, sales
-from app.models import Client, SaleClient, SaleVersion
+from app.models import AgencyDetails, Client, SaleClient, SaleClientEvent, SaleVersion
 from tests.client_support import NOW, P1, P2, P3, REASON, TODAY, Office, sale_data
 
 
 @pytest.fixture
 def w(session: Session) -> Office:
     return Office(session)
+
+
+def waits(w: Office, sale: int) -> tuple[str, int | None]:
+    link = w.link(sale)
+    assert link.client_id is None
+    return link.status, link.suggested_client_id
+
+
+def confirm(w: Office, sale: int, client: Client, **kw: Any) -> None:
+    """The accountant attaches the sale to ``client`` from the page."""
+    link = w.link(sale)
+    clients.attach_sale(
+        w.db, w.accountant, sale, client.id, seen_version=link.sale_version,
+        seen_client=link.client_id, now=NOW, **kw,
+    )  # fmt: skip
+    w.db.commit()
 
 
 # --- matching ---------------------------------------------------------------------------------
@@ -39,62 +59,140 @@ def test_codes_run_on_from_month_to_month(w: Office) -> None:
     assert [c.code for c in w.clients()] == ["CU2612-0001", "CU2701-0002"]
 
 
-def test_the_phone_decides_first_whatever_the_name(w: Office) -> None:
-    assert w.found("Alpha", P1).id == w.found("Autre Nom", P1).id
-    assert len(w.clients()) == 1
+def test_the_same_name_and_phone_in_another_case_or_spacing_is_the_same_client(w: Office) -> None:
+    assert w.found("Alpha Un", P1).id == w.found("  ALPHA   un ", P1).id
+    assert w.found("Beta").id == w.found("beta").id  # no phone on either side
 
 
-def test_the_same_name_in_another_case_or_spacing_is_the_same_client(w: Office) -> None:
-    assert w.found("Alpha Beta").id == w.found(" ALPHA  beta ").id
+def test_a_family_sharing_a_phone_is_never_mixed_up(w: Office) -> None:
+    father = w.found("Alpha Pere", P1)
+    son = w.swept("Alpha Fils", P1)
+    assert waits(w, son) == ("same_phone", father.id)
+    assert [c.name for c in w.clients()] == ["Alpha Pere"]  # nobody new, nobody renamed
+    assert w.client(father.id).phone == P1
 
 
-def test_a_sale_without_a_phone_goes_to_the_only_client_of_that_name(w: Office) -> None:
-    assert w.found("Alpha", P1).id == w.found("Alpha").id
+def test_a_spelling_confirmed_once_is_recognised_next_time(w: Office) -> None:
+    esma = w.found("ESMA", P1)
+    first = w.swept("ESMAA", P1)
+    assert waits(w, first) == ("same_phone", esma.id)
+    confirm(w, first, esma)
+    assert w.client_of(first) == esma and w.client(esma.id).name == "ESMA"  # the record stays
+    again = w.swept("esmaa", P1)
+    assert w.client_of(again) == esma and w.link(again).chosen_by_user_id is None
+    elsewhere = w.swept("ESMAA", P2)  # the same spelling with another phone: somebody else
+    assert w.client_of(elsewhere) != esma
 
 
-def test_a_sale_with_a_phone_gives_it_to_the_client_that_had_none(w: Office) -> None:
-    first = w.found("Alpha")
-    second = w.found("Alpha", P1)
-    assert first.id == second.id and second.phone == P1
+def test_waiting_sales_of_the_same_pair_follow_a_confirmation(w: Office) -> None:
+    esma = w.found("ESMA", P1)
+    one, two = w.swept("ESMAA", P1), w.swept("ESMAA", P1)
+    other = w.swept("ESMAH", P1)
+    confirm(w, one, esma)
+    assert w.sweep() == 0
+    assert w.client_of(two) == esma
+    assert waits(w, other) == ("same_phone", esma.id)  # another spelling: confirmed apart
 
 
-def test_the_same_name_with_another_phone_is_left_to_the_accountant(w: Office) -> None:
-    w.found("Alpha", P1)
-    sale = w.swept("Alpha", P2)
-    assert (w.link(sale).status, w.client_of(sale)) == ("ambiguous", None)
-    assert len(w.clients()) == 1
+def test_two_people_with_one_name_and_no_phone_are_one_client(w: Office) -> None:
+    assert w.found("Ali Synth").id == w.found("ALI SYNTH").id
+
+
+def test_a_phone_on_one_side_only_is_left_to_the_accountant(w: Office) -> None:
+    ali = w.found("Ali Synth")
+    with_phone = w.swept("Ali Synth", P1)
+    assert waits(w, with_phone) == ("same_name", ali.id)
+    assert w.client(ali.id).phone is None  # the matching never writes a phone
+    known = w.found("Beta", P2)
+    without = w.swept("Beta")
+    assert waits(w, without) == ("same_name", known.id)
+    other_phone = w.swept("Beta", P3)
+    assert waits(w, other_phone) == ("same_name", known.id)
 
 
 def test_a_name_that_several_clients_have_is_left_to_the_accountant(w: Office) -> None:
-    w.found("Alpha", P1)
-    other = w.swept("Alpha", P2)
-    clients.attach_sale_to_new(
-        w.db, w.accountant, other, name="Alpha", phone=P2, request_key="k" * 24,
+    w.found("Ali Synth", P1)
+    sale = w.swept("Ali Synth", P2)  # same name, other phone: waits; a person makes another one
+    assert waits(w, sale)[0] == "same_name"
+    second = clients.attach_sale_to_new(
+        w.db, w.accountant, sale, name="Ali Synth", phone=P2, request_key="k" * 24,
         seen_version=1, seen_client=None, now=NOW,
     )  # fmt: skip
     w.db.commit()
-    sale = w.swept("Alpha")
-    assert (w.link(sale).status, w.client_of(sale)) == ("ambiguous", None)
+    assert second.phone == P2
+    assert waits(w, w.swept("Ali Synth")) == ("ambiguous", None)
 
 
-@pytest.mark.parametrize("name", [None, "CLIENT", " client "])
-def test_client_without_a_phone_is_nobody(w: Office, name: str | None) -> None:
+@pytest.mark.parametrize(
+    "name", [None, "CLIENT", "client", "Client Direct", "PASSAGER", "X", "x.", "-", "123"]
+)
+def test_a_placeholder_without_a_phone_is_nobody(w: Office, name: str | None) -> None:
     sale = w.swept(name)
-    assert w.link(sale).status == "no_name" and w.clients() == []
+    assert waits(w, sale) == ("no_name", None) and w.clients() == []
 
 
-def test_client_with_a_phone_counts_by_the_phone_alone(w: Office) -> None:
-    first, second = w.found("CLIENT", P1), w.found("CLIENT", P2)
-    assert first.id != second.id
-    assert w.link(w.swept("CLIENT")).status == "no_name"
-    named = w.found("Alpha", P1)  # the same phone, with a name at last
-    assert (named.id, named.name) == (first.id, "Alpha")
+def test_a_placeholder_with_a_phone_waits_and_creates_or_renames_nobody(w: Office) -> None:
+    alpha = w.found("Alpha", P1)
+    known = w.swept("CLIENT", P1)
+    assert waits(w, known) == ("no_name", alpha.id)
+    unknown = w.swept("PASSAGER", P3)
+    assert waits(w, unknown) == ("no_name", None)
+    assert [c.name for c in w.clients()] == ["Alpha"]
+
+
+def test_the_agencys_own_numbers_identify_nobody(w: Office) -> None:
+    w.db.add(
+        AgencyDetails(
+            agency_id=w.agency_id, phones="45 25 00 01 / +33 6 12 34 56 78",
+            updated_by_user_id=w.manager.id,
+        )
+    )  # fmt: skip
+    w.db.commit()
+    for number in (w.manager.phone, w.staff.phone, "+22245250001", "+33612345678"):
+        first = w.found(f"Alpha {number[-4:]}", number)
+        assert first.phone is None  # the agency's number is not given to a client
+        other = w.swept(f"Beta {number[-4:]}", number)
+        assert w.link(other).status == "linked" and w.client_of(other) != first
+
+
+def test_a_person_cannot_give_a_client_the_agencys_number(w: Office) -> None:
+    client = w.found("Alpha")
+    with pytest.raises(clients.ClientError, match="agence"):
+        clients.edit_client(w.db, w.manager, client.id, name="Alpha", phone=w.staff.phone, now=NOW)
 
 
 def test_a_partner_sale_has_no_client(w: Office) -> None:
     sale = w.save(w.partner_data())
     assert w.sweep() == 0
     assert w.link(sale).status == "not_direct" and w.clients() == []
+
+
+def test_every_change_of_a_link_is_in_the_history(w: Office) -> None:
+    esma = w.found("ESMA", P1)
+    sale = w.swept("ESMAA", P1)
+    confirm(w, sale, esma)
+    w.edit(sale, w.partner_data())
+    assert w.sweep() == 0
+    rows = w.db.scalars(
+        select(SaleClientEvent).where(SaleClientEvent.sale_id == sale).order_by(SaleClientEvent.id)
+    ).all()
+    seen = [(r.status, r.client_id, r.from_client_id, r.reason, r.by_user_id) for r in rows]
+    assert seen == [
+        ("same_phone", None, None, "first", None),
+        ("linked", esma.id, None, "attached", w.accountant.id),
+        ("not_direct", None, esma.id, "sale_changed", None),
+    ]
+
+
+def test_a_link_that_may_not_change_stays(w: Office, monkeypatch: pytest.MonkeyPatch) -> None:
+    sale = w.swept("Alpha", P1)
+    client = w.client_of(sale)
+    other = w.found("Beta", P2)
+    monkeypatch.setattr(client_links, "may_change_client", lambda *_a: False)
+    w.edit(sale, w.partner_data())
+    assert w.sweep() == 0 and w.client_of(sale) == client
+    with pytest.raises(clients.ClientConflict):
+        confirm(w, sale, other)
 
 
 def test_another_agency_is_another_world(session: Session) -> None:
@@ -222,31 +320,27 @@ def test_a_typo_corrected_on_its_only_sale_corrects_the_client(w: Office) -> Non
     assert w.link(sale).client_id == client.id
 
 
-def test_a_sale_renamed_to_somebody_known_goes_to_them(w: Office) -> None:
+def test_a_corrected_sale_that_goes_to_somebody_else_leaves_no_phone_behind(w: Office) -> None:
     known = w.found("Beta", P2)
-    sale = w.swept("Alpha")
-    w.edit(sale, sale_data("beta"))
+    sale = w.swept("Alfa", P1)
+    empty = w.client_of(sale)
+    assert empty is not None
+    w.edit(sale, sale_data("Beta", P2))
     assert w.sweep() == 0
-    assert w.link(sale).client_id == known.id
+    assert w.client_of(sale) == known
+    assert w.client(empty.id).phone is None  # M1: P1 no longer points at an empty client
+    newcomer = w.swept("Gamma", P1)
+    assert w.link(newcomer).status == "linked" and w.client_of(newcomer) != empty
 
 
 def test_a_client_with_other_sales_keeps_its_name(w: Office) -> None:
-    w.swept("Alpha", P1)
-    sale = w.swept("Alpha", P1)
-    w.edit(sale, sale_data("Gamma", P3))
+    first = w.swept("Alpha")
+    second = w.swept("Alpha")
+    client = w.client_of(first)
+    w.edit(second, sale_data("Alphonse"))
     assert w.sweep() == 0
-    assert [(c.name, c.phone) for c in w.clients()] == [("Alpha", P1), ("Gamma", P3)]
-    client = w.client_of(sale)
-    assert client is not None and client.name == "Gamma"
-
-
-def test_dropping_the_phone_keeps_the_client(w: Office) -> None:
-    sale = w.swept("Alpha", P1)
-    client = w.client_of(sale)
-    w.edit(sale, sale_data("Alpha"))
-    assert w.sweep() == 0
-    assert client is not None and w.link(sale).client_id == client.id
-    assert w.client(client.id).phone == P1
+    assert client is not None and w.client(client.id).name == "Alpha"
+    assert w.client_of(second) != client
 
 
 def test_losing_the_name_detaches_the_sale(w: Office) -> None:
@@ -277,31 +371,61 @@ def test_a_void_takes_the_sale_off_the_lists(w: Office) -> None:
     assert clients.client_row(w.db, w.manager, client.id).sale_count == 0
 
 
-def test_a_persons_choice_survives_edits_but_not_a_partner_sale(w: Office) -> None:
+def test_a_persons_choice_does_not_survive_a_new_name_or_phone(w: Office) -> None:
     target = w.found("Beta", P2)
     sale = w.swept("Alpha", P1)
     before = w.client_of(sale)
     assert before is not None
-    clients.attach_sale(
-        w.db, w.accountant, sale, target.id, seen_version=1, seen_client=before.id, now=NOW
-    )
-    w.db.commit()
-    w.edit(sale, sale_data("Gamma", P3))
+    confirm(w, sale, target)
+    w.edit(sale, sale_data("Alpha", P1, pb="25000"))  # a price: the choice stays
+    assert w.sweep() == 0 and w.link(sale).chosen_by_user_id == w.accountant.id
+    w.edit(sale, sale_data("Gamma", P3))  # M3: waits, the former client suggested
     assert w.sweep() == 0
-    link = w.link(sale)
-    assert (link.client_id, link.chosen_by_user_id) == (target.id, w.accountant.id)
+    assert waits(w, sale) == ("changed", target.id)
+    w.edit(sale, sale_data("Gamma", P3, pb="26000"))
+    assert w.sweep() == 0 and waits(w, sale) == ("changed", target.id)  # still for a person
     w.edit(sale, w.partner_data())
-    assert w.sweep() == 0
-    w.edit(sale, sale_data("Gamma", P3))
-    assert w.sweep() == 0
-    link = w.link(sale)
-    assert link.client_id != target.id and link.chosen_by_user_id is None
+    assert w.sweep() == 0 and w.link(sale).status == "not_direct"
 
 
 def test_a_merged_client_is_still_found_by_its_name_and_phone(w: Office) -> None:
-    keep, gone = w.found("Alpha", P1), w.found("Alfa", P2)
-    clients.merge_clients(w.db, w.manager, keep_id=keep.id, merge_id=gone.id, now=NOW)
+    gone = w.found("Alpha", P1)
+    kept = w.found("Beta", P2)
+    clients.merge_clients(w.db, w.manager, keep_id=kept.id, merge_id=gone.id, now=NOW)
     w.db.commit()
-    assert w.found("Alfa").id == keep.id
-    assert w.found("Autre", P2).id == keep.id
-    assert w.db.scalar(select(func.count()).select_from(Client)) == 2
+    assert w.client_of(w.swept("Alpha", P1)) == kept
+    assert waits(w, w.swept("Gamma", P1)) == ("same_phone", kept.id)
+
+
+def test_a_persons_correction_does_not_set_off_doubtful_links(w: Office) -> None:
+    ali = w.found("Ali Synth")
+    with_p1, with_p2 = w.swept("Ali Synth", P1), w.swept("Ali Synth", P2)
+    clients.edit_client(w.db, w.manager, ali.id, name="Ali Synth", phone=P1, now=NOW)
+    w.db.commit()
+    assert w.sweep() == 0
+    assert w.client_of(with_p1) == ali  # the same name and the same phone now
+    assert waits(w, with_p2) == ("same_name", ali.id)  # another phone: still for a person
+    nameless = w.swept("CLIENT", P1)
+    clients.edit_client(w.db, w.manager, ali.id, name="Ali Synth Bis", phone=P1, now=NOW)
+    w.db.commit()
+    assert w.sweep() == 0
+    assert waits(w, nameless) == ("no_name", ali.id)  # a placeholder still waits for a person
+    other = w.client_of(with_p2)  # nobody has its name any more: a client of its own
+    assert other is not None and other.id != ali.id and other.phone == P2
+
+
+def test_a_sale_that_raises_anything_does_not_break_the_page(
+    w: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad, good = w.sell("Alpha"), w.sell("Beta")
+    real = client_links._settle
+
+    def settle(db: Session, agency_id: int, version: SaleVersion, *rest: Any) -> None:
+        if version.sale_id == bad:
+            raise ValueError("a broken ticket")
+        real(db, agency_id, version, *rest)
+
+    monkeypatch.setattr(client_links, "_settle", settle)
+    assert w.sweep() == 0
+    assert w.link(bad).status == "failed" and w.client_of(good) is not None
+    assert clients.unattached_count(w.db, w.manager) == 1

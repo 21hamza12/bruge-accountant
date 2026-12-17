@@ -12,7 +12,10 @@ EXPAND-ONLY: three new tables, nothing existing is touched, so the previous rele
   the « nouveau client » form against a double click.
 * ``client_merges``: append-only, one row per client merged.
 * ``sale_clients``: the client of a sale, at most one row per sale, with the version of the sale
-  it was settled for. The append-only ``sale_versions`` are not touched.
+  it was settled for, what the sale said (name key, phone) and, while it waits, the client
+  suggested. The append-only ``sale_versions`` are not touched.
+* ``client_aliases``: a name and phone pair a person confirmed for a client.
+* ``sale_client_events``: append-only history of every change of a link (ids and a reason code).
 
 EXISTING SALES ARE NOT READ OR WRITTEN HERE. A sale with no ``sale_clients`` row is work to do:
 the application settles such sales in small batches, each in its own short transaction
@@ -21,11 +24,12 @@ The foreign keys take a brief SHARE ROW EXCLUSIVE lock on ``agencies``, ``users`
 the new tables are empty, so there is nothing to validate.
 
 A client keeps its identity: a BEFORE UPDATE trigger refuses a change of ``id``, ``agency_id``,
-``seq``, ``code`` or ``created_at``, and un-merging. No row of the three tables is ever deleted
-(Postgres: no DELETE policy or grant; SQLite: triggers).
+``seq``, ``code`` or ``created_at``, and un-merging, and a merge into a client that is itself merged. No row of these tables is ever deleted
+(Postgres: no DELETE policy or grant; SQLite: triggers). ``lock_timeout`` is 5 s: the
+foreign keys wait for no long transaction on ``sales``.
 
 Postgres: ENABLE and FORCE ROW LEVEL SECURITY; ``tenant_read`` and ``tenant_insert`` on each
-table, ``tenant_update`` on ``clients`` and ``sale_clients``. When APP_DB_ROLE names an existing
+table, ``tenant_update`` on ``clients``, ``sale_clients`` and ``client_aliases``. When APP_DB_ROLE names an existing
 role, the privileges of ``db_roles.GRANTS`` on these tables only are granted.
 
 THE DOWNGRADE IRREVERSIBLY DESTROYS the clients, the merges and every attachment made by hand;
@@ -53,45 +57,63 @@ log = logging.getLogger("alembic.runtime.migration")
 BIGINT_ID = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 NOW = sa.func.now()
 TENANT_ID = "app_current_agency_id()"
-TABLES = ("clients", "client_merges", "sale_clients")
-UPDATABLE = ("clients", "sale_clients")
+TABLES = ("clients", "client_merges", "sale_clients", "client_aliases", "sale_client_events")
+UPDATABLE = ("clients", "sale_clients", "client_aliases")
 PHONE_CHECK = (  # app.models.PHONE_E164_CHECK, frozen here
     "substr(phone, 1, 1) = '+' AND length(phone) BETWEEN 9 AND 16 "
     "AND substr(phone, 2, 1) <> '0' AND rtrim(substr(phone, 2), '0123456789') = ''"
 )
-STATUSES = "'linked', 'ambiguous', 'no_name', 'not_direct', 'failed'"
+STATUSES = (
+    "'linked', 'same_phone', 'same_name', 'ambiguous', 'changed', 'no_name', 'failed', 'not_direct'"
+)
+REASONS = "'first', 'sale_changed', 'retry', 'attached', 'attached_new', 'error'"
 INDEXES = {
     "ix_clients_agency_name_key": ("clients", ["agency_id", "name_key"]),
     "ix_clients_agency_phone": ("clients", ["agency_id", "phone"]),
     "ix_clients_agency_merged_into": ("clients", ["agency_id", "merged_into_id"]),
     "ix_sale_clients_agency_client": ("sale_clients", ["agency_id", "client_id"]),
-    "ix_sale_clients_agency_status": ("sale_clients", ["agency_id", "status"]),
+    "ix_sale_clients_agency_status": (
+        "sale_clients",
+        ["agency_id", "status", "suggested_client_id"],
+    ),
+    "ix_client_aliases_agency_client": ("client_aliases", ["agency_id", "client_id"]),
+    "ix_sale_client_events_agency_sale": ("sale_client_events", ["agency_id", "sale_id"]),
 }
 IDENTITY = ("id", "agency_id", "seq", "code", "created_at")
 IDENTITY_MESSAGE = "a client keeps its code, and a merged client stays merged"
 _UNMERGED = "(OLD.merged_into_id IS NOT NULL AND NEW.merged_into_id IS NULL)"
+_INTO_MERGED = (  # the target of a merge is itself merged: a chain
+    "(NEW.merged_into_id IS NOT NULL AND EXISTS (SELECT 1 FROM clients AS t "
+    "WHERE t.agency_id = NEW.agency_id AND t.id = NEW.merged_into_id "
+    "AND t.merged_into_id IS NOT NULL))"
+)
 _SQLITE_CHANGED = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in IDENTITY)
 _PG_CHANGED = " OR ".join(f"NEW.{c} IS DISTINCT FROM OLD.{c}" for c in IDENTITY)
-SQLITE_TRIGGERS = {
-    f"trg_{table}_no_delete": (
-        f"BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is never deleted'); END"
-    )
-    for table in TABLES
-} | {
-    "trg_client_merges_no_update": (
-        "BEFORE UPDATE ON client_merges BEGIN "
-        "SELECT RAISE(ABORT, 'client_merges is append-only'); END"
-    ),
-    "trg_clients_identity": (
-        f"BEFORE UPDATE ON clients WHEN {_SQLITE_CHANGED} OR {_UNMERGED} BEGIN "
-        f"SELECT RAISE(ABORT, '{IDENTITY_MESSAGE}'); END"
-    ),
-}
+SQLITE_TRIGGERS = (
+    {
+        f"trg_{table}_no_delete": (
+            f"BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is never deleted'); END"
+        )
+        for table in TABLES
+    }
+    | {
+        f"trg_{table}_no_update": (
+            f"BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END"
+        )
+        for table in ("client_merges", "sale_client_events")
+    }
+    | {
+        "trg_clients_identity": (
+            f"BEFORE UPDATE ON clients WHEN {_SQLITE_CHANGED} OR {_UNMERGED} OR {_INTO_MERGED} BEGIN "
+            f"SELECT RAISE(ABORT, '{IDENTITY_MESSAGE}'); END"
+        ),
+    }
+)
 PG_FUNCTION = f"""
 CREATE FUNCTION clients_keep_identity() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-    IF {_PG_CHANGED} OR {_UNMERGED} THEN
+    IF {_PG_CHANGED} OR {_UNMERGED} OR {_INTO_MERGED} THEN
         RAISE EXCEPTION '{IDENTITY_MESSAGE}' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
@@ -193,16 +215,71 @@ def _create_links() -> None:
         sa.Column("status", sa.String(length=12), nullable=False),
         sa.Column("sale_version", sa.Integer(), nullable=False),
         sa.Column("chosen_by_user_id", BIGINT_ID, nullable=True),
+        sa.Column("suggested_client_id", BIGINT_ID, nullable=True),
+        sa.Column("name_key", sa.String(length=480), nullable=True),
+        sa.Column("phone", sa.String(length=20), nullable=True),
         _stamp("updated_at"),
         _check(t, "status", f"status IN ({STATUSES})"),
         _check(t, "client_iff_linked", "(status = 'linked') = (client_id IS NOT NULL)"),
         _check(t, "chosen_is_linked", "chosen_by_user_id IS NULL OR status = 'linked'"),
         _check(t, "sale_version_nonneg", "sale_version >= 0"),
+        _check(t, "suggestion_is_waiting", "suggested_client_id IS NULL OR status <> 'linked'"),
+        _check(t, "phone_e164", f"phone IS NULL OR ({PHONE_CHECK})"),
         _agency_fk(t),
         _composite_fk("fk_sale_clients_agency_sale", "sale_id", "sales"),
         _composite_fk("fk_sale_clients_agency_client", "client_id", "clients"),
         _composite_fk("fk_sale_clients_agency_chosen_by", "chosen_by_user_id", "users"),
+        _composite_fk("fk_sale_clients_agency_suggested", "suggested_client_id", "clients"),
         sa.PrimaryKeyConstraint("agency_id", "sale_id", name=op.f("pk_sale_clients")),
+    )
+
+
+def _create_aliases() -> None:
+    t = "client_aliases"
+    op.create_table(
+        t,
+        sa.Column("id", BIGINT_ID, nullable=False),
+        sa.Column("agency_id", sa.Integer(), nullable=False),
+        sa.Column("client_id", BIGINT_ID, nullable=False),
+        sa.Column("name_key", sa.String(length=480), nullable=False),
+        sa.Column("phone", sa.String(length=20), nullable=False),
+        sa.Column("confirmed_by_user_id", BIGINT_ID, nullable=False),
+        _stamp("created_at"),
+        _stamp("updated_at"),
+        _check(t, "name_key_nonempty", "name_key <> ''"),
+        _check(t, "phone_e164", PHONE_CHECK),
+        _agency_fk(t),
+        _composite_fk("fk_client_aliases_agency_client", "client_id", "clients"),
+        _composite_fk("fk_client_aliases_agency_confirmed_by", "confirmed_by_user_id", "users"),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_client_aliases")),
+        sa.UniqueConstraint(
+            "agency_id", "name_key", "phone", name=op.f("uq_client_aliases_agency_pair")
+        ),
+    )
+
+
+def _create_events() -> None:
+    t = "sale_client_events"
+    op.create_table(
+        t,
+        sa.Column("id", BIGINT_ID, nullable=False),
+        sa.Column("agency_id", sa.Integer(), nullable=False),
+        sa.Column("sale_id", BIGINT_ID, nullable=False),
+        sa.Column("sale_version", sa.Integer(), nullable=False),
+        sa.Column("status", sa.String(length=12), nullable=False),
+        sa.Column("client_id", BIGINT_ID, nullable=True),
+        sa.Column("from_client_id", BIGINT_ID, nullable=True),
+        sa.Column("reason", sa.String(length=16), nullable=False),
+        sa.Column("by_user_id", BIGINT_ID, nullable=True),
+        _stamp("created_at"),
+        _check(t, "status", f"status IN ({STATUSES})"),
+        _check(t, "reason", f"reason IN ({REASONS})"),
+        _agency_fk(t),
+        _composite_fk("fk_sale_client_events_agency_sale", "sale_id", "sales"),
+        _composite_fk("fk_sale_client_events_agency_client", "client_id", "clients"),
+        _composite_fk("fk_sale_client_events_agency_from", "from_client_id", "clients"),
+        _composite_fk("fk_sale_client_events_agency_by", "by_user_id", "users"),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_sale_client_events")),
     )
 
 
@@ -210,6 +287,8 @@ def _create_tables() -> None:
     _create_clients()
     _create_merges()
     _create_links()
+    _create_aliases()
+    _create_events()
     for name, (table, columns) in INDEXES.items():
         op.create_index(name, table, columns)
     active_phone = sa.and_(sa.column("phone").is_not(None), sa.column("merged_into_id").is_(None))
@@ -261,6 +340,8 @@ def upgrade() -> None:
         role = db_roles.configured_role(
             bind, os.environ.get(ROLE_ENV_VAR, ""), must_exist=True
         )  # fail before any DDL on a bad name
+    if bind.dialect.name == "postgresql":
+        op.execute("SET LOCAL lock_timeout = '5s'")  # never queue behind a long transaction
     _create_tables()
     if bind.dialect.name != "postgresql":
         for name, body in SQLITE_TRIGGERS.items():

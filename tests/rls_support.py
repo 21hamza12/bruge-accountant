@@ -17,6 +17,7 @@ from app.models import (
     AuditEvent,
     ChatMessage,
     Client,
+    ClientAlias,
     ClientMerge,
     ComparisonFlag,
     ComparisonRun,
@@ -33,6 +34,7 @@ from app.models import (
     ReportDay,
     Sale,
     SaleClient,
+    SaleClientEvent,
     SaleTicket,
     SaleVersion,
     StaffSignLink,
@@ -374,6 +376,18 @@ def _seed_clients(s: Session, agency_id: int, user_id: int, sale_id: int) -> tup
             agency_id=agency_id, sale_id=sale_id, client_id=kept.id, status="linked", sale_version=1
         )
     )
+    s.add(
+        ClientAlias(
+            agency_id=agency_id, client_id=kept.id, name_key="client un bis",
+            phone="+22230009999", confirmed_by_user_id=user_id,
+        )
+    )  # fmt: skip
+    s.add(
+        SaleClientEvent(
+            agency_id=agency_id, sale_id=sale_id, sale_version=1, status="linked",
+            client_id=kept.id, reason="first",
+        )
+    )  # fmt: skip
     s.commit()
     return kept.id, merged.id
 

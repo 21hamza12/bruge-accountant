@@ -1706,11 +1706,23 @@ class AgencyDetails(Base):
 # --- Phase G1: clients (migration 0021) -----------------------------------------------------
 
 LINK_LINKED = "linked"  # the sale belongs to ``client_id``
-LINK_AMBIGUOUS = "ambiguous"  # several clients fit, or the same name with another phone
-LINK_NO_NAME = "no_name"  # « CLIENT » without a phone (decision 25)
-LINK_NOT_DIRECT = "not_direct"  # a partner sale: it belongs to the partner's account
+# Waiting in « Ventes sans client », with ``suggested_client_id`` where there is one:
+LINK_SAME_PHONE = "same_phone"  # the phone is a client's, the name is not
+LINK_SAME_NAME = "same_name"  # one client has the name, and a phone is on one side or the other
+LINK_AMBIGUOUS = "ambiguous"  # several clients fit
+LINK_CHANGED = "changed"  # a person had chosen its client, then the sale's name or phone changed
+LINK_NO_NAME = "no_name"  # « CLIENT » or another placeholder (decision 25)
 LINK_FAILED = "failed"  # the matching raised an error: shown to the accountant, never lost
-LINK_STATUSES = (LINK_LINKED, LINK_AMBIGUOUS, LINK_NO_NAME, LINK_NOT_DIRECT, LINK_FAILED)
+LINK_NOT_DIRECT = "not_direct"  # a partner sale: it belongs to the partner's account
+LINK_STATUSES = (
+    LINK_LINKED, LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS, LINK_CHANGED, LINK_NO_NAME,
+    LINK_FAILED, LINK_NOT_DIRECT,
+)  # fmt: skip
+LINK_WAITING = (
+    LINK_SAME_PHONE, LINK_SAME_NAME, LINK_AMBIGUOUS, LINK_CHANGED, LINK_NO_NAME, LINK_FAILED,
+)  # fmt: skip
+# Why a link changed (``sale_client_events.reason``).
+LINK_REASONS = ("first", "sale_changed", "retry", "attached", "attached_new", "error")
 MAX_CLIENT_NAME = 120
 MAX_CLIENT_KEY = 480  # NFKC + casefold can expand a name
 
@@ -1868,9 +1880,19 @@ class SaleClient(Base):
         CheckConstraint(_in_list("status", LINK_STATUSES), name="status"),
         CheckConstraint("(status = 'linked') = (client_id IS NOT NULL)", name="client_iff_linked"),
         CheckConstraint("chosen_by_user_id IS NULL OR status = 'linked'", name="chosen_is_linked"),
+        ForeignKeyConstraint(
+            ["agency_id", "suggested_client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_sale_clients_agency_suggested",
+            ondelete="RESTRICT",
+        ),
         CheckConstraint("sale_version >= 0", name="sale_version_nonneg"),
+        CheckConstraint(
+            "suggested_client_id IS NULL OR status <> 'linked'", name="suggestion_is_waiting"
+        ),
+        CheckConstraint(f"phone IS NULL OR ({PHONE_E164_CHECK})", name="phone_e164"),
         Index("ix_sale_clients_agency_client", "agency_id", "client_id"),
-        Index("ix_sale_clients_agency_status", "agency_id", "status"),
+        Index("ix_sale_clients_agency_status", "agency_id", "status", "suggested_client_id"),
     )
 
     agency_id: Mapped[int] = mapped_column(
@@ -1881,6 +1903,99 @@ class SaleClient(Base):
     status: Mapped[str] = mapped_column(String(12))
     sale_version: Mapped[int] = mapped_column(Integer)
     chosen_by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+    suggested_client_id: Mapped[int | None] = mapped_column(BigIntType)
+    # What the sale said when the row was settled: its name key and its phone (as typed, E.164).
+    name_key: Mapped[str | None] = mapped_column(String(MAX_CLIENT_KEY))
+    phone: Mapped[str | None] = mapped_column(String(20))
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
+    )
+
+
+class ClientAlias(Base):
+    """A name and phone pair a person confirmed for a client (« ESMAA » with the phone of
+    « ESMA »): the next sale with exactly that pair goes to the client by itself. Read through
+    ``Client.merged_into_id``. Never deleted; ``client_id`` moves when a person attaches the same
+    pair to another client."""
+
+    __tablename__ = "client_aliases"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "name_key", "phone", name="uq_client_aliases_agency_pair"),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_aliases_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "confirmed_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_aliases_agency_confirmed_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("name_key <> ''", name="name_key_nonempty"),
+        CheckConstraint(PHONE_E164_CHECK, name="phone_e164"),
+        Index("ix_client_aliases_agency_client", "agency_id", "client_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    client_id: Mapped[int] = mapped_column(BigIntType)
+    name_key: Mapped[str] = mapped_column(String(MAX_CLIENT_KEY))
+    phone: Mapped[str] = mapped_column(String(20))
+    confirmed_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
+    )
+
+
+class SaleClientEvent(Base):
+    """Append-only history of the links: every change of a sale's status or client, why
+    (``reason``), by whom (``by_user_id`` NULL = the automatic matching), when. Ids only."""
+
+    __tablename__ = "sale_client_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sales.agency_id", "sales.id"],
+            name="fk_sale_client_events_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_sale_client_events_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "from_client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_sale_client_events_agency_from",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_sale_client_events_agency_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in_list("status", LINK_STATUSES), name="status"),
+        CheckConstraint(_in_list("reason", LINK_REASONS), name="reason"),
+        Index("ix_sale_client_events_agency_sale", "agency_id", "sale_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    sale_id: Mapped[int] = mapped_column(BigIntType)
+    sale_version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(12))
+    client_id: Mapped[int | None] = mapped_column(BigIntType)
+    from_client_id: Mapped[int | None] = mapped_column(BigIntType)
+    reason: Mapped[str] = mapped_column(String(16))
+    by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
     )

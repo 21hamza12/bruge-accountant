@@ -127,6 +127,16 @@ def test_given_back_at_the_counter_beyond_what_is_no_longer_due_is_owed_again() 
     assert found is not None and found.counter_excess == D("3000") and found.remaining == D(3000)
 
 
+def test_given_back_at_the_counter_on_a_sale_now_on_credit_is_owed_back() -> None:
+    """The review's case: 7 000 went back at the counter, then the sale was switched to
+    « Crédit »: it says nothing was paid at the counter, so the client owes 7 000 + 7 000."""
+    now_credit = (SaleItem(C, day(3), D("7000"), True, counter_received=D(7000)),)
+    refund = RefundItem(refund_id=1, day=day(4), amount=D("7000"), at_counter=True, sale_id=C)
+    acc = compute_account(now_credit, (), (refund,))
+    assert acc.balance == D("14000.00")
+    assert [x.kind for x in acc.lines] == [KIND_SALE, KIND_REFUND]
+
+
 def test_what_may_be_given_back_at_the_counter() -> None:
     cash = SaleItem(C, day(3), D("7000"), False, counter_received=D(7000))
     assert counter_room(cash, D(0)) == 0  # nothing is no longer due: correct the P.B first
@@ -384,8 +394,11 @@ def test_property_given_back_at_the_counter_never_exceeds_what_was_received(seed
         # what the agency keeps for the sale is what it received minus what went back
         assert found.at_sale == min(kept, item.received_at_counter - given)
         assert found.remaining == found.counter_excess
+    elif item.counted:  # on « Crédit »: what went back at the counter is all owed back
+        assert found.at_sale == 0 and found.counter_excess == given
+        assert acc.balance == item.pb + given
     else:
-        assert found.at_sale == 0 and found.counter_excess == 0
+        assert found.at_sale == 0 and found.counter_excess == 0 and acc.balance == 0
 
 
 @pytest.mark.parametrize("seed", range(300))

@@ -12,7 +12,9 @@
   was really received on that sale and is no longer due (``counter_room``): the highest P.B the
   sale had while paid at the counter (``SaleItem.counter_received``) minus its current P.B. Any
   part beyond that (the P.B was raised again after the money went back) is owed by the client:
-  it is taken off what was paid at the sale (``Line.counter_excess``). It is shown on that sale.
+  it is taken off what was paid at the sale (``Line.counter_excess``). On a sale switched to
+  « Crédit » since, all of it is owed back, like a refund from the credit (a refund line). It
+  is shown on that sale.
 
 **What may be given back** (checked when it is asked and again when the manager approves):
 
@@ -249,6 +251,7 @@ def _lines(
         if r.counted and r.at_counter and r.sale_id is not None:
             given[r.sale_id] = given.get(r.sale_id, ZERO) + r.amount
     lines: list[_Open] = []
+    on_credit: set[int] = set()
     for s in sale_rows:
         if _money(s.pb, "a sale's P.B") < 0:
             raise ValueError("a sale's P.B cannot be negative")
@@ -257,10 +260,16 @@ def _lines(
         at_sale = s.kept_at_counter
         back = given.get(s.sale_id, ZERO)
         # Given back beyond what was received and is no longer due: the client owes it again.
-        excess = min(at_sale, max(ZERO, back - (s.received_at_counter - at_sale)))
+        taken = min(at_sale, max(ZERO, back - (s.received_at_counter - at_sale)))
+        excess = taken
+        if s.counted and s.on_credit:
+            # On « Crédit » nothing was paid at the counter: all of it is owed back, as a
+            # refund from the credit is (a line of its own, below).
+            on_credit.add(s.sale_id)
+            excess = back
         lines.append(
             _Open(
-                KIND_SALE, s.sale_id, s.day, s.pb, at_sale - excess, s.counted,
+                KIND_SALE, s.sale_id, s.day, s.pb, at_sale - taken, s.counted,
                 counter=back, excess=excess, provisional=s.provisional,
             )
         )  # fmt: skip
@@ -268,7 +277,7 @@ def _lines(
         amount = _positive(o.amount, "an opening line")
         lines.append(_Open(KIND_OPENING, o.opening_id, o.day, amount, ZERO, True))
     for r in refund_rows:
-        if r.counted and not r.at_counter:
+        if r.counted and (not r.at_counter or r.sale_id in on_credit):
             lines.append(_Open(KIND_REFUND, r.refund_id, r.day, r.amount, ZERO, True))
     lines.sort(key=lambda x: x.order)
     return lines, refund_rows

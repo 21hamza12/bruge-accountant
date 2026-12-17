@@ -149,6 +149,17 @@ def test_cash_given_back_beyond_what_is_due_is_owed_again_when_the_price_goes_ba
     assert acc.balance == D("4000.00") and line is not None and line.counter_excess == D("4000")
 
 
+def test_cash_given_back_then_the_sale_switched_to_credit_is_owed_back(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="7000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("3000"))
+    office.sweep()
+    refund(office, cid, "4000", who=office.manager, sale_id=a)
+    office.edit(a, sale_data("Alpha Client", P1, pb="3000", payment_method="credit"))
+    office.sweep()
+    assert account(office, cid).balance == D("7000.00")  # 3 000 on credit + 4 000 given back
+
+
 def test_a_counter_refund_on_a_voided_or_partner_sale_is_refused(office: Office) -> None:
     """The rule gives what was received (nothing is kept any more), but the sale is no longer
     on the client's account: it is refused here, and so is one waiting since before."""

@@ -331,7 +331,8 @@ the G2 cases of `tests/test_rls.py`.
     back up, what went back beyond that is owed again (`Line.counter_excess`, taken off what
     was paid at the sale). A sale on « Crédit » gives nothing back at the counter (it says
     nothing was paid there: its whole P.B is owed; cash it really got belongs on the account as
-    a payment, and then it is credit). A sale whose price waits gives nothing. A **voided** sale
+    a payment, and then it is credit); money that went back at the counter before it was
+    switched to « Crédit » is owed back like a refund from the credit (a refund line). A sale whose price waits gives nothing. A **voided** sale
     or one that **became a partner sale**: the rule gives everything received (nothing is kept
     any more), but the sale is no longer on the client's account, so it is refused there, and a
     refund waiting on it is refused at approval (for the owner: see below).
@@ -381,8 +382,7 @@ the G2 cases of `tests/test_rls.py`.
   excess first pays other unpaid sales; decision 31 leaves a sale holding a cancelled ticket out
   of the balance and blocks giving credit back meanwhile. To decide: cash received at the
   counter on a sale later **voided** cannot be recorded as given back here (the sale is no
-  longer on the account); and a counter refund already counted on a sale later switched to
-  « Crédit » stays a record (the client owes the whole P.B on credit).
+  longer on the account).
 
 Only Postgres on GitHub can verify: RLS and grants on the five tables, the plpgsql triggers, six
 payments recorded at once getting 1 to 6, a double click racing itself, an agent's edit

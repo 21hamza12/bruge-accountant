@@ -214,8 +214,8 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   - **une vente payée au comptoir** : corrigez d'abord son P.B (billets annulés), puis rendez la
     différence. On rend au plus le plus haut P.B payé au comptoir moins le P.B actuel, moins ce
     qui a déjà été rendu ou attend le gérant ; le formulaire affiche ce qui reste. Cela ne change
-    pas le solde. Si le P.B remonte ensuite, ce qui a été rendu en trop redevient dû par le
-    client. Rien pour une vente à crédit, annulée ou passée en vente partenaire.
+    pas le solde. Si le P.B remonte ensuite, ou si la vente passe à « Crédit », ce qui a été
+    rendu en trop redevient dû par le client. Rien pour une vente à crédit, annulée ou passée en vente partenaire.
 - **Annuler ce paiement** : pour un paiement enregistré par erreur, avec un motif. Le paiement
   n'est ni modifié ni effacé ; il est marqué annulé. Si son argent a déjà été rendu au client, la
   page dit combien le client devra une fois l'annulation comptée.

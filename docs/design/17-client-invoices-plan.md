@@ -2,7 +2,7 @@
 
 Status: **started** (17 Dec 2026, owner: "start phases G and H"). Builds on
 [06-partners-and-invoices.md](06-partners-and-invoices.md) §3–4 and replaces the old invoicing
-software (decision 20). Partners are not concerned: they stay on their running account (phase F).
+software (decision 20). Partners stay on their running account (phase F); only the look of their Excel changes (G0).
 
 ## 1. What the old documents show
 
@@ -23,8 +23,10 @@ Read from the two PDFs in `intake/invoices/` (never committed):
    is made **on demand**, for **one client**, from the tickets the accountant **picks**.
 2. **Payments** are recorded by the **accountant and the manager** only.
 3. **Numbering:** a **new series**, with a prefix that cannot be confused with the old `IN…`.
-4. An example invoice is to be supplied by the owner: it decides the layout and the details of the
-   creation screen (G3).
+4. **The two kinds of invoice** (17 Dec, same day): a direct client gets the documents of §1, which
+   the owner sent again as the model; an **agency** that books through Bruge gets the **Excel sheet**
+   ("their invoice is the one that is an excel sheet"), the BADI layout of
+   [04-findings-first-files.md](04-findings-first-files.md) §3.
 
 ## 3. The rules
 
@@ -76,6 +78,7 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 |---|---|---|
 | **G1** | Clients: records, matching from the sales, the list « Clients », one client's sales, attach and merge | – |
 | **G2** | The account: payments, oldest first or chosen, reversals, balance | – |
-| **G3** | Invoices: pick a client, pick the tickets, create, print, credit note | the example invoice |
+| **G3** | Invoices: pick a client, pick the tickets, create, print, credit note | – |
 | **G4** | « Factures impayées », « Situation de client », due-soon and overdue alerts, prepared reminders, chat lookups | – |
+| **G0** | The agencies' Excel invoice in the layout they know: one tab per month, the two halves side by side, the same columns, the totals box and the payments with « Solde net ». Replaces the layout of slice F3; the figures and the frozen periods do not change | the owner's OK on the sample |
 | **G5** | Switch-over: the unpaid invoices of the old software, entered once per client | the list, on that day |

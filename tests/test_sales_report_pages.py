@@ -221,7 +221,7 @@ def test_the_number_of_statements_does_not_grow_with_the_sales(env: Env) -> None
     assert {path: len(statements(env, c, path)) for path in paths} == few
     reads = [s for s in statements(env, c, URL) if "report_days" in s or "amadeus_lines" in s]
     assert few[URL] <= 18, few
-    assert len(reads) <= 5
+    assert len(reads) <= 6  # sales, their versions, commission and refund lines, days, alerts
 
 
 # --- the workbook ---------------------------------------------------------------------------------
@@ -324,7 +324,9 @@ def test_a_direct_sale_with_a_cancelled_ticket_is_to_correct_until_it_is(env: En
     html = c.get(f"{URL}?period=today").text
     assert "Ventes à corriger" in html and f'href="/sales/{sale_id}"' in html
     assert "L'agent doit saisir le bon prix" in text_of(html)
-    assert [row[-1] for row in table_rows(html, "to-correct")[1:]] == [fr(24000)]
+    assert [row[4:] for row in table_rows(html, "to-correct")[1:]] == [
+        [fr(24000), "Saisir le bon prix"]
+    ]
     totals = {row[0]: row[1] for row in table_rows(html, "totals")}
     assert totals["Ventes"] == "0" and totals["Chiffre d'affaires (P.B)"] == "0"  # out of all
     assert 'id="by-day"' not in html
@@ -340,6 +342,45 @@ def test_a_direct_sale_with_a_cancelled_ticket_is_to_correct_until_it_is(env: En
     html = c.get(f"{URL}?period=today").text
     assert 'id="to-correct"' not in html
     assert table_rows(html, "by-day")[-1][:4] == ["Total", "1", "1", fr(23000)]
+    assert 'id="unchanged"' not in html  # the price was lowered
+
+
+def test_a_price_not_lowered_after_a_removal_is_listed_on_the_page_and_in_the_file(
+    env: Env,
+) -> None:
+    c = env.manager_a()
+    sale_id = enter(c, tk(D1), tk(D3, "500", trnc="CANX"), staff_sign=SIGN, day=TODAY)
+    r = post(
+        c,
+        f"/sales/{sale_id}",
+        form(tk(D1), pb="24000", version_no="1", reason="billet annulé retiré", staff_sign=SIGN),
+        via=f"/sales/{sale_id}/edit",
+    )
+    assert r.status_code == 303
+    html = c.get(f"{URL}?period=today").text
+    assert "Prix non modifié après une annulation" in html and f'href="/sales/{sale_id}"' in html
+    (row,) = table_rows(html, "unchanged")[1:]
+    assert row[4:] == [fr(24000), fr(24000), "500", "500"]
+    assert table_rows(html, "by-day")[-1][3] == fr(24000)  # it counts: this informs only
+    sheets = workbook(c.get(export_link(html)).content)
+    assert sheets["Prix non modifié"][2][5:] == (24000, 24000, 500, 500)
+
+
+@pytest.mark.parametrize("path", [URL, EXPORT])
+@pytest.mark.parametrize("kind", ["today", "week", "month", "last_month", "custom"])
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [("0001-01-01", "0001-01-01"), ("9999-12-31", "9999-12-31"), ("0001-01-01", "9999-12-31")],
+)
+def test_no_date_is_a_500(env: Env, path: str, kind: str, start: str, end: str) -> None:
+    r = env.manager_a().get(f"{path}?period={kind}&start={start}&end={end}")
+    assert r.status_code == 400 and 'id="start"' in r.text
+
+
+def test_last_month_accepts_last_month_only(env: Env) -> None:
+    c = env.manager_a()
+    assert c.get(f"{EXPORT}?period=last_month&start=2026-09-01&end=2026-09-30").status_code == 200
+    assert c.get(f"{EXPORT}?period=last_month&start=2026-08-01&end=2026-08-31").status_code == 400
 
 
 def test_refunds_are_shown_with_the_amadeus_amount(env: Env) -> None:

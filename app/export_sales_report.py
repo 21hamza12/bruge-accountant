@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import Final
 
@@ -21,7 +22,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from app.export_apres import MONEY_FORMAT, XLSX_MEDIA_TYPE, neutralise
 from app.formatting import NOT_AVAILABLE, date_fr
 from app.parsing.amadeus import clean_text
-from app.sales_report import Figures, Line, Period, Report
+from app.sales_report import ACTION_VOID, Figures, Line, Period, Report
 
 PROVISIONAL: Final = "PROVISOIRE"
 TITLE: Final = "BILAN DES VENTES"
@@ -30,11 +31,20 @@ PERCENT_FORMAT: Final = "0.0%"
 COUNT_FORMAT: Final = "#,##0"
 REFUNDS_NOTE: Final = (
     "montant Amadeus (rendu par la compagnie, pas ce que le client a reçu), déduit du P.B et du "
-    "coût : le profit ne change pas"
+    "coût : le profit ne change pas ; la marge est calculée sur le P.B avant remboursements"
+)
+CURRENT: Final = "Cette période"
+PREVIOUS: Final = "Précédente"
+PRICE_TEXT: Final = "Saisir le bon prix"
+VOID_TEXT: Final = "Annuler la vente (tous les billets sont annulés)"
+UNCHANGED_NOTE: Final = (
+    "Ventes directes dont un billet annulé a été retiré sans baisse du P.B : elles comptent, "
+    "vérifiez le prix (le profit peut être surestimé)."
 )
 TO_CORRECT_NOTE: Final = (
     "Ventes directes avec un billet annulé, hors de tous les chiffres : l'agent doit saisir le "
-    "bon prix (modifier la vente, retirer le billet annulé et corriger le P.B)."
+    "bon prix (modifier la vente, retirer le billet annulé et corriger le P.B) ; si tous les "
+    "billets sont annulés, il annule la vente."
 )
 _BOLD = Font(bold=True)
 _FILL_HEAD = PatternFill("solid", fgColor="FFD9D9D9")
@@ -82,7 +92,8 @@ class _Shape:
 def _columns(shape: _Shape) -> tuple[str, ...]:
     refunds = ("Remboursements", "Remboursé (Amadeus)") if shape.refunds else ()
     extra = ("P.B − coût", "Commission") if shape.commission else ()
-    return ("Ventes", "Billets", *refunds, "P.B", "Coût", *extra, "Profit", "Marge")
+    margin = "Marge (avant remb.)" if shape.refunds else "Marge"
+    return ("Ventes", "Billets", *refunds, "P.B", "Coût", *extra, "Profit", margin)
 
 
 def _figures(
@@ -147,19 +158,45 @@ def _table(
     _widths(ws, (30, 12) if code else (30,), shape)
 
 
+def _date_cell(ws: Worksheet, row: int, col: int, day: date) -> None:
+    cell = ws.cell(row=row, column=col)
+    cell.value, cell.number_format = day, DATE_FORMAT
+
+
 def _to_correct(wb: openpyxl.Workbook, report: Report) -> None:
     """The direct sales with a cancelled ticket, left out of the figures (decision 31)."""
     ws = wb.create_sheet("Ventes à corriger")
     _text(ws, 1, 1, TO_CORRECT_NOTE)
-    _head(ws, 2, ("Vente", "Jour", "Agent", "Signe", "P.B saisi"))
+    _head(ws, 2, ("Vente", "Période", "Jour", "Agent", "Signe", "P.B saisi", "À faire"))
     for row, sale in enumerate(report.to_correct, start=3):
         _number(ws, row, 1, sale.sale_id, "0")
-        cell = ws.cell(row=row, column=2)
-        cell.value, cell.number_format = sale.day, DATE_FORMAT
-        _text(ws, row, 3, sale.agent)
-        _text(ws, row, 4, sale.sign)
-        _number(ws, row, 5, sale.pb, MONEY_FORMAT)
-    for n, width in enumerate((12, 12, 30, 12, 16)):
+        _text(ws, row, 2, PREVIOUS if sale.previous else CURRENT)
+        _date_cell(ws, row, 3, sale.day)
+        _text(ws, row, 4, sale.agent)
+        _text(ws, row, 5, sale.sign)
+        _number(ws, row, 6, sale.pb, MONEY_FORMAT)
+        _text(ws, row, 7, VOID_TEXT if sale.action == ACTION_VOID else PRICE_TEXT)
+    for n, width in enumerate((12, 16, 12, 30, 12, 16, 40)):
+        ws.column_dimensions[chr(ord("A") + n)].width = width
+
+
+def _unchanged(wb: openpyxl.Workbook, report: Report) -> None:
+    """The direct sales whose cancelled ticket was removed without lowering the P.B."""
+    ws = wb.create_sheet("Prix non modifié")
+    _text(ws, 1, 1, UNCHANGED_NOTE)
+    titles = ("Vente", "Période", "Jour", "Agent", "Signe", "P.B avant", "P.B maintenant")
+    _head(ws, 2, (*titles, "Coût du billet retiré", "Peut ajouter au profit"))
+    for row, sale in enumerate(report.unchanged_prices, start=3):
+        _number(ws, row, 1, sale.sale_id, "0")
+        _text(ws, row, 2, PREVIOUS if sale.previous else CURRENT)
+        _date_cell(ws, row, 3, sale.day)
+        _text(ws, row, 4, sale.agent)
+        _text(ws, row, 5, sale.sign)
+        for col, amount in enumerate(
+            (sale.old_pb, sale.new_pb, sale.removed_cost, sale.may_add), start=6
+        ):
+            _number(ws, row, col, amount, MONEY_FORMAT)
+    for n, width in enumerate((12, 16, 12, 30, 12, 16, 16, 20, 20)):
         ws.column_dimensions[chr(ord("A") + n)].width = width
 
 
@@ -181,11 +218,20 @@ def build_report_xlsx(report: Report, *, agency_name: str, currency: str) -> byt
         facts.append(("Journées non clôturées", report.open_days_text))
     if report.previous_provisional:
         facts.append(("Période précédente provisoire", report.previous_open_days_text))
-    if report.to_correct or report.previous_to_correct:
-        note = f"{len(report.to_correct)} (période précédente : {report.previous_to_correct})"
+    if report.to_correct:
+        now = len(report.to_correct) - report.previous_to_correct
+        note = f"{now} (période précédente : {report.previous_to_correct})"
         facts.append(("Ventes à corriger, hors des chiffres", note))
+    if report.unchanged_prices:
+        facts.append(("Prix non modifié après une annulation", str(len(report.unchanged_prices))))
     if report.has_refunds:
         facts.append(("Remboursements", REFUNDS_NOTE))
+    if report.refunds_without_amount or report.previous_refunds_without_amount:
+        note = (
+            f"{report.refunds_without_amount} (période précédente : "
+            f"{report.previous_refunds_without_amount}), non comptés"
+        )
+        facts.append(("Remboursements sans montant", note))
     facts += [("Édité le", date_fr(report.today)), ("Devise", currency)]
     row = 2
     for label, value in facts:
@@ -208,6 +254,8 @@ def build_report_xlsx(report: Report, *, agency_name: str, currency: str) -> byt
     _table(wb, "Par partenaire", "Partenaire", report.by_partner, report.partners, shape)
     if report.to_correct:
         _to_correct(wb, report)
+    if report.unchanged_prices:
+        _unchanged(wb, report)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

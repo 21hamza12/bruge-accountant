@@ -9,28 +9,31 @@ docs/design/18-reports-plan.md section 2 holds the rules of the figures; decisio
 * **A cancelled ticket** (``CANX``) inside an active sale counts for nothing: not in the tickets,
   not in the cost. A partner sale also loses that ticket's own price (its cost plus the fee: P.B of
   a partner sale is exactly that sum). A **direct** sale has one typed price for all its tickets and
-  the application cannot know what was given back: it is left out of every figure and listed in
-  « Ventes à corriger » until its price is corrected (decision 31;
-  ``direct_sale_with_cancelled_ticket``, the one place of that rule). A sale with no other ticket
-  is not counted.
+  the application cannot know what was given back (decision 31): it is left out of every figure and
+  listed in « Ventes à corriger » (the right price to enter, or the sale to void when every ticket
+  is cancelled); ``direct_sale_with_cancelled_ticket`` is the one place of that rule. Once the
+  cancelled ticket is removed the sale counts again; when its P.B was not lowered, it is listed in
+  « Prix non modifié après une annulation » (``_unchanged_price``, from the sale's versions).
 * **Revenue** = P.B, **cost** = TOTAL DOC. The **commission** is ``COMM`` of the Amadeus report for
   the tickets of these sales; **profit** = revenue - cost + commission (decision 13) and **margin**
-  = profit / revenue, None when the revenue is zero.
+  = profit / revenue before refunds, None when that is zero.
 * **A commission is counted once**: of each report date only the newest upload is read (through the
   upload that holds its lines, see ``repository.lines_upload_for``), cancellation and refund lines
-  are ignored, and a ticket number keeps one line, the newest.
+  are ignored, and a ticket number keeps one line: the latest report date, then the latest upload.
 * **Refunds** (decision 30): every ``RFND`` line of the reports lowers the revenue AND the cost by
   its Amadeus amount (what the airline gives back, not what the client got): the profit does not
-  move. It counts on the day of the report that lists it, once per ticket (the newest upload
-  wins), whether or not the ticket is in a sale; not when the refund was entered as a sale of its
-  own (that sale counts it). Its line: the sign and the airline of the report line, and the side
-  (partner or direct) of the sale that holds the ticket, else « Vente d'origine inconnue ».
+  move. It counts on the day of the report that lists it, once per ticket (the latest report date,
+  then the latest upload, decides; a line without a usable amount counts nothing and is counted
+  apart), whether or not the ticket is in a sale. A refund typed as a sale (TRNC ``RFND``) follows
+  the same rule: its TOTAL DOC comes off revenue and cost, its P.B is not used, and the report line
+  of that ticket is not counted again. Its line: the sign and the airline of the report line, and
+  the side (partner or direct) of the sale that holds the ticket, else « Vente d'origine inconnue ».
 * **Breakdowns**: every sale and every refund goes, whole, on exactly one line of each, so each
   adds up to the total. Tickets of several airlines in one sale go on « Plusieurs compagnies ».
 * **The period before** has the same length and ends the day before; a whole calendar month is
   compared with the calendar month before it.
 
-A fixed number of statements (seven at most) whatever the number of sales, partners or days, and no
+A fixed number of statements (eight at most) whatever the number of sales, partners or days, and no
 client name or phone among the columns read.
 """
 
@@ -72,6 +75,13 @@ MAX_PERIOD_DAYS: Final = 366
 CHART_MAX_DAYS: Final = 31  # beyond that the bars say nothing the table does not
 # A ticket sold late in the evening may only appear in a later report than its sale's day.
 LATE_REPORT: Final = timedelta(days=31)
+# The refund lines read run this long after the period: a ticket listed again within it counts on
+# its latest date only, whatever period is asked; one listed again later than that would count in
+# both periods (an Amadeus report lists a refund once, on the day it is made).
+REFUND_LOOKAHEAD: Final = timedelta(days=92)
+# A removed cancelled ticket is « Prix non modifié » when the profit grows by more than this share
+# of its cost: a reissue that costs about the same is a normal case, not an alarm.
+REISSUE_TOLERANCE: Final = Decimal("0.10")
 # The reports read for the commission start this long before the period before; a ticket issued
 # earlier is looked for in the reports of its own issue date and the day after only, so an old (or
 # mistyped) issue date never makes the read grow.
@@ -86,6 +96,8 @@ PRESETS: Final = (
 )
 
 SEVERAL_AIRLINES: Final = "Plusieurs compagnies"
+NO_AIRLINE: Final = "?"  # the key of a refund line without an airline
+NO_AIRLINE_LABEL: Final = "Compagnie non indiquée"
 UNASSIGNED: Final = "Non attribué"
 DIRECT_LABEL: Final = "Ventes directes"
 PARTNER_LABEL: Final = "Ventes partenaires"
@@ -96,7 +108,8 @@ DIRECT, UNKNOWN = "direct", "unknown"  # the side of a refund whose ticket is in
 # A direct sale holding a cancelled ticket (decision 31, owner 17 Dec 2026: the agency gives the
 # client the money back): its P.B covers every ticket and nobody knows what was given back, so it is
 # left out of every figure, under « Ventes à corriger », until the agent enters the right price.
-# The one place of that rule: True would count its P.B whole instead (still listed, to check).
+# The one place of that rule (with ``direct_sale_with_cancelled_ticket``): True would count its P.B
+# whole instead (still listed, to check).
 KEEP_DIRECT_PRICE_WITH_CANCELLED: Final = False
 
 NO_PERMISSION = "Seul le gérant voit le bilan des ventes."
@@ -104,6 +117,7 @@ BAD_PERIOD = "Période invalide."
 DATES_REQUIRED = "Choisissez une date de début et une date de fin."
 END_BEFORE_START = "La date de fin est avant la date de début."
 TOO_LONG = f"Choisissez une période de {MAX_PERIOD_DAYS} jours au plus."
+ACTION_PRICE, ACTION_VOID = "price", "void"
 
 
 class ReportError(UserError):
@@ -147,7 +161,7 @@ def make_period(
     month, even when they are not over. Chosen dates are neither in the future nor too old, and
     cover ``MAX_PERIOD_DAYS`` days at most. A named period given with its dates (the download link
     of a page) keeps those dates, so the file holds the days the page showed even after midnight.
-    ``ReportError`` otherwise."""
+    ``ReportError`` otherwise, never another error, whatever the dates."""
     if kind in _NAMED and start is not None and end is not None:
         return _shown(kind, today, start, end)
     if kind == TODAY:
@@ -158,18 +172,15 @@ def make_period(
     if kind == MONTH:
         return Period(kind, *_month_of(today))
     if kind == LAST_MONTH:
-        return Period(kind, *_month_of(today.replace(day=1) - timedelta(days=1)))
+        return Period(kind, *_last_month(today))
     if kind != CUSTOM:
         raise ReportError(BAD_PERIOD)
     if start is None or end is None:
         raise ReportError(DATES_REQUIRED)
     if end < start:
         raise ReportError(END_BEFORE_START)
-    try:
-        days.check_day(start, today)
-        days.check_day(end, today)
-    except days.DayError as exc:
-        raise ReportError(str(exc)) from None
+    _check(start, today)
+    _check(end, today)
     if (end - start).days >= MAX_PERIOD_DAYS:
         raise ReportError(TOO_LONG)
     return Period(kind, start, end)
@@ -178,16 +189,35 @@ def make_period(
 _NAMED: Final = frozenset({TODAY, WEEK, MONTH, LAST_MONTH})
 
 
+def _check(day: date, today: date) -> None:
+    """The limits of a chosen date: not in the future, not too old (``days.check_day``)."""
+    try:
+        days.check_day(day, today)
+    except days.DayError as exc:
+        raise ReportError(str(exc)) from None
+
+
+def _last_month(today: date) -> tuple[date, date]:
+    return _month_of(today.replace(day=1) - timedelta(days=1))
+
+
 def _shown(kind: str, today: date, start: date, end: date) -> Period:
-    """A named period with the dates a page showed: they must have its shape and not start in the
-    future."""
+    """A named period with the dates a page showed. Its first day goes through the limits of a
+    chosen date (checked first, so no date is ever added to or compared after an overflow); only
+    the end of a period still running may be after today. The dates must have the period's shape,
+    and « mois dernier » is last month only."""
+    _check(start, today)
+    if end < start:
+        raise ReportError(END_BEFORE_START)
+    if end <= today:
+        _check(end, today)
     shapes = {
         TODAY: start == end,
-        WEEK: start.weekday() == 0 and end == start + timedelta(days=6),
+        WEEK: start.weekday() == 0 and (end - start).days == 6,
         MONTH: (start, end) == _month_of(start),
-        LAST_MONTH: (start, end) == _month_of(start),
+        LAST_MONTH: (start, end) == _last_month(today),
     }
-    if not shapes[kind] or start > today:
+    if not shapes[kind]:
         raise ReportError(BAD_PERIOD)
     return Period(kind, start, end)
 
@@ -226,9 +256,14 @@ class Figures:
         return self.gross + self.commission
 
     @property
+    def revenue_before_refunds(self) -> Decimal:
+        return self.revenue + self.refunded
+
+    @property
     def margin(self) -> Decimal | None:
-        """Profit / revenue, rounded to a tenth of a percent; None without revenue."""
-        return _ratio(self.profit, self.revenue)
+        """Profit / revenue before refunds, to a tenth of a percent; None when that is zero. A
+        refund leaves the profit as it is, so it does not move the margin either."""
+        return _ratio(self.profit, self.revenue_before_refunds)
 
     @property
     def margin_text(self) -> str:
@@ -261,13 +296,32 @@ class DayBar:
 
 @dataclass(frozen=True)
 class ToCorrect:
-    """A direct sale holding a cancelled ticket, left out of the figures (« Ventes à corriger »)."""
+    """A direct sale holding a cancelled ticket, left out of the figures (« Ventes à corriger »):
+    its price to correct, or (every ticket cancelled) the sale to void."""
 
     sale_id: int
     day: date
     sign: str
     agent: str
     pb: Decimal
+    action: str  # ``ACTION_PRICE`` or ``ACTION_VOID``
+    previous: bool  # in the period before
+
+
+@dataclass(frozen=True)
+class UnchangedPrice:
+    """A direct sale counted again after its cancelled ticket was removed, its P.B not lowered
+    (« Prix non modifié après une annulation »). It informs, it does not block."""
+
+    sale_id: int
+    day: date
+    sign: str
+    agent: str
+    old_pb: Decimal  # the P.B of the last version that still held the cancelled ticket
+    new_pb: Decimal
+    removed_cost: Decimal  # of the cancelled tickets removed by the last step
+    may_add: Decimal  # what this may add to the profit
+    previous: bool
 
 
 @dataclass(frozen=True)
@@ -287,8 +341,14 @@ class Report:
     open_days: tuple[date, ...]
     previous_open_days: tuple[date, ...]
     has_commission: bool  # a commission was found in the period or in the one before
-    to_correct: tuple[ToCorrect, ...]  # direct sales with a cancelled ticket, of this period
-    previous_to_correct: int  # the same, in the period before
+    to_correct: tuple[ToCorrect, ...]  # both periods, this one first
+    unchanged_prices: tuple[UnchangedPrice, ...]  # both periods, this one first
+    refunds_without_amount: int  # RFND lines whose newest version has no usable amount
+    previous_refunds_without_amount: int
+
+    @property
+    def previous_to_correct(self) -> int:
+        return sum(1 for sale in self.to_correct if sale.previous)
 
     @property
     def provisional(self) -> bool:
@@ -308,6 +368,11 @@ class Report:
         if self.unknown.figures == Figures():
             return (self.direct, self.partners)
         return (self.direct, self.partners, self.unknown)
+
+    @property
+    def has_lists(self) -> bool:
+        """Sales to correct, or to check, in either period."""
+        return bool(self.to_correct or self.unchanged_prices)
 
     @property
     def has_figures(self) -> bool:
@@ -388,6 +453,7 @@ def _compare(label: str, now: Decimal, before: Decimal) -> CompareRow:
 
 
 REFUNDED_LABEL: Final = "Montant remboursé (Amadeus)"
+MARGIN_BEFORE_REFUNDS: Final = "Marge (profit ÷ P.B avant remboursements)"
 
 
 def compare_rows(report: Report) -> list[CompareRow]:
@@ -413,7 +479,13 @@ def compare_rows(report: Report) -> list[CompareRow]:
         ]
     rows += [
         _compare("Profit", now.profit, before.profit),
-        CompareRow("Marge", now.margin_text, before.margin_text, NOT_AVAILABLE, NOT_AVAILABLE),
+        CompareRow(
+            MARGIN_BEFORE_REFUNDS if report.has_refunds else "Marge",
+            now.margin_text,
+            before.margin_text,
+            NOT_AVAILABLE,
+            NOT_AVAILABLE,
+        ),
     ]
     return rows
 
@@ -422,12 +494,8 @@ def compare_rows(report: Report) -> list[CompareRow]:
 
 
 def direct_sale_with_cancelled_ticket(ag_kind: str, tickets: Sequence[TicketLine]) -> bool:
-    """A direct sale holding a cancelled ticket next to a live one: its one P.B covers them all."""
-    return (
-        ag_kind != AG_PARTNER
-        and any(t.trnc == TRNC_CANX for t in tickets)
-        and any(t.trnc != TRNC_CANX for t in tickets)
-    )
+    """A direct sale holding a cancelled ticket: its one P.B covers them all (decision 31)."""
+    return ag_kind != AG_PARTNER and any(t.trnc == TRNC_CANX for t in tickets)
 
 
 @dataclass(frozen=True)
@@ -436,7 +504,7 @@ class _Counted:
 
     airline: str  # "" for several
     figures: Figures
-    to_correct: bool  # listed in « Ventes à corriger »
+    to_correct: str  # "" or the action of « Ventes à corriger »
     counted: bool  # its figures are in the totals
 
 
@@ -446,6 +514,13 @@ def _doc(ticket: TicketLine) -> str:
     return normalise_doc(ticket.doc_number, ticket.airline) or ticket.doc_number
 
 
+def _refund_figures(amounts: Iterable[Decimal]) -> Figures:
+    """Refunds of these Amadeus amounts: off the revenue and the cost alike (decision 30)."""
+    found = [abs(a) for a in amounts]
+    total = sum(found, ZERO)
+    return Figures(revenue=-total, cost=-total, refunds=len(found), refunded=total)
+
+
 def _count(
     ag_kind: str,
     pb: Decimal,
@@ -453,31 +528,84 @@ def _count(
     tickets: Sequence[TicketLine],
     commissions: Mapping[str, Decimal],
 ) -> _Counted | None:
-    """The figures of one active sale, or None when all its tickets are cancelled."""
+    """The figures of one active sale, or None for a partner sale whose tickets are all
+    cancelled (it is worth nothing, exactly)."""
     live = [t for t in tickets if t.trnc != TRNC_CANX]
+    if direct_sale_with_cancelled_ticket(ag_kind, tickets):
+        action = ACTION_PRICE if live else ACTION_VOID
+        if not live or not KEEP_DIRECT_PRICE_WITH_CANCELLED:
+            return _Counted("", Figures(), action, counted=False)
     if not live:
         return None
-    gone = [t for t in tickets if t.trnc == TRNC_CANX]
-    if gone and ag_kind == AG_PARTNER:
-        pb -= sum((t.total_doc + (fee or ZERO) for t in gone), ZERO)
-    airlines = {t.airline for t in live}
-    figures = Figures(
-        sales=1,
-        tickets=len(live),
-        revenue=pb,
-        cost=sum((t.total_doc for t in live), ZERO),
-        # a refund entered as a sale has no commission of its own
-        commission=sum(
-            (commissions.get(_doc(t), ZERO) for t in live if t.trnc not in NEVER_MOVES), ZERO
-        ),
-    )
-    to_correct = direct_sale_with_cancelled_ticket(ag_kind, tickets)
+    refunded = [t for t in live if t.trnc == TRNC_RFND]  # a refund typed as a sale
+    issued = [t for t in live if t.trnc != TRNC_RFND]
+    if ag_kind == AG_PARTNER:  # its P.B is the sum of cost and fee of every ticket
+        others = [t for t in tickets if t.trnc in NEVER_MOVES]
+        pb -= sum((t.total_doc + (fee or ZERO) for t in others), ZERO)
+    figures = _refund_figures(t.total_doc for t in refunded)
+    if issued:
+        figures += Figures(
+            sales=1,
+            tickets=len(issued),
+            revenue=pb,
+            cost=sum((t.total_doc for t in issued), ZERO),
+            commission=sum((commissions.get(_doc(t), ZERO) for t in issued), ZERO),
+        )
+    airlines = {t.airline for t in (issued or refunded)}
     return _Counted(
         airline=airlines.pop() if len(airlines) == 1 else "",
         figures=figures,
-        to_correct=to_correct,
-        counted=KEEP_DIRECT_PRICE_WITH_CANCELLED or not to_correct,
+        to_correct=ACTION_PRICE if direct_sale_with_cancelled_ticket(ag_kind, tickets) else "",
+        counted=True,
     )
+
+
+@dataclass(frozen=True)
+class _Version:
+    version_no: int
+    ag_kind: str
+    pb: Decimal
+    tickets: tuple[TicketLine, ...]
+
+    @property
+    def cost(self) -> Decimal:
+        """Every ticket's cost, the cancelled ones included: what the P.B was meant to cover."""
+        return sum((t.total_doc for t in self.tickets), ZERO)
+
+
+def _unchanged_price(
+    versions: Sequence[_Version], current: _Version
+) -> tuple[Decimal, Decimal, Decimal] | None:
+    """``(old P.B, cost removed, what it may add to the profit)`` when a direct sale had cancelled
+    tickets removed without its P.B being lowered, else None.
+
+    The cancelled tickets that are gone now are looked for in the earlier versions; ``base`` is the
+    version just before the first of them was cancelled (or that version, when the sale was
+    entered so). What the removal may add to the profit is how much more the sale earns now than
+    at ``base``: a reissue that costs about the same adds nearly nothing, and so does a P.B
+    lowered as it should be. Listed when the P.B is not below the one of the last version that
+    still held a removed ticket, and the growth is above ``REISSUE_TOLERANCE`` of the cost
+    removed."""
+    if current.ag_kind == AG_PARTNER:
+        return None
+    now = {_doc(t) for t in current.tickets}
+
+    def gone(version: _Version) -> list[TicketLine]:
+        return [t for t in version.tickets if t.trnc == TRNC_CANX and _doc(t) not in now]
+
+    held = [n for n, v in enumerate(versions) if v.ag_kind != AG_PARTNER and gone(v)]
+    if not held:
+        return None
+    first, last = held[0], versions[held[-1]]
+    base = versions[first - 1] if first > 0 else versions[first]
+    if base.ag_kind == AG_PARTNER:
+        base = versions[first]
+    # the tickets removed by the last step (an earlier step may have lowered the price already)
+    removed_cost = sum((t.total_doc for t in gone(last)), ZERO)
+    may_add = (current.pb - current.cost) - (base.pb - base.cost)
+    if current.pb < last.pb or may_add <= removed_cost * REISSUE_TOLERANCE:
+        return None
+    return last.pb, removed_cost, may_add
 
 
 @dataclass(frozen=True)
@@ -548,12 +676,53 @@ def _sales_between(db: Session, agency_id: int, start: date, end: date) -> list[
     )
 
 
+def _history(db: Session, agency_id: int, start: date, end: date) -> dict[int, list[_Version]]:
+    """``{sale id: its earlier versions, oldest first}`` of the active sales filed between two
+    days: one statement. Index-backed like ``_sales_between``."""
+    rows = db.execute(
+        select(
+            SaleVersion.sale_id,
+            SaleVersion.version_no,
+            SaleVersion.ag_kind,
+            SaleVersion.pb,
+            SaleVersion.tickets,
+        )
+        .select_from(ReportDay)
+        .join(
+            Sale,
+            and_(Sale.agency_id == ReportDay.agency_id, Sale.report_day_id == ReportDay.id),
+        )
+        .join(
+            SaleVersion,
+            and_(
+                SaleVersion.agency_id == Sale.agency_id,
+                SaleVersion.sale_id == Sale.id,
+                SaleVersion.version_no < Sale.current_version,
+            ),
+        )
+        .where(
+            ReportDay.agency_id == agency_id,
+            Sale.agency_id == agency_id,
+            SaleVersion.agency_id == agency_id,
+            ReportDay.day.between(start, end),
+            Sale.status == SALE_ACTIVE,
+        )
+        .order_by(SaleVersion.sale_id, SaleVersion.version_no)
+    )
+    found: dict[int, list[_Version]] = {}
+    for row in rows:
+        version = _Version(row.version_no, row.ag_kind, row.pb, lines_from_json(row.tickets))
+        found.setdefault(row.sale_id, []).append(version)
+    return found
+
+
 def _newest_lines(
     db: Session, agency_id: int, dates: ColumnElement[bool], *lines: ColumnElement[bool]
 ) -> list[Any]:
-    """The lines of the newest upload of each report date that ``dates`` keeps, oldest upload
-    first. An upload of the same bytes as an earlier one stores no lines of its own: they are read
-    from the earlier one (``holder``), as ``repository.lines_upload_for`` does. Index-backed:
+    """The lines of the newest upload of each report date that ``dates`` keeps, the oldest report
+    date first (then the oldest upload), so the last line of a ticket is the one that decides. An
+    upload of the same bytes as an earlier one stores no lines of its own: they are read from the
+    earlier one (``holder``), as ``repository.lines_upload_for`` does. Index-backed:
     ``ix_uploads_agency_report_date``, ``ix_uploads_agency_sha256`` and
     ``ix_amadeus_lines_agency_upload_order``."""
     newest = (
@@ -593,7 +762,7 @@ def _newest_lines(
                 upload.id.in_(newest),
                 *lines,
             )
-            .order_by(upload.id, holder.id, AmadeusLine.seq_order)
+            .order_by(upload.report_date, upload.id, holder.id, AmadeusLine.seq_order)
         )
     )
 
@@ -606,7 +775,8 @@ def _commissions(
     db: Session, agency_id: int, start: date, end: date, old_days: Iterable[date] = ()
 ) -> dict[str, Decimal]:
     """``{ticket number: COMM}`` from the reports dated between two days, and of the days of
-    ``old_days`` (tickets issued before ``start``), each ticket once: the newest upload wins."""
+    ``old_days`` (tickets issued before ``start``), each ticket once: the latest report date,
+    then the latest upload, wins."""
     dates: ColumnElement[bool] = Upload.report_date.between(start, end)
     extra = sorted(set(old_days))
     if extra:
@@ -623,69 +793,74 @@ def _commissions(
 
 
 def _refund_lines(db: Session, agency_id: int, start: date, end: date) -> dict[str, Any]:
-    """``{ticket number: RFND line}`` of the reports dated from ``start`` on, each ticket once (the
-    newest upload wins), kept when that line is dated up to ``end``. Later reports are read too, so
-    a ticket listed again after the period counts there, not twice."""
+    """``{ticket number: RFND line}`` dated between two days, each ticket once: its line of the
+    latest report date, then of the latest upload, read up to ``REFUND_LOOKAHEAD`` after ``end``
+    so that a ticket listed again soon after counts on that later date only. A line without a
+    usable amount is kept: it decides too (and counts nothing)."""
     rows = _newest_lines(
         db,
         agency_id,
-        Upload.report_date >= start,
+        Upload.report_date.between(start, end + REFUND_LOOKAHEAD),
         _trnc() == TRNC_RFND,
-        AmadeusLine.total_doc.is_not(None),
     )
     found: dict[str, Any] = {}
     for row in rows:
         if doc := normalise_doc(row.doc_number, row.airline):
             found[doc] = row
-    return {doc: row for doc, row in found.items() if row.report_date <= end and row.total_doc}
+    return {doc: row for doc, row in found.items() if row.report_date <= end}
 
 
 def _origins(db: Session, agency_id: int, docs: Sequence[str]) -> dict[str, Any]:
-    """``{ticket number: (partner id, tickets)}`` of the active sales holding these tickets now.
-    Index-backed: ``uq_sale_tickets_agency_doc_number``, then the sale and its current version."""
+    """``{ticket number: (partner id, tickets)}`` of the active sales holding these tickets now. It
+    starts from the ticket numbers (``uq_sale_tickets_agency_doc_number``), then reads the sale
+    and its current version by their keys."""
     if not docs:
         return {}
+    held = (
+        select(SaleTicket.doc_number, SaleTicket.sale_id)
+        .where(SaleTicket.agency_id == agency_id, SaleTicket.doc_number.in_(sorted(docs)))
+        .subquery("held")
+    )
     rows = db.execute(
-        select(SaleTicket.doc_number, SaleVersion.partner_id, SaleVersion.tickets)
-        .select_from(SaleTicket)
-        .join(Sale, and_(Sale.agency_id == SaleTicket.agency_id, Sale.id == SaleTicket.sale_id))
+        select(held.c.doc_number, SaleVersion.partner_id, SaleVersion.tickets)
+        .select_from(held)
+        .join(Sale, and_(Sale.agency_id == agency_id, Sale.id == held.c.sale_id))
         .join(
             SaleVersion,
             and_(
-                SaleVersion.agency_id == Sale.agency_id,
+                SaleVersion.agency_id == agency_id,
                 SaleVersion.sale_id == Sale.id,
                 SaleVersion.version_no == Sale.current_version,
             ),
         )
-        .where(
-            SaleTicket.agency_id == agency_id,
-            Sale.agency_id == agency_id,
-            SaleVersion.agency_id == agency_id,
-            Sale.status == SALE_ACTIVE,
-            SaleTicket.doc_number.in_(sorted(docs)),
-        )
+        .where(Sale.status == SALE_ACTIVE)
     )
     return {row.doc_number: row for row in rows}
 
 
-def _refunds(db: Session, agency_id: int, start: date, end: date) -> list[_Refund]:
-    """The refunds dated between two days, each with its line of every breakdown."""
+def _refunds(
+    db: Session, agency_id: int, start: date, end: date
+) -> tuple[list[_Refund], list[date]]:
+    """The refunds dated between two days, each with its line of every breakdown, and the dates of
+    those without a usable amount (they count nothing)."""
     lines = _refund_lines(db, agency_id, start, end)
     origins = _origins(db, agency_id, list(lines))
     found: list[_Refund] = []
+    without: list[date] = []
     for doc, line in sorted(lines.items()):
         side: int | str = UNKNOWN
         if (origin := origins.get(doc)) is not None:
             tickets = lines_from_json(origin.tickets)
             if any(_doc(t) == doc and t.trnc == TRNC_RFND for t in tickets):
-                continue  # entered as a sale of its own: that sale counts it
+                continue  # typed as a sale: that sale counts it (``_count``)
             side = DIRECT if origin.partner_id is None else origin.partner_id
-        amount = abs(line.total_doc)
-        figures = Figures(revenue=-amount, cost=-amount, refunds=1, refunded=amount)
-        found.append(
-            _Refund(line.report_date, line.staff_sign.strip(), line.airline.strip(), side, figures)
-        )
-    return found
+        if not line.total_doc:
+            without.append(line.report_date)
+            continue
+        airline = line.airline.strip() or NO_AIRLINE
+        figures = _refund_figures([line.total_doc])
+        found.append(_Refund(line.report_date, line.staff_sign.strip(), airline, side, figures))
+    return found, without
 
 
 def _open_days(
@@ -735,6 +910,7 @@ def build_report(db: Session, actor: User, period: Period, *, today: date) -> Re
         (row, lines_from_json(row.tickets))
         for row in _sales_between(db, agency_id, previous.start, period.end)
     ]
+    history = _history(db, agency_id, previous.start, period.end)
     # A sale is filed under its newest ticket: an older one is in an earlier report.
     floor = previous.start - EARLY_REPORT
     old_days = {
@@ -751,8 +927,8 @@ def build_report(db: Session, actor: User, period: Period, *, today: date) -> Re
     by_side: _Groups[int | str] = _Groups()
     before = Figures()
     has_commission = False
-    to_fix: list[tuple[int, date, str, Decimal]] = []
-    previous_to_correct = 0
+    to_fix: list[tuple[Any, str]] = []
+    unchanged: list[tuple[Any, tuple[Decimal, Decimal, Decimal]]] = []
 
     def add(day: date, sign: str, airline: str, side: int | str, figures: Figures) -> None:
         nonlocal before
@@ -769,28 +945,38 @@ def build_report(db: Session, actor: User, period: Period, *, today: date) -> Re
         if sale is None:
             continue
         if sale.to_correct:
-            if row.day < period.start:
-                previous_to_correct += 1
-            else:
-                to_fix.append((row.id, row.day, row.staff_sign, row.pb))
+            to_fix.append((row, sale.to_correct))
         if not sale.counted:
             continue
+        if row.id in history and not sale.to_correct:
+            current = _Version(0, row.ag_kind, row.pb, tuple(tickets))
+            if (found := _unchanged_price(history[row.id], current)) is not None:
+                unchanged.append((row, found))
         has_commission = has_commission or sale.figures.commission != 0
         side = DIRECT if row.partner_id is None else row.partner_id
         add(row.day, row.staff_sign, sale.airline, side, sale.figures)
-    for refund in _refunds(db, agency_id, previous.start, period.end):
+    refunds, without_amount = _refunds(db, agency_id, previous.start, period.end)
+    for refund in refunds:
         add(refund.day, refund.sign, refund.airline, refund.side, refund.figures)
 
     owners = repository.sign_owners(db, agency_id)
     names = _partner_names(db, agency_id)
     airlines = _by_revenue(
-        Line(code, airline_name(code), f) for code, f in by_airline.found.items() if code
+        Line(code, airline_name(code), f)
+        for code, f in by_airline.found.items()
+        if code and code != NO_AIRLINE
     )
+    if NO_AIRLINE in by_airline.found:
+        airlines += (Line(NO_AIRLINE, NO_AIRLINE_LABEL, by_airline.found[NO_AIRLINE]),)
     if "" in by_airline.found:  # last, whatever its amount: it is not an airline
         airlines += (Line("", SEVERAL_AIRLINES, by_airline.found[""]),)
     sides = by_side.found
     partners = [(pid, f) for pid, f in sides.items() if isinstance(pid, int)]
     open_days = _open_days(db, agency_id, previous.start, period.end, today)
+
+    def order(item: tuple[Any, Any]) -> tuple[bool, date, int]:
+        return (item[0].day < period.start, item[0].day, item[0].id)
+
     return Report(
         period=period,
         previous=previous,
@@ -814,8 +1000,31 @@ def build_report(db: Session, actor: User, period: Period, *, today: date) -> Re
         previous_open_days=tuple(d for d in open_days if d < period.start),
         has_commission=has_commission,
         to_correct=tuple(
-            ToCorrect(sale_id, day, sign, owners.get(sign, UNASSIGNED), pb)
-            for sale_id, day, sign, pb in sorted(to_fix, key=lambda x: (x[1], x[0]))
+            ToCorrect(
+                row.id,
+                row.day,
+                row.staff_sign,
+                owners.get(row.staff_sign, UNASSIGNED),
+                row.pb,
+                action,
+                row.day < period.start,
+            )
+            for row, action in sorted(to_fix, key=order)
         ),
-        previous_to_correct=previous_to_correct,
+        unchanged_prices=tuple(
+            UnchangedPrice(
+                row.id,
+                row.day,
+                row.staff_sign,
+                owners.get(row.staff_sign, UNASSIGNED),
+                old_pb,
+                row.pb,
+                removed,
+                may_add,
+                row.day < period.start,
+            )
+            for row, (old_pb, removed, may_add) in sorted(unchanged, key=order)
+        ),
+        refunds_without_amount=sum(1 for d in without_amount if d >= period.start),
+        previous_refunds_without_amount=sum(1 for d in without_amount if d < period.start),
     )

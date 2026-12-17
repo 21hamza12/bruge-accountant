@@ -28,6 +28,7 @@ from app.models import (
     ComparisonFlag,
     ReportDay,
     Sale,
+    SaleTicket,
     SaleVersion,
     Upload,
     User,
@@ -308,14 +309,17 @@ def test_a_cancelled_ticket_counts_for_nothing(books: Books) -> None:
     canx = {"trnc": "CANX"}
     books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), partner_id=pid)
     to_fix = books.sell(OCT_1, books.ticket("1000"), books.ticket("700", **canx), pb="2000")
-    books.sell(OCT_1, books.ticket("800", **canx), pb="900")  # nothing left: not a sale
-    books.sell(date(2026, 9, 20), books.ticket("1"), books.ticket("2", **canx), pb="5")
+    to_void = books.sell(OCT_1, books.ticket("800", **canx), pb="900")  # nothing left
+    books.sell(OCT_1, books.ticket("600", **canx), partner_id=pid)  # exactly nothing: not listed
+    before = books.sell(date(2026, 9, 20), books.ticket("1"), books.ticket("2", **canx), pb="5")
     r = books.report()
     assert r.partners.figures == Figures(1, 1, D("1300"), D("1000"))  # its own price is gone too
     # one price for all the tickets: out of every figure until it is corrected (decision 31)
     assert r.direct.figures == Figures()
-    assert [(x.sale_id, x.day, x.sign, x.pb) for x in r.to_correct] == [
-        (to_fix, OCT_1, SIGN, D("2000"))
+    assert [(x.sale_id, x.day, x.pb, x.action, x.previous) for x in r.to_correct] == [
+        (to_fix, OCT_1, D("2000"), "price", False),
+        (to_void, OCT_1, D("900"), "void", False),
+        (before, date(2026, 9, 20), D("5"), "price", True),  # the period before, listed too
     ]
     assert r.previous_to_correct == 1 and r.previous_totals == Figures()
     assert_adds_up(r)
@@ -514,13 +518,26 @@ def test_a_refund_listed_again_later_counts_on_the_later_day_only(books: Books) 
     assert books.report(OCT_1, OCT_31).totals.refunds == 1
 
 
-def test_a_refund_entered_as_a_sale_is_not_counted_twice(books: Books) -> None:
-    """The form takes no negative amount: such a sale holds an RFND ticket and counts as typed."""
-    doc = books.doc()
-    books.sell(date(2026, 10, 3), books.ticket("250", doc=doc, trnc="RFND"), pb="250")
+def test_a_refund_typed_as_a_sale_follows_the_refund_rule_once(books: Books) -> None:
+    """Its TOTAL DOC comes off revenue and cost, its P.B is not used, and the report line of the
+    same ticket is not counted again (decision 30)."""
+    pid = books.partner("Partenaire Un", "300")
+    doc, other = books.doc(), books.doc()
+    books.sell(date(2026, 10, 3), books.ticket("250", doc=doc, trnc="RFND"), pb="9999")
+    books.sell(
+        date(2026, 10, 4),
+        books.ticket("1000"),
+        books.ticket("400", doc=other, trnc="RFND"),
+        partner_id=pid,
+    )
     books.upload(date(2026, 10, 3), rfnd(doc, "250"))
     r = books.report()
-    assert r.totals == Figures(1, 1, D("250"), D("250"))
+    assert r.direct.figures == Figures(0, 0, D("-250"), D("-250"), refunds=1, refunded=D("250"))
+    # the partner sale: its issued ticket (cost + fee) and the refund apart
+    assert r.partners.figures == Figures(
+        1, 1, D("1300") - D("400"), D("1000") - D("400"), refunds=1, refunded=D("400")
+    )
+    assert r.totals.profit == D("300") and r.totals.margin == D("0.231")  # 300 / 1300
     assert_adds_up(r)
 
 
@@ -586,14 +603,28 @@ def test_a_named_period_keeps_the_dates_a_page_showed() -> None:
     assert (p.kind, p.start, p.end) == ("month", OCT_1, OCT_31)
     assert p.previous() == Period(CUSTOM, SEP_1, SEP_30)
     assert make_period("week", november, date(2026, 10, 26), november).end == november
+    assert make_period("last_month", november, OCT_1, OCT_31).start == OCT_1
     for kind, start, end in [
         ("month", OCT_1, date(2026, 10, 30)),
         ("week", date(2026, 10, 27), date(2026, 11, 2)),
         ("today", OCT_1, date(2026, 10, 2)),
         ("month", date(2026, 12, 1), date(2026, 12, 31)),  # in the future
+        ("last_month", SEP_1, SEP_30),  # « mois dernier » is last month only
+        ("month", date(2019, 1, 1), date(2019, 1, 31)),  # older than a chosen date may be
     ]:
         with pytest.raises(sales_report.ReportError):
             make_period(kind, november, start, end)
+
+
+EXTREMES = [date(1, 1, 1), date(9999, 12, 31)]
+
+
+@pytest.mark.parametrize("kind", ["today", "week", "month", "last_month", "custom"])
+@pytest.mark.parametrize("start", EXTREMES)
+@pytest.mark.parametrize("end", EXTREMES)
+def test_no_date_breaks_the_period(kind: str, start: date, end: date) -> None:
+    with pytest.raises(sales_report.ReportError):
+        make_period(kind, TODAY, start, end)
 
 
 def test_a_partner_that_cannot_be_read_does_not_break_the_page(
@@ -603,6 +634,123 @@ def test_a_partner_that_cannot_be_read_does_not_break_the_page(
     books.sell(OCT_1, books.ticket(), partner_id=pid)
     monkeypatch.setattr(sales_report, "_partner_names", lambda db, agency_id: {})
     assert [x.label for x in books.report().by_partner] == ["Partenaire inconnu"]
+
+
+# --- a cancelled ticket removed without lowering the price ---------------------------------------
+
+
+def edit(books: Books, sale_id: int, tickets: Sequence[TicketInput], pb: str) -> None:
+    data = Books.data(tickets, pb, None, SIGN)
+    sales.edit_sale(books.db, books.manager, sale_id, data, "correction de la vente", now=T0)
+    books.db.commit()
+
+
+def unchanged(books: Books) -> list[tuple[int, Decimal, Decimal, Decimal, Decimal]]:
+    return [
+        (x.sale_id, x.old_pb, x.new_pb, x.removed_cost, x.may_add)
+        for x in books.report().unchanged_prices
+    ]
+
+
+def test_a_removed_cancelled_ticket_with_the_same_price_is_pointed_out(books: Books) -> None:
+    keep, gone = books.ticket("1000"), books.ticket("700", trnc="CANX")
+    sale_id = books.sell(OCT_1, keep, gone, pb="2000")
+    edit(books, sale_id, [keep], "2000")
+    assert unchanged(books) == [(sale_id, D("2000"), D("2000"), D("700"), D("700"))]
+    assert books.report().totals.revenue == D("2000")  # it counts: this informs, never blocks
+    edit(books, sale_id, [keep], "2001")  # several edits: still not lowered
+    assert unchanged(books) == [(sale_id, D("2000"), D("2001"), D("700"), D("701"))]
+    edit(books, sale_id, [keep], "1300")  # lowered at last
+    assert unchanged(books) == []
+
+
+def test_a_price_lowered_with_the_removal_is_not_pointed_out(books: Books) -> None:
+    keep, gone = books.ticket("1000"), books.ticket("700", trnc="CANX")
+    sale_id = books.sell(OCT_1, keep, gone, pb="2000")
+    edit(books, sale_id, [keep], "1300")
+    assert unchanged(books) == []
+
+
+def test_a_removal_in_two_steps(books: Books) -> None:
+    keep = books.ticket("1000")
+    b, c = books.ticket("700", trnc="CANX"), books.ticket("500", trnc="CANX")
+    sale_id = books.sell(OCT_1, keep, b, c, pb="3000")
+    edit(books, sale_id, [keep, c], "2300")  # the first removal lowers the price
+    assert unchanged(books) == []  # a cancelled ticket is still there: to correct
+    edit(books, sale_id, [keep], "2300")  # the second does not
+    assert unchanged(books) == [(sale_id, D("2300"), D("2300"), D("500"), D("500"))]
+
+
+def test_a_ticket_replaced_by_its_reissue_is_a_normal_case(books: Books) -> None:
+    first = books.ticket("1000")
+    sale_id = books.sell(OCT_1, first, pb="1500")
+    old = books.ticket("1000", doc=first.doc_number, trnc="CANX")
+    reissue = books.ticket("1020")
+    edit(books, sale_id, [old, reissue], "1500")
+    edit(books, sale_id, [reissue], "1500")
+    assert unchanged(books) == []  # it costs about the same: no alarm
+    cheaper = books.ticket("400")
+    edit(
+        books, sale_id, [books.ticket("1020", doc=reissue.doc_number, trnc="CANX"), cheaper], "1500"
+    )
+    edit(books, sale_id, [cheaper], "1500")
+    assert unchanged(books) == [(sale_id, D("1500"), D("1500"), D("1020"), D("600"))]
+
+
+# --- refunds: which line decides, and the margin --------------------------------------------------
+
+
+def test_the_latest_report_date_decides_whatever_the_upload_order(books: Books) -> None:
+    doc = books.doc()
+    books.upload(date(2026, 10, 10), rfnd(doc, "300"))
+    books.upload(date(2026, 10, 3), rfnd(doc, "100"))  # uploaded later, for an earlier day
+    assert books.report(OCT_1, date(2026, 10, 5)).totals.refunds == 0
+    found = books.report(date(2026, 10, 6), date(2026, 10, 10)).totals
+    assert (found.refunds, found.refunded) == (1, D("300"))
+    assert books.report().totals.refunded == D("300")
+
+
+def test_a_newest_line_without_an_amount_counts_nothing_and_is_counted_apart(
+    books: Books,
+) -> None:
+    doc = books.doc()
+    books.upload(date(2026, 10, 3), rfnd(doc, "300"))
+    books.upload(date(2026, 10, 4), amadeus_line(doc=doc, total=None, trnc="RFND"))
+    r = books.report()
+    assert r.totals == Figures() and r.refunds_without_amount == 1
+    books.upload(date(2026, 10, 5), amadeus_line(doc=books.doc(), total=0, trnc="RFND"))
+    assert books.report().refunds_without_amount == 2
+
+
+def test_a_refund_listed_again_after_the_lookahead_counts_twice(books: Books) -> None:
+    """The trade-off of the bounded read (REFUND_LOOKAHEAD, 92 days): an Amadeus report lists a
+    refund once, so a ticket listed again so long after is not expected."""
+    doc = books.doc()
+    books.upload(date(2026, 6, 1), rfnd(doc, "250"))
+    books.upload(OCT_1, rfnd(doc, "250"))
+    assert books.report(date(2026, 6, 1), date(2026, 6, 30)).totals.refunds == 1
+    assert books.report().totals.refunds == 1
+
+
+def test_a_refund_without_an_airline_has_its_own_line(books: Books) -> None:
+    books.upload(date(2026, 10, 3), rfnd(books.doc(), "250", airline=""))
+    (line,) = books.report().by_airline
+    assert (line.key, line.label) == ("?", "Compagnie non indiquée")
+
+
+def test_refunds_larger_than_the_sales_leave_the_margin_on_the_price_before_them(
+    books: Books,
+) -> None:
+    books.sell(OCT_1, books.ticket("1000"), pb="1200")
+    books.upload(date(2026, 10, 2), rfnd(books.doc(), "5000"))
+    r = books.report()
+    assert r.totals.revenue == D("-3800") and r.totals.profit == D("200")
+    assert r.totals.margin == D("0.167")  # 200 / 1200: before the refunds
+    rows = {row.label: row for row in sales_report.compare_rows(r)}
+    assert rows["Marge (profit ÷ P.B avant remboursements)"].now == "16,7\u202f%"
+    assert rows["Chiffre d'affaires (P.B)"].percent == "—"  # nothing to compare with
+    assert [bar.revenue for bar in r.bars] == [D("1200"), D("-5000")]
+    assert r.bars[1].height == 2.0  # the smallest bar, its amount said in words
 
 
 # --- every breakdown adds up, whatever the sales --------------------------------------------------
@@ -793,7 +941,8 @@ def test_without_a_cancelled_ticket_it_agrees_with_the_day_page(books: Books) ->
 
 
 def _pad_sales(w: World) -> None:
-    """400 days of 20 sales per agency and one report a day with 30 lines, then fresh statistics."""
+    """400 days of 20 sales per agency (one ticket each, and a second version for one sale in
+    ten) and one report a day with 30 lines, then fresh statistics."""
     for agency_id, manager_id in (
         (w.seeded.agency_a, w.seeded.manager_a),
         (w.seeded.agency_b, w.seeded.manager_b),
@@ -840,6 +989,31 @@ def _pad_sales(w: World) -> None:
                         "ag_kind": "direct", "ag_label": "BRUGE", "pb": D("1500"),
                         "cost_total": D("1000"), "clt": "CLIENT", "payment_method": "cash",
                         "tickets": [], "source": "form", "actor_user_id": manager_id,
+                    }
+                    for head in heads
+                ],
+            )  # fmt: skip
+            s.execute(
+                insert(SaleVersion),
+                [
+                    {
+                        "agency_id": agency_id, "sale_id": head.id, "version_no": 2,
+                        "report_day_id": head.report_day_id, "staff_sign": head.staff_sign,
+                        "ag_kind": "direct", "ag_label": "BRUGE", "pb": D("1400"),
+                        "cost_total": D("1000"), "clt": "CLIENT", "payment_method": "cash",
+                        "tickets": [], "source": "form", "actor_user_id": manager_id,
+                    }
+                    for head in heads[::10]
+                ],
+            )  # fmt: skip
+            for head in heads[::10]:
+                head.current_version = 2
+            s.execute(
+                insert(SaleTicket),
+                [
+                    {
+                        "agency_id": agency_id, "sale_id": head.id, "position": 1,
+                        "doc_number": f"{agency_id:01d}{head.id:09d}"[-10:],
                     }
                     for head in heads
                 ],
@@ -902,8 +1076,17 @@ def test_the_reads_of_the_report_use_their_indexes(web_db: WebDb) -> None:
                 ),
             ),
             (
+                "version_no <",
+                lambda s: sales_report._history(s, a, *week),
+                (
+                    {"uq_report_days_agency_day"},
+                    {"ix_sales_agency_day_sign"},
+                    {"uq_sale_versions_agency_sale_version"},
+                ),
+            ),
+            (
                 "FROM sale_tickets",
-                lambda s: sales_report._origins(s, a, ["3940000001", "3940000002"]),
+                lambda s: sales_report._origins(s, a, [f"{a}{n:09d}"[-10:] for n in (5, 9)]),
                 (
                     {"uq_sale_tickets_agency_doc_number"},
                     {"uq_sales_agency_id_id", "pk_sales"},

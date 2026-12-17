@@ -179,3 +179,33 @@ L'application a un **budget IA par mois**. Quand il est atteint :
 **Coller le texte Amadeus marche toujours**, comme les demandes simples de la Discussion
 (« feuille du … », « qu'est-ce qui bloque ? », « billet … »). Le budget repart le mois suivant ;
 pour le changer, voyez le propriétaire de l'application.
+
+## 11. Comptes clients
+
+Menu **Clients**, bouton **Comptes clients** (ou **Compte et paiements** sur la fiche d'un
+client). Ce que doit un client n'est jamais saisi : l'application le calcule à partir de ses
+ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
+
+- **Comptes clients** : les clients qui doivent quelque chose, qui ont un crédit, une vente à
+  corriger ou une demande en attente. Le plus ancien impayé d'abord, avec son âge en jours.
+  Recherche par nom, téléphone ou code.
+- **Le compte d'un client** : ses ventes (P.B, payé, reste dû), ses paiements (numéro
+  `RG<aamm>-<numéro>`, et sur quelles ventes chacun est allé), ses remboursements et le solde.
+  Une vente payée autrement qu'à « Crédit » est payée le jour même. Une vente qui attend une
+  vérification dans « Ventes sans client » reste sur le compte de son ancien client (ou du
+  client proposé) jusqu'à ce qu'elle soit rattachée.
+- **Enregistrer un paiement** : montant, mode, date, référence, reçu par. Sans rien cocher, le
+  paiement va aux ventes impayées les plus anciennes ; une vente cochée est payée d'abord. Ce qui
+  dépasse reste en crédit. Une vente cochée reste à ce client : pour la changer de client,
+  cliquez d'abord **Retirer ce choix** sous le paiement.
+- **Rembourser** : rendre le crédit du client, ou l'argent rendu au comptoir pour une vente payée
+  au comptoir (cela ne change pas le solde : le P.B corrigé dit déjà ce qui reste payé). Un
+  motif est obligatoire.
+- **Annuler ce paiement** : pour un paiement enregistré par erreur, avec un motif. Le paiement
+  n'est ni modifié ni effacé ; il est marqué annulé.
+- **À approuver** : un remboursement ou une annulation saisis par la comptable ne comptent
+  qu'une fois **approuvés par le gérant** ; ceux du gérant comptent tout de suite.
+- **Dettes sans nom** : les ventes à crédit qui ne sont sur le compte de personne (« CLIENT »
+  sans téléphone). Rattachez-les au bon client et leur dette passe sur son compte.
+- **Prix à corriger** : une vente directe qui contient un billet annulé ne compte pas dans le
+  solde tant que son P.B n'est pas corrigé (modifiez la vente, retirez le billet annulé).

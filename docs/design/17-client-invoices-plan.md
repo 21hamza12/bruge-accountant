@@ -272,3 +272,79 @@ client cases of `tests/test_rls.py`.
 - **Privacy.** Searches are POSTs; URLs carry ids and fixed words; logs, audit details and the
   command's output carry ids, codes, counts and field names only. No cost and no profit on any
   client page.
+
+## 6. G2 as built (18 Dec 2026)
+
+Migration `0022` (five tables), the arithmetic `app/client_ledger.py` (pure), the service
+`app/client_accounts.py`, the pages `app/web/routes/client_accounts.py` (`/client-accounts`),
+two checks `permissions.can_record_client_payment` (manager, accountant) and
+`can_approve_client_correction` (manager), and `client_links.may_change_client` with its real
+rule. Tests: `tests/test_client_ledger.py` (hand-checked examples and random accounts (700 seeds)),
+`tests/test_client_accounts.py`, `tests/test_client_account_pages.py`,
+`tests/test_migration_0022.py`, and on Postgres only `tests/test_client_accounts_postgres.py` and
+the G2 cases of `tests/test_rls.py`.
+
+- **Tables.** `client_payments` (append-only; `seq` one running number per agency, `number`
+  `RG<yymm>-<seq>` from the month of recording, both unique; amount, method without `credit`,
+  reference, received by, recorded by, `request_key`), `client_payment_choices` (a sale ticked
+  on a payment; only withdrawn once, by whom, why: `undone` or `payment_cancelled`; its foreign
+  key names the sale's link `sale_clients`, not the sale, so a payment never locks a sale),
+  `client_refunds` and `client_payment_cancellations` (append-only, a reason of 5 characters,
+  `needs_approval`), `client_account_decisions` (append-only, the manager's one decision on
+  either). Triggers refuse UPDATE and DELETE on both databases; FORCE RLS, composite keys,
+  `GRANTS` (UPDATE on the choices only).
+- **The balance** is never stored. Owed: every counted direct sale at its P.B (the current
+  version, active); a sale not on « Crédit » is paid in full that day, so it never takes money;
+  money given back from the credit is owed back like a sale. Minus every payment that counts.
+  Positive: the client owes. The account of a client is that of its group (merged clients).
+  A waiting sale counts on its former client, else its suggested client, else in « Dettes sans
+  nom » (with the sales whose link is missing or not yet re-settled).
+- **The spread.** Only the ticks are stored. Reading, payments in date order: each pays its
+  ticked sales first (oldest first among them), then whatever every payment has left pays the
+  oldest unpaid lines; the rest is the credit. So a choice says which sales are paid first,
+  never how much; a sale corrected, voided or moved rebalances the account by itself; a credit
+  and a debt never stand side by side; every line is P.B = paid at the sale + paid since +
+  still owed, and the lines minus the credit are the balance (checked on every computation, a
+  mismatch raises). An excess over the ticked sales goes to the oldest others before it becomes
+  a credit (choice made here: a credit while sales are unpaid would confuse a reminder).
+- **Decision 31 on the account.** A direct sale holding a `CANX` ticket counts nothing (neither
+  its P.B nor what was paid at the counter) until its price is corrected, as the reports do; it
+  is listed under « Prix à corriger » on the account and counted on « Comptes clients »
+  (`client_ledger.KEEP_PRICE_WITH_CANCELLED`, the one place to change).
+- **Money given back** either gives back credit (at most the credit left once the other refunds
+  still waiting are counted; checked again on approval) or, for a sale paid at the counter, is
+  the cash given back for it: it is shown on that sale and moves no balance, because the
+  corrected P.B already says what is kept (at most the highest P.B the sale ever had).
+- **Approvals.** The accountant's refund or cancellation waits on « À approuver » and counts
+  once the manager approves it (a rejection needs a reason); the manager's counts at once. The
+  accountant may enter one only while an active manager could approve it. A cancellation that
+  counts withdraws the payment's ticks. One cancellation pending or counted per payment.
+- **`may_change_client`**: no while a live tick is on the sale. Attach and « Remettre à
+  vérifier » then answer « Un paiement a été mis sur cette vente (RG…) : … « Retirer ce choix »
+  »; the client's page shows « Payée par RG… » instead of the two buttons, with a link to the
+  account. Only a sale linked to the client and still owing may be ticked (a waiting sale may
+  not: it could move without asking).
+- **Locks.** Every write takes the clients' advisory lock first (waited for, like G1's pages),
+  then re-reads the request key (a double click that waited behind the first returns its row),
+  computes the account under the lock and writes. No sale, report day or partner lock is ever
+  taken; an agent's save that then tries `link_after_save` does not wait (it is settled by the
+  next sweep).
+- **Pages.** « Comptes clients » (from « Clients »), the account (`/client-accounts/<id>`,
+  from the client's page « Compte et paiements »), « Enregistrer un paiement », « Rembourser »,
+  « Annuler ce paiement », « Retirer ce choix », « À approuver », « Dettes sans nom ». P.B only,
+  no cost and no profit; searches are POSTs; rate limits `CLIENT_READ_USER` and
+  `CLIENT_WRITE_USER`; every form carries a `request_key`. « Comptes clients » reads the whole
+  agency in five queries plus the page's clients (only the sales on credit, or given back on,
+  can move a balance), whatever the number of clients.
+- **For G3 and G5.** `client_ledger.compute_account` takes `openings` (G5's unpaid invoices,
+  owed like the oldest sale) and returns every line's price, paid and remaining, and each
+  payment's allocations: an invoice can show what is already paid on its sales from them.
+  `may_change_client` is where G3 adds « on a live invoice ».
+- **For the owner.** Refunds have no number (only payments are `RG`); a cash refund for a sale
+  paid at the counter is a record, not a balance; a payment in excess first pays other unpaid
+  sales; decision 31 leaves a sale holding a cancelled ticket out of the balance.
+
+Only Postgres on GitHub can verify: RLS and grants on the five tables, the plpgsql triggers, six
+payments recorded at once getting 1 to 6, a double click racing itself, an agent's edit
+finishing while a payment holds the lock, and a move that waited for a payment being
+refused with its number.

@@ -279,8 +279,9 @@ Migration `0022` (five tables), the arithmetic `app/client_ledger.py` (pure), th
 `app/client_accounts.py`, the pages `app/web/routes/client_accounts.py` (`/client-accounts`),
 two checks `permissions.can_record_client_payment` (manager, accountant) and
 `can_approve_client_correction` (manager), and `client_links.may_change_client` with its real
-rule. Tests: `tests/test_client_ledger.py` (hand-checked examples and random accounts (700 seeds)),
-`tests/test_client_accounts.py`, `tests/test_client_account_pages.py`,
+rule. Tests: `tests/test_client_ledger.py` (hand-checked examples and random accounts (1 300 seeds)),
+`tests/test_client_accounts.py`, `tests/test_client_account_rules.py` (the review's cases),
+`tests/test_client_account_pages.py`,
 `tests/test_migration_0022.py`, and on Postgres only `tests/test_client_accounts_postgres.py` and
 the G2 cases of `tests/test_rls.py`.
 
@@ -309,12 +310,31 @@ the G2 cases of `tests/test_rls.py`.
   a credit (choice made here: a credit while sales are unpaid would confuse a reminder).
 - **Decision 31 on the account.** A direct sale holding a `CANX` ticket counts nothing (neither
   its P.B nor what was paid at the counter) until its price is corrected, as the reports do; it
-  is listed under « Prix à corriger » on the account and counted on « Comptes clients »
-  (`client_ledger.KEEP_PRICE_WITH_CANCELLED`, the one place to change).
-- **Money given back** either gives back credit (at most the credit left once the other refunds
-  still waiting are counted; checked again on approval) or, for a sale paid at the counter, is
-  the cash given back for it: it is shown on that sale and moves no balance, because the
-  corrected P.B already says what is kept (at most the highest P.B the sale ever had).
+  is listed under « Prix à corriger » on the account and counted on « Comptes clients », on
+  credit or paid at the counter (the list narrows the rows it reads with a text search for
+  `CANX` in the tickets, then decides on each one) (`client_ledger.KEEP_PRICE_WITH_CANCELLED`,
+  the one place to change).
+- **Money given back** (rules in `client_ledger`, checked when asked and again, on the account
+  as it is then, when the manager approves: `client_accounts._check_refund`):
+  - **from the credit** (`refundable_credit`): at most the credit left once the other refunds
+    waiting are counted; **nothing while a sale holding a cancelled ticket waits for its price**
+    (its payments look like credit, but what it owes is unknown); the message names the sale.
+    A **paid credit sale that moved** (switched to another payment method, voided, made a
+    partner sale: `ClientAccount.moved`, the account computed as if it still were at its last
+    « Crédit » version) is shown on the account, on the payment concerned and on the form; while
+    its money is in the credit, only the manager gives credit back, ticking a confirmation
+    (audited `confirmed_moved_credit`; the same box on « À approuver »).
+  - **at the counter, for one sale** (`counter_room`): counted and waiting together, at most
+    what was really received on it and is no longer due: the highest P.B it had while direct
+    and not on « Crédit » (`SaleItem.counter_received`) minus its current P.B. So the P.B is
+    corrected first, then the difference goes back. It moves no balance; if the P.B later goes
+    back up, what went back beyond that is owed again (`Line.counter_excess`, taken off what
+    was paid at the sale). A sale on « Crédit » gives nothing back at the counter (it says
+    nothing was paid there: its whole P.B is owed; cash it really got belongs on the account as
+    a payment, and then it is credit). A sale whose price waits gives nothing. A **voided** sale
+    or one that **became a partner sale**: the rule gives everything received (nothing is kept
+    any more), but the sale is no longer on the client's account, so it is refused there, and a
+    refund waiting on it is refused at approval (for the owner: see below).
 - **Approvals.** The accountant's refund or cancellation waits on « À approuver » and counts
   once the manager approves it (a rejection needs a reason); the manager's counts at once. The
   accountant may enter one only while an active manager could approve it. A cancellation that
@@ -323,7 +343,23 @@ the G2 cases of `tests/test_rls.py`.
   vérifier » then answer « Un paiement a été mis sur cette vente (RG…) : … « Retirer ce choix »
   »; the client's page shows « Payée par RG… » instead of the two buttons, with a link to the
   account. Only a sale linked to the client and still owing may be ticked (a waiting sale may
-  not: it could move without asking).
+  not: it could move without asking). While a tick freezes a sale, the matching only moves the
+  link's version forward and keeps what it was settled for; once nothing freezes it (« Retirer
+  ce choix », or its payment's cancellation counting), `client_links.recheck_released` puts a
+  sale that changed meanwhile (another name or phone, or no longer direct) back to « look
+  again » (version 0) and the next sweep matches it by G1's rules. Meanwhile a ticked sale
+  switched to a partner sale stays linked but counts on no account (only direct sales do): its
+  tick is ignored, the money goes to the oldest unpaid lines or the credit, and if it was a paid
+  credit sale that credit is flagged as moved.
+- **Money on a sale that moves.** « Rattacher » (one sale or a group) and « Remettre à vérifier »
+  say when payments are already on the sale (`client_accounts.money_on_sales`, a fixed number of
+  queries): both accounts change. A line counted only because its sale waits (former or
+  suggested client) is `provisional` (`SaleRow`, `SaleItem`, `Line`): marked on the account, and
+  the flag a reminder (G3, G4) uses to leave it out.
+- **« À approuver »** says before the click why a refund can no longer be approved, when it
+  needs the confirmation above, and when approving a cancellation would leave the client owing
+  money already given back from its credit (`cancellation_leaves_owing`; also on « Annuler ce
+  paiement »).
 - **Locks.** Every write takes the clients' advisory lock first (waited for, like G1's pages),
   then re-reads the request key (a double click that waited behind the first returns its row),
   computes the account under the lock and writes. No sale, report day or partner lock is ever
@@ -341,8 +377,12 @@ the G2 cases of `tests/test_rls.py`.
   payment's allocations: an invoice can show what is already paid on its sales from them.
   `may_change_client` is where G3 adds « on a live invoice ».
 - **For the owner.** Refunds have no number (only payments are `RG`); a cash refund for a sale
-  paid at the counter is a record, not a balance; a payment in excess first pays other unpaid
-  sales; decision 31 leaves a sale holding a cancelled ticket out of the balance.
+  paid at the counter is a record, not a balance (unless the P.B goes back up); a payment in
+  excess first pays other unpaid sales; decision 31 leaves a sale holding a cancelled ticket out
+  of the balance and blocks giving credit back meanwhile. To decide: cash received at the
+  counter on a sale later **voided** cannot be recorded as given back here (the sale is no
+  longer on the account); and a counter refund already counted on a sale later switched to
+  « Crédit » stays a record (the client owes the whole P.B on credit).
 
 Only Postgres on GitHub can verify: RLS and grants on the five tables, the plpgsql triggers, six
 payments recorded at once getting 1 to 6, a double click racing itself, an agent's edit

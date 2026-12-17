@@ -193,19 +193,39 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   `RG<aamm>-<numéro>`, et sur quelles ventes chacun est allé), ses remboursements et le solde.
   Une vente payée autrement qu'à « Crédit » est payée le jour même. Une vente qui attend une
   vérification dans « Ventes sans client » reste sur le compte de son ancien client (ou du
-  client proposé) jusqu'à ce qu'elle soit rattachée.
+  client proposé) jusqu'à ce qu'elle soit rattachée : elle est marquée « provisoire » et ne
+  figurera pas dans une relance.
 - **Enregistrer un paiement** : montant, mode, date, référence, reçu par. Sans rien cocher, le
   paiement va aux ventes impayées les plus anciennes ; une vente cochée est payée d'abord. Ce qui
   dépasse reste en crédit. Une vente cochée reste à ce client : pour la changer de client,
-  cliquez d'abord **Retirer ce choix** sous le paiement.
-- **Rembourser** : rendre le crédit du client, ou l'argent rendu au comptoir pour une vente payée
-  au comptoir (cela ne change pas le solde : le P.B corrigé dit déjà ce qui reste payé). Un
-  motif est obligatoire.
+  cliquez d'abord **Retirer ce choix** sous le paiement. Si la vente a été modifiée entre-temps
+  (autre nom, autre téléphone, vente partenaire), elle est alors vérifiée de nouveau comme une
+  vente nouvelle.
+- **Rattacher** et **Remettre à vérifier** préviennent quand des paiements sont déjà sur la
+  vente : la déplacer change les deux comptes (elle sera due par le nouveau client, et l'argent
+  ira aux autres ventes de l'ancien ou restera en crédit chez lui).
+- **Rembourser** : un motif est obligatoire. Deux cas :
+  - **le crédit du client** : au plus le crédit, moins les remboursements qui attendent le
+    gérant. Rien tant qu'une de ses ventes a un **prix à corriger** (corrigez-le d'abord : le
+    message dit laquelle). Si une partie du crédit vient d'une vente à crédit déjà payée puis
+    passée en espèces, annulée ou passée en vente partenaire, le compte l'affiche sur le
+    paiement concerné : vérifiez que l'argent est vraiment à rendre ; seul le gérant peut alors
+    le rendre, en cochant la confirmation.
+  - **une vente payée au comptoir** : corrigez d'abord son P.B (billets annulés), puis rendez la
+    différence. On rend au plus le plus haut P.B payé au comptoir moins le P.B actuel, moins ce
+    qui a déjà été rendu ou attend le gérant ; le formulaire affiche ce qui reste. Cela ne change
+    pas le solde. Si le P.B remonte ensuite, ce qui a été rendu en trop redevient dû par le
+    client. Rien pour une vente à crédit, annulée ou passée en vente partenaire.
 - **Annuler ce paiement** : pour un paiement enregistré par erreur, avec un motif. Le paiement
-  n'est ni modifié ni effacé ; il est marqué annulé.
+  n'est ni modifié ni effacé ; il est marqué annulé. Si son argent a déjà été rendu au client, la
+  page dit combien le client devra une fois l'annulation comptée.
 - **À approuver** : un remboursement ou une annulation saisis par la comptable ne comptent
-  qu'une fois **approuvés par le gérant** ; ceux du gérant comptent tout de suite.
+  qu'une fois **approuvés par le gérant** ; ceux du gérant comptent tout de suite. Le gérant
+  approuve sur le compte tel qu'il est au moment d'approuver : tout est vérifié de nouveau, et
+  la page dit à l'avance ce qui serait refusé, ce qu'il faut confirmer, et ce qu'une annulation
+  laisserait à payer.
 - **Dettes sans nom** : les ventes à crédit qui ne sont sur le compte de personne (« CLIENT »
   sans téléphone). Rattachez-les au bon client et leur dette passe sur son compte.
 - **Prix à corriger** : une vente directe qui contient un billet annulé ne compte pas dans le
-  solde tant que son P.B n'est pas corrigé (modifiez la vente, retirez le billet annulé).
+  solde tant que son P.B n'est pas corrigé (modifiez la vente, retirez le billet annulé), qu'elle
+  soit à crédit ou payée au comptoir ; « Comptes clients » la compte aussi.

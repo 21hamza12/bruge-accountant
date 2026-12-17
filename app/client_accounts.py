@@ -26,9 +26,13 @@ a ticked sale keeps its client (``client_links.may_change_client``) until the ti
 (« Retirer ce choix »). A payment is never edited or deleted: a mistake is cancelled.
 
 **Money given back** either gives back the client's credit (at most the credit left once the
-other refunds still waiting are counted, checked again when the manager approves) or, for a
-sale paid at the counter, is the cash given back for it (``at_counter``: no balance moves; at
-most the highest P.B the sale ever had).
+other refunds still waiting are counted; nothing while a sale waits for its price; a credit
+that comes from a paid credit sale that moved, ``ClientAccount.moved``, only by the manager,
+confirming it) or, for a sale paid at the counter, is the cash given back for it
+(``at_counter``: no balance moves; with what was given back or waits on that sale, at most the
+highest P.B it had while paid at the counter minus its current P.B, ``client_ledger
+.counter_room``). Every condition is checked when it is asked and again when the manager
+approves (``_check_refund``).
 
 **Locks.** Every write first takes ``client_links.lock_clients`` (the agency's exclusive
 advisory lock, always the first lock of its transaction, waited for like G1's pages do), so two

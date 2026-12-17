@@ -972,6 +972,10 @@ select:focus-visible {
   border-block-end: 0;
 }
 
+.table .row-total td {
+  font-weight: 600;
+}
+
 .table .col-end {
   text-align: end;
 }

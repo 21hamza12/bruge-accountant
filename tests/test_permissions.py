@@ -53,6 +53,8 @@ MATRIX: dict[str, frozenset[str]] = {
     "can_see_profit": frozenset({ROLE_MANAGER}),
     # Owner's decision, 30 Oct 2026: no total of cost or of P.B for the agents.
     "can_see_totals": frozenset({ROLE_MANAGER, ROLE_ACCOUNTANT}),
+    # Owner's decision, 17 Dec 2026: the sales report (revenue and cost over a period).
+    "can_see_sales_report": frozenset({ROLE_MANAGER}),
 }
 # Granted to staff alone: the others write sales through can_edit_any_entry.
 STAFF_ONLY = frozenset({"can_enter_own_sales"})
@@ -336,11 +338,13 @@ def test_accountant_sees_all_signs_in_shell(env: Env) -> None:
         manager_html = m.get("/").text
     with env.as_user(ACCOUNTANT_PHONE, PASSWORD_S) as c:
         html = c.get("/").text
-    # The same menu as the manager's, derived and not hardcoded, minus the staff management.
+    # The same menu as the manager's, derived and not hardcoded, minus the staff management and
+    # the sales report (decision 29).
     manager_links, links = SIDE_HREFS.findall(manager_html), SIDE_HREFS.findall(html)
     assert "/questions" not in links
-    assert "/staff" in manager_links
-    assert links == [h for h in manager_links if h != "/staff"]
+    manager_only = {"/staff", "/sales-report"}
+    assert manager_only <= set(manager_links)
+    assert links == [h for h in manager_links if h not in manager_only]
     assert 'href="/staff"' not in html  # but no staff management
     role = USER_ROLE.search(html)
     assert role is not None and role.group(1) == "Comptable"

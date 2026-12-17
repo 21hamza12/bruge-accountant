@@ -90,6 +90,10 @@ PARTNER_PERIOD_CLOSE_USER = Limit("partner_period_close_user", 30, 3600)
 # Downloads of a partner statement (Excel, F3): each one reads a period and builds a workbook;
 # a few dozen a day is normal, 60 an hour for each user stops a script.
 PARTNER_STATEMENT_USER = Limit("partner_statement_user", 60, 3600)
+# « Bilan des ventes » (H1): a page may add up two years of sales, so 300 an hour for each user...
+SALES_REPORT_READ_USER = Limit("sales_report_read_user", 300, 3600)
+# ... and 60 downloads of it as Excel.
+SALES_REPORT_EXPORT_USER = Limit("sales_report_export_user", 60, 3600)
 # Entering opening balances at the switch-over (F5): once per partner, a few dozen in one
 # sitting from the bulk page; 60 an hour for each user.
 PARTNER_OPENING_WRITE_USER = Limit("partner_opening_write_user", 60, 3600)

@@ -64,6 +64,12 @@ def can_see_totals(user: User) -> bool:
     return user.role in _MANAGER_OR_ACCOUNTANT
 
 
+def can_see_sales_report(user: User) -> bool:
+    """« Bilan des ventes » (phase H), page and Excel: the manager only (decision 29). Its totals of
+    revenue and cost give the profit away, so the accountant does not get it either."""
+    return user.role in _MANAGER_ONLY
+
+
 def can_view_agency_details(user: User) -> bool:
     """Read « Coordonnées de l'agence », printed on the partner statements (phase F3)."""
     return user.role in _MANAGER_OR_ACCOUNTANT

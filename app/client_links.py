@@ -43,7 +43,8 @@ empty loses its phone, so that phone identifies nobody wrongly (it keeps its nam
 matched again, except that a client chosen by a person is not replaced: the sale waits
 (``changed``) with that client suggested. A switch to a partner sale clears any link. A void keeps
 the link; readers only count active sales. Before any link moves, ``may_change_client`` is asked
-(G2 and G3 will refuse once a sale is invoiced or paid); so before a client is corrected in place.
+(G2 refuses while a payment was explicitly put on the sale; G3 will once it is invoiced); so
+before a client is corrected in place.
 A sale that starts waiting keeps the client it had (``former_client_id``) until it is linked
 again: its debt is never lost.
 
@@ -99,6 +100,8 @@ from app.models import (
     Client,
     ClientAlias,
     ClientAliasEvent,
+    ClientPayment,
+    ClientPaymentChoice,
     Sale,
     SaleClient,
     SaleClientEvent,
@@ -142,11 +145,38 @@ class LinkFrozen(Exception):
     """The client of this sale may no longer change (``may_change_client``)."""
 
 
+def _live_choices(agency_id: int, sale_id: int) -> Any:
+    return (
+        select(ClientPayment.number)
+        .join(
+            ClientPaymentChoice,
+            and_(
+                ClientPaymentChoice.agency_id == ClientPayment.agency_id,
+                ClientPaymentChoice.payment_id == ClientPayment.id,
+            ),
+        )
+        .where(
+            ClientPaymentChoice.agency_id == agency_id,
+            ClientPaymentChoice.sale_id == sale_id,
+            ClientPaymentChoice.withdrawn_at.is_(None),
+        )
+    )
+
+
 def may_change_client(db: Session, agency_id: int, sale_id: int) -> bool:
-    """Whether the client of a sale may still change. Always yes in G1; G2 and G3 will say no for
-    a sale on an invoice or paid on account. Every path that moves a link asks it."""
-    del db, agency_id, sale_id
-    return True
+    """Whether the client of a sale may still change. Every path that moves a link asks it.
+
+    G2: no while a payment was explicitly put on the sale (a live ``client_payment_choices``
+    row): the accountant chose that this client's money pays this sale, so the sale stays with
+    the client until that choice is withdrawn (« Retirer ce choix » on the client's account).
+    Anything else may move, and the balances follow (they are computed, never stored). G3 will
+    add the sales on an invoice."""
+    return db.scalar(_live_choices(agency_id, sale_id).limit(1)) is None
+
+
+def frozen_by(db: Session, agency_id: int, sale_id: int) -> list[str]:
+    """The numbers of the payments explicitly put on this sale (why it keeps its client)."""
+    return list(db.scalars(_live_choices(agency_id, sale_id).order_by(ClientPayment.seq)))
 
 
 def lock_clients(db: Session, agency_id: int, *, wait: bool = True) -> bool:

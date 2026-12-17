@@ -159,3 +159,80 @@ def test_migration_0003_upgrade_then_downgrade_with_a_future_grant_table(
     migrate(db_url, app_role=role, revision="0003")
     with app_role_env(role):
         command.downgrade(alembic_config(db_url), "0002")
+
+
+# --- an older release keeps working (expand-only, from 0021 on) -------------------------------
+
+EXPAND_ONLY_FROM = 21
+
+
+def _columns(url: str) -> dict[str, dict[str, tuple[bool, object]]]:
+    from sqlalchemy import inspect
+
+    engine = create_engine(url)
+    try:
+        insp = inspect(engine)
+        return {
+            table: {c["name"]: (bool(c["nullable"]), c["default"]) for c in insp.get_columns(table)}
+            for table in insp.get_table_names()
+        }
+    finally:
+        engine.dispose()
+
+
+def _later_revisions() -> list[tuple[str, str]]:
+    from alembic.script import ScriptDirectory
+
+    from tests.conftest import alembic_config
+
+    script = ScriptDirectory.from_config(alembic_config("sqlite://"))
+    found = [
+        (r.revision, str(r.down_revision))
+        for r in script.walk_revisions()
+        if r.revision.isdigit() and int(r.revision) >= EXPAND_ONLY_FROM
+    ]
+    return sorted(found)
+
+
+type Shape = dict[str, dict[str, tuple[bool, object]]]
+
+
+def required_additions(before: Shape, after: Shape) -> list[str]:
+    """The columns added to a table that existed before, NOT NULL and without a default."""
+    return [
+        f"{table}.{name}"
+        for table, columns in after.items()
+        if table in before
+        for name, (nullable, default) in columns.items()
+        if name not in before[table] and not nullable and default is None
+    ]
+
+
+def test_no_later_migration_adds_a_required_column_without_a_default_to_an_existing_table(
+    tmp_path: Any,
+) -> None:
+    """A rollback runs the older release against the newer database: an INSERT of the older code
+    does not know a new column, so a new column of an EXISTING table must be nullable or have a
+    server default. New tables may have any column. Checked on every migration from 0021 on."""
+    url = f"sqlite:///{tmp_path / 'expand.db'}"
+    revisions = _later_revisions()
+    assert revisions and revisions[0][0] == f"{EXPAND_ONLY_FROM:04d}"
+    migrate(url, revision=revisions[0][1])
+    for revision, _ in revisions:
+        before = _columns(url)
+        migrate(url, revision=revision)
+        assert required_additions(before, _columns(url)) == [], revision
+
+
+def test_the_expand_only_check_refuses_a_required_column() -> None:
+    before: Shape = {"sales": {"id": (False, None)}}
+    after: Shape = {
+        "sales": {
+            "id": (False, None),
+            "must": (False, None),  # refused
+            "maybe": (True, None),
+            "zero": (False, "0"),
+        },
+        "new_table": {"id": (False, None), "anything": (False, None)},
+    }
+    assert required_additions(before, after) == ["sales.must"]

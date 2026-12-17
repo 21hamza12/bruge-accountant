@@ -89,3 +89,45 @@ def test_the_head_itself_is_an_ordinary_run(
     assert main(["init-db", "--db", migrated]) == 0
     captured = capsys.readouterr()
     assert "database ready" in captured.out and "warning" not in captured.err
+
+
+def test_skipping_the_upgrade_sends_an_alert(
+    migrated: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[tuple[BaseException, dict[str, str]]] = []
+    monkeypatch.setattr(
+        "app.cli.alerting.capture_exception", lambda exc, **tags: sent.append((exc, tags))
+    )
+    _stamp(migrated, f"{int(_head()) + 1:04d}")
+    assert main(["init-db", "--db", migrated]) == 0
+    [(alert, tags)] = sent
+    assert type(alert).__name__ == "UpgradeSkipped" and tags == {"job": "init-db"}
+    assert migrated not in str(alert)
+
+
+@pytest.mark.parametrize("table", ["agencies", "sales", "clients", "client_alias_events"])
+def test_a_newer_revision_on_a_database_that_is_not_ours_fails(
+    migrated: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+) -> None:
+    """A core table, or one of our own head's, is missing: not a newer database of ours."""
+    sent: list[BaseException] = []
+    monkeypatch.setattr("app.cli.alerting.capture_exception", lambda exc, **_: sent.append(exc))
+    later = f"{int(_head()) + 2:04d}"
+    _stamp(migrated, later)
+    engine = create_engine(migrated)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys = OFF"))
+            conn.execute(text(f"DROP TABLE {table}"))
+    finally:
+        engine.dispose()
+    before = _state(migrated)
+    assert main(["init-db", "--db", migrated]) == 1
+    err = capsys.readouterr().err
+    assert "not a newer database of this application" in err and table in err
+    assert "warning" not in err
+    assert _state(migrated) == before
+    assert [type(e).__name__ for e in sent] == ["NotOurDatabase"]

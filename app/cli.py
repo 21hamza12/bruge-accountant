@@ -27,6 +27,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
 from pydantic import ValidationError
+from sqlalchemy import inspect
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 
 from app import alerting, audit, db_roles
@@ -39,7 +40,7 @@ from app.auth.phone import InvalidPhoneError, mask_phone, normalize_phone
 from app.auth.ratelimit import purge_expired_windows
 from app.auth.temp_passwords import TEMP_PASSWORD_TTL
 from app.clock import utc_now
-from app.db import default_database_url, make_engine, make_session_factory
+from app.db import Base, default_database_url, make_engine, make_session_factory
 from app.demo import (
     ALL_PHONES,
     OVERRIDE_FLAG,
@@ -282,29 +283,50 @@ def _fail(message: str, code: int) -> int:
 _REVISION = re.compile(r"\d{4}", re.ASCII)
 
 
-def _ahead_of_scripts(cfg: Config, url: str) -> list[str]:
-    """The database's revisions when it was migrated by a NEWER release: every one unknown here,
-    a four-digit number above our head (revisions are numbered in order). Empty otherwise, also
-    for an unknown revision that is not simply later: then the upgrade fails, as it should."""
+class UpgradeSkipped(RuntimeError):
+    """Sent as an alert: ``init-db`` left a database newer than this release alone (a rollback).
+    The text is fixed: no URL, no data."""
+
+
+class NotOurDatabase(RuntimeError):
+    """Sent as an alert: the database says it is newer, but lacks tables of this release."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Ahead:
+    revisions: list[str]  # the database's, when every unknown one is simply later than our head
+    missing: list[str]  # tables of this release (its models) the database does not have
+
+
+def _ahead_of_scripts(cfg: Config, url: str) -> _Ahead:
+    """When the database was migrated by a NEWER release: its revisions (every one unknown here,
+    a four-digit number above our head, revisions being numbered in order) and the tables of this
+    release it lacks. A newer release of ours only ever adds (expand-only migrations), so a
+    database that is really ours has every table this release knows, the core ones and those of
+    our own head. Empty revisions otherwise, also for an unknown revision that is not simply
+    later: then the upgrade fails, as it should."""
+    nothing = _Ahead([], [])
     script = ScriptDirectory.from_config(cfg)
     known = {r.revision for r in script.walk_revisions()}
     heads = script.get_heads()
     if not heads or not all(_REVISION.fullmatch(h) for h in heads):
-        return []
+        return nothing
     try:
         engine = make_engine(url)
         try:
             with engine.connect() as conn:
                 current = MigrationContext.configure(conn).get_current_heads()
+                present = set(inspect(conn).get_table_names())
         finally:
             engine.dispose()
     except SQLAlchemyError:
-        return []  # the upgrade reports it
+        return nothing  # the upgrade reports it
     unknown = [r for r in current if r not in known]
     newest = max(int(h) for h in heads)
     if unknown and all(_REVISION.fullmatch(r) and int(r) > newest for r in unknown):
-        return list(current)
-    return []
+        wanted = set(Base.metadata.tables) | {"alembic_version"}
+        return _Ahead(list(current), sorted(wanted - present))
+    return nothing
 
 
 def _init_db(url: str) -> int:
@@ -312,14 +334,31 @@ def _init_db(url: str) -> int:
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     ahead = _ahead_of_scripts(cfg, url)
-    if ahead:
+    if ahead.revisions:
         heads = ", ".join(ScriptDirectory.from_config(cfg).get_heads())
+        revisions = ", ".join(ahead.revisions)
+        if ahead.missing:
+            shown = ", ".join(ahead.missing[:5])
+            alerting.capture_exception(
+                NotOurDatabase("init-db refused a database that lacks tables of this release"),
+                job="init-db",
+            )
+            return _fail(
+                f"the database is at revision {revisions}, unknown to this release ({heads}), "
+                f"and lacks {len(ahead.missing)} of its tables ({shown}): it is not a newer "
+                "database of this application. Check DATABASE_URL. Nothing was changed.",
+                EXIT_FAILURE,
+            )
         message = (
-            f"warning: the database is at revision {', '.join(ahead)}, newer than this release "
+            f"warning: the database is at revision {revisions}, newer than this release "
             f"({heads}): a rollback. Nothing was changed."
         )
         print(message, file=sys.stderr)
         _log.warning("init-db: database ahead of this release, nothing changed")
+        alerting.capture_exception(
+            UpgradeSkipped("init-db skipped the upgrade: the database is newer than this release"),
+            job="init-db",
+        )
         return EXIT_OK
     try:
         command.upgrade(cfg, "head")

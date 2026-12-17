@@ -116,6 +116,21 @@
               {% if "enter" in row.actions %}
               <a class="btn" href="/flags/{{ row.id }}/enter">{{ _("Saisir cette vente") }}</a>
               {% endif %}
+              {% if "not_a_sale" in row.actions %}
+              <details>
+                <summary class="btn">{{ _("Pas une vente") }}</summary>
+                <form class="form" method="post" action="/flags/{{ row.id }}/answer">
+                  {% include "_csrf.html" %}
+                  <input type="hidden" name="choice" value="not_a_sale">
+                  <p class="muted">{{ _("Le billet reste dans le rapport Amadeus ; aucune vente n'est créée. Le gérant ou la comptable doit valider.") }}</p>
+                  <div class="field">
+                    <label for="not-sale-{{ row.id }}">{{ _("Motif (5 caractères au moins)") }}</label>
+                    <input id="not-sale-{{ row.id }}" name="reason" type="text" required minlength="5" maxlength="500" autocomplete="off">
+                  </div>
+                  <button class="btn btn-primary" type="submit">{{ _("Écarter ce billet") }}</button>
+                </form>
+              </details>
+              {% endif %}
             </div>
             {% endif %}
           </td>

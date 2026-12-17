@@ -2,7 +2,8 @@
 
 Decision 18 (docs/design/02-open-decisions.md): the agent who issued the ticket answers; a change of
 cost, ticket number, ticket type, sign or passenger type also needs the accountant or the manager,
-and **nobody validates their own answer**. A void of an entry always needs a validator.
+and **nobody validates their own answer**. A void of an entry always needs a validator, and so
+does « Pas une vente » (decision 27): a report ticket nobody entered, set aside with a reason.
 
 The parts, all importable from here:
 
@@ -10,6 +11,7 @@ The parts, all importable from here:
 * ``overrides``: one-off partner fees and the validators' queue and counts.
 * ``gate``: the partner list, ``can_close`` / ``close_day`` and the read-only ``gate_status``.
 * ``corrections``: ``corrections_for``, what the TJQ APRES (B10) shows as corrected.
+* ``set_aside``: the tickets set aside as not a sale, for the pages and the TJQ APRES.
 * ``common``: errors, messages, and the helpers the others share.
 
 After a decision that edits or voids a sale the comparison of the day is run again, so the flags
@@ -64,6 +66,7 @@ from app.approvals.overrides import (
     validate_override,
     validation_queue,
 )
+from app.approvals.set_aside import SetAside, set_aside_docs, set_aside_for_day
 
 __all__ = [
     "AMADEUS_REASON",
@@ -80,6 +83,7 @@ __all__ = [
     "GateStatus",
     "NotSentPrefill",
     "PartnerList",
+    "SetAside",
     "SituationChanged",
     "ValidateResult",
     "ValidationQueue",
@@ -97,6 +101,8 @@ __all__ = [
     "pending_override_count",
     "prefill_for_not_sent",
     "require_can_close",
+    "set_aside_docs",
+    "set_aside_for_day",
     "to_answer_count",
     "to_validate_count",
     "to_validate_query",

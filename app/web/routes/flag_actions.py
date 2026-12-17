@@ -4,7 +4,8 @@ that was not sent.
 
 * ``POST /flags/{id}/answer`` (staff for the flags of their own signs, manager and accountant for
   any): ``choice`` and ``reason``. The service decides everything (``app/approvals.py``); a flag
-  that is not the user's is a 404, like one that does not exist.
+  that is not the user's is a 404, like one that does not exist. For a ticket not sent the choice
+  is ``not_a_sale`` (« Pas une vente », decision 27: a reason, then a second person validates).
 * ``GET /flags/validate``, ``POST /flags/{id}/validate``, ``POST /flags/overrides/{sale}/validate``
   (manager and accountant): approve, or reject with a reason. A validator never validates their own
   answer: the button is disabled and the server refuses with a 403 anyway.

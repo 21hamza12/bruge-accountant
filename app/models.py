@@ -1009,12 +1009,21 @@ CHOICE_AMADEUS_RIGHT = "amadeus_right"
 CHOICE_MINE_RIGHT = "mine_right"
 CHOICE_VOID_ENTRY = "void_entry"
 CHOICE_ACKNOWLEDGED = "acknowledged"  # the agent keeps the entry and waits for a later report
+# A ticket of the report that nobody entered is set aside: it was never a sale (decision 27,
+# migration 0020). The Amadeus line stays; no sale is made; a validator must approve.
+CHOICE_NOT_A_SALE = "not_a_sale"
 CHOICE_VALIDATED = "validated"
 CHOICE_REJECTED = "rejected"
-AGENT_CHOICES = (CHOICE_AMADEUS_RIGHT, CHOICE_MINE_RIGHT, CHOICE_VOID_ENTRY, CHOICE_ACKNOWLEDGED)
+AGENT_CHOICES = (
+    CHOICE_AMADEUS_RIGHT,
+    CHOICE_MINE_RIGHT,
+    CHOICE_VOID_ENTRY,
+    CHOICE_ACKNOWLEDGED,
+    CHOICE_NOT_A_SALE,
+)
 VALIDATOR_CHOICES = (CHOICE_VALIDATED, CHOICE_REJECTED)
 DECISION_CHOICES = (*AGENT_CHOICES, *VALIDATOR_CHOICES)
-REASON_REQUIRED_CHOICES = (CHOICE_MINE_RIGHT, CHOICE_REJECTED, CHOICE_VOID_ENTRY)
+REASON_REQUIRED_CHOICES = (CHOICE_MINE_RIGHT, CHOICE_REJECTED, CHOICE_VOID_ENTRY, CHOICE_NOT_A_SALE)
 ACK_PARTNER_LIST = "partner_list"
 ACK_OVERRIDE = "override"
 ACK_KINDS = (ACK_PARTNER_LIST, ACK_OVERRIDE)
@@ -1024,7 +1033,7 @@ class FlagDecision(Base):
     """Append-only: one answer of an agent or one decision of a validator on a flag (who, when,
     why, the old and the new value). Nothing is ever updated or deleted; the flag's own status
     says where it stands now. A reason of 5 characters or more is required for ``mine_right``,
-    ``rejected`` and ``void_entry``."""
+    ``rejected``, ``void_entry`` and ``not_a_sale`` (the last one since migration 0020)."""
 
     __tablename__ = "flag_decisions"
     __table_args__ = (

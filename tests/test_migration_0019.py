@@ -46,11 +46,11 @@ def _checks(url: str, table: str) -> dict[str, str]:
         engine.dispose()
 
 
-def test_0019_follows_0018_and_is_the_head() -> None:
+def test_0019_follows_0018_and_the_chain_has_a_single_head() -> None:
     script = ScriptDirectory.from_config(alembic_config("sqlite://"))
     revision = script.get_revision("0019")
     assert revision is not None and revision.down_revision == "0018"
-    assert script.get_heads() == ["0019"]
+    assert len(script.get_heads()) == 1  # 0020 is the head now: see test_migration_0020
 
 
 def test_the_migration_keeps_its_own_copy_of_the_floor() -> None:

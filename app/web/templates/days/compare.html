@@ -16,6 +16,9 @@
   </form>
 </section>
 
+{% if set_aside %}<p class="muted" id="set-aside-note">{{ _("Les billets écartés (pas une vente) ne sont pas dans le TJQ APRES de l'application : s'ils sont dans sa feuille, ils apparaissent dans « Seulement dans sa feuille ».") }}</p>{% endif %}
+{% include "days/_set_aside.html" %}
+
 {% if result %}
 <section class="card" aria-labelledby="result-title">
   <h2 class="card-title" id="result-title">{{ _("Résultat") }}</h2>

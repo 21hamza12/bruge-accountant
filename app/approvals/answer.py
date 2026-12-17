@@ -3,7 +3,9 @@
 * ``answer_flag``: the agent of the sign (staff), or a manager or accountant. ``amadeus_right``
   edits the sale at once when the field is the agent's own (name, airline, booking reference),
   else it waits; ``mine_right`` keeps the app value; ``void_entry`` asks for the sale to be voided;
-  ``acknowledged`` records that the agent waits for a later report.
+  ``acknowledged`` records that the agent waits for a later report; ``not_a_sale`` (a ``not_sent``
+  flag, decision 27) sets a report ticket aside as never a sale, with a reason, and always waits
+  for a validator. An inactive account may neither answer nor validate.
 * Anything that moves money, attribution, fare class or the ticket itself, and every void, is
   **answered**, not applied: a validator who is not the answerer approves it, and only then is the
   sale edited or voided, built on the version of the sale the agent looked at. If the sale moved
@@ -26,6 +28,7 @@ from app.approvals.common import (
     ALREADY_ANSWERED,
     BAD_CHOICE,
     GONE,
+    INACTIVE_ACTOR,
     NO_ANSWER_FOR_KIND,
     NO_ANSWER_RIGHT,
     NO_SIGN_CHANGE,
@@ -58,6 +61,7 @@ from app.models import (
     CHOICE_ACKNOWLEDGED,
     CHOICE_AMADEUS_RIGHT,
     CHOICE_MINE_RIGHT,
+    CHOICE_NOT_A_SALE,
     CHOICE_REJECTED,
     CHOICE_VALIDATED,
     CHOICE_VOID_ENTRY,
@@ -80,6 +84,8 @@ from app.models import (
 ALLOWED_CHOICES: Final[dict[str, tuple[str, ...]]] = {
     FLAG_DIFFERENT: (CHOICE_AMADEUS_RIGHT, CHOICE_MINE_RIGHT),
     FLAG_NOT_IN_AMADEUS: (CHOICE_VOID_ENTRY, CHOICE_ACKNOWLEDGED),
+    # « Saisir cette vente » (``prefill_for_not_sent``) is the other way out: it makes a sale.
+    FLAG_NOT_SENT: (CHOICE_NOT_A_SALE,),
 }
 EVERY_CHOICE: Final = frozenset(c for allowed in ALLOWED_CHOICES.values() for c in allowed)
 
@@ -101,6 +107,8 @@ def answer_flag(
     moment = now or utc_now()
     if not permissions.can_answer_flags(actor):
         refuse(db, actor, "answer_flag", NO_ANSWER_RIGHT, now=moment)
+    if not actor.is_active:
+        refuse(db, actor, "answer_flag", INACTIVE_ACTOR, now=moment)
     flag, report_day = locked_flag(db, actor, flag_id)
     if flag.status != FLAG_OPEN:
         raise ApprovalError(ALREADY_ANSWERED)
@@ -120,6 +128,8 @@ def answer_flag(
     if choice == CHOICE_ACKNOWLEDGED:
         return _wait(db, actor, flag, moment, ip)
     ensure_current(db, actor, report_day, moment, ip)
+    if choice == CHOICE_NOT_A_SALE:
+        return _set_aside(db, actor, flag, clean, moment, ip)
     view = bound_sale(db, actor, flag, single=choice == CHOICE_VOID_ENTRY)
     old, new = flag.app_value, flag.app_value
     status, applied = FLAG_ANSWERED, False
@@ -152,6 +162,34 @@ def answer_flag(
     if applied:
         rerun(db, actor, report_day, moment, ip)
     return AnswerResult(flag.id, row.id, status, applied)
+
+
+def _set_aside(
+    db: Session,
+    actor: User,
+    flag: ComparisonFlag,
+    reason: str | None,
+    now: datetime,
+    ip: str | None,
+) -> AnswerResult:
+    """« Pas une vente »: the ticket of the report was never a sale. Nothing is deleted and no
+    sale is made; the flag waits for a validator (``answered``) whoever answered."""
+    row = record_decision(
+        db,
+        actor,
+        flag,
+        STAGE_AGENT,
+        CHOICE_NOT_A_SALE,
+        reason=reason,
+        old=flag.app_value,
+        new=flag.app_value,
+        sale_version_no=None,
+        now=now,
+    )
+    if not claim(db, flag, FLAG_OPEN, FLAG_ANSWERED, now):
+        raise ApprovalError(GONE)
+    audit_flag(db, audit.FLAG_ANSWERED, actor, flag, CHOICE_NOT_A_SALE, FLAG_ANSWERED, now, ip)
+    return AnswerResult(flag.id, row.id, FLAG_ANSWERED, False)
 
 
 def _wait(
@@ -194,6 +232,8 @@ def validate_flag(
     moment = now or utc_now()
     if not permissions.can_validate_money(validator):
         refuse(db, validator, "validate_flag", NO_VALIDATE_RIGHT, now=moment)
+    if not validator.is_active:
+        refuse(db, validator, "validate_flag", INACTIVE_ACTOR, now=moment)
     flag, report_day = locked_flag(db, validator, flag_id)
     if flag.status != FLAG_ANSWERED:
         raise ApprovalError(NOT_WAITING if flag.status == FLAG_OPEN else GONE)
@@ -205,6 +245,8 @@ def validate_flag(
         return _send_back(db, validator, flag, clean, moment, ip)
     ensure_current(db, validator, report_day, moment, ip)
     choice = answer.choice if answer is not None else CHOICE_MINE_RIGHT
+    if choice == CHOICE_NOT_A_SALE:
+        return _approve_set_aside(db, validator, flag, clean, moment, ip)
     view = bound_sale(db, validator, flag, single=choice == CHOICE_VOID_ENTRY)
     seen = answer.sale_version_no if answer is not None else None
     applying = choice in (CHOICE_AMADEUS_RIGHT, CHOICE_VOID_ENTRY)
@@ -251,6 +293,35 @@ def validate_flag(
     if applying:
         rerun(db, validator, report_day, moment, ip)
     return ValidateResult(flag.id, row.id, FLAG_RESOLVED, applying)
+
+
+def _approve_set_aside(
+    db: Session,
+    validator: User,
+    flag: ComparisonFlag,
+    reason: str | None,
+    now: datetime,
+    ip: str | None,
+) -> ValidateResult:
+    """A second person agrees the ticket was never a sale: the flag is ``resolved`` and no longer
+    blocks. No sale exists to edit, so the comparison is not run again; the flag keeps this status
+    over later runs as long as the report line is the same (``flag_merge``)."""
+    row = record_decision(
+        db,
+        validator,
+        flag,
+        STAGE_VALIDATOR,
+        CHOICE_VALIDATED,
+        reason=reason,
+        old=flag.app_value,
+        new=flag.app_value,
+        sale_version_no=None,
+        now=now,
+    )
+    if not claim(db, flag, FLAG_ANSWERED, FLAG_RESOLVED, now):
+        raise ApprovalError(GONE)
+    audit_flag(db, audit.FLAG_VALIDATED, validator, flag, CHOICE_VALIDATED, FLAG_RESOLVED, now, ip)
+    return ValidateResult(flag.id, row.id, FLAG_RESOLVED, False)
 
 
 def _send_back(

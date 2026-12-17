@@ -95,11 +95,19 @@ signale les **écarts**. Pour les voir : « Tableau de bord », « Voir la journ
 |---|---|---|
 | **Différent** | une valeur n'est pas la même que dans Amadeus | « Amadeus a raison » corrige votre vente ; sinon « Ma valeur est juste » avec un motif |
 | **Absent d'Amadeus** | votre billet n'est pas dans le rapport | « Annuler la vente » (motif) si le billet n'existe pas, ou « Attendre le prochain rapport » s'il est d'un autre jour |
-| **Non envoyé** | un billet Amadeus que personne n'a saisi | pour aujourd'hui : « Saisir cette vente » ; pour un jour passé, demandez au gérant ou à la comptable |
+| **Non envoyé** | un billet Amadeus que personne n'a saisi | « Saisir cette vente » ; ou, si ce billet ne sera jamais une vente (le client n'a pas pris le billet), « Pas une vente » avec un motif |
 | **Ailleurs**, **Numéro invalide** | le billet est sur un autre jour, ou le numéro est faux | corrigez la vente, ou demandez au gérant |
 
 Une annulation, ou un changement de coût, de numéro ou de type de billet, attend ensuite la validation du gérant ou de
 la comptable (« En attente de validation »).
+
+**« Pas une vente ».** Un billet du rapport que vous ne vendrez pas (vous l'avez émis, mais le
+client ne l'a pas pris) bloque la clôture de la journée. Sur la ligne « Non envoyé », touchez
+« Pas une vente », écrivez le motif (5 caractères au moins, par exemple « Réservation abandonnée
+par le client »), puis « Écarter ce billet ». Rien n'est effacé : le billet reste dans le rapport
+Amadeus, et aucune vente n'est créée. Le gérant ou la comptable doit ensuite valider ; tant que ce
+n'est pas fait, la journée ne peut pas être clôturée. S'ils rejettent, l'écart revient avec leur
+motif : saisissez alors la vente, ou répondez à nouveau.
 
 ## 5. La Discussion
 

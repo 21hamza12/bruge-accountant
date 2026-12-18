@@ -150,6 +150,8 @@ Menu « Équipe ».
 
 Les questions libres sont lues par une IA qui **ne fait que chercher** dans l'application : elle
 ne donne jamais de prix et n'enregistre rien. Ne tapez pas le téléphone ou l'e-mail d'un client.
+Les messages auxquels l'application répond seule (« solde du client Nom Client », « aide »…) ne
+sont jamais envoyés à l'IA, même plus tard comme contexte.
 
 ## 9. Pendant la période d'essai (2 à 4 semaines)
 
@@ -344,19 +346,33 @@ Comptable et gérant ; les agents ne voient rien.
   total général. « Reste aujourd'hui » vient du compte du client (un paiement reçu depuis la
   facture est déduit), jamais du total imprimé. Une vente encore en attente de vérification
   (« Ventes sans client ») n'y compte pas. Une vente **dite payée au comptoir** sans paiement
-  enregistré porte la mention. Les factures **à annuler par un avoir**, ou dont l'annulation
-  attend le gérant, sont à part, sous leur propre titre, hors des totaux : ne les envoyez pas
-  en relance. Version à imprimer (A4) et fichier Excel.
+  enregistré porte la mention. Si une facture demande aujourd'hui **plus** que ce qu'elle
+  affichait comme reste (un prix augmenté depuis), sa ligne porte « prix modifié depuis la
+  facture » : le total suit le chiffre d'aujourd'hui. Une ligne dit aussi combien de ventes en
+  attente de vérification ne sont pas comptées. Les factures **à annuler par un avoir**, ou
+  dont l'annulation attend le gérant, sont à part, sous leur propre titre, hors des totaux : ne
+  les envoyez pas en relance. Version à imprimer (A4) et fichier Excel.
 - **Situation de client** (bouton sur le compte du client) : sur la période choisie (par défaut
   tout le compte jusqu'à aujourd'hui), le solde au début, chaque vente, paiement, remboursement
   et annulation de paiement dans l'ordre des dates avec le solde après chaque ligne, le solde à
   la fin, puis les factures en cours. Le solde est toujours celui du compte à la même date :
   aujourd'hui, celui de la page du compte. Une vente payée au comptoir apparaît deux fois (la
   vente, puis « Payé au comptoir le jour de la vente »). Un client fusionné : tout son groupe.
-  Une vente avec un billet annulé n'y figure pas tant que son prix n'est pas corrigé. Version à
-  imprimer (A4) et fichier Excel ; les noms en arabe s'affichent dans leur sens.
+  Une vente avec un billet annulé n'y figure pas tant que son prix n'est pas corrigé. Un
+  remboursement ou une annulation de paiement qui attendait le gérant est daté du **jour de sa
+  validation**. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
+  aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les
+  périodes d'avant (la page, l'A4 et l'Excel le disent). Une situation compte au plus
+  **2 000 lignes** : au-delà, choisissez une période plus courte (sans dates, la page commence
+  assez tard pour les montrer et le dit). Une période qui finit avant le 1er janvier 2020
+  est refusée. Sur la page, une vente **provisoire** (en attente de vérification) montre ses billets ; sur la
+  version A4 et l'Excel, que le client peut recevoir, elle garde son montant mais montre
+  « vente à vérifier » à la place des billets et des passagers. Dans l'Excel, les factures en
+  cours ont une colonne « Statut ». Version à imprimer (A4) et fichier Excel ; les noms en arabe
+  s'affichent dans leur sens.
 - **Alertes** sur le tableau de bord : le nombre de factures **échues**, à **échéance dans 3
   jours**, **à annuler par un avoir**, et de remboursements, annulations de paiement et avoirs
-  **en attente du gérant**. Les chiffres seulement ; les noms sont sur les pages.
+  **en attente du gérant**. Les chiffres seulement ; les noms sont sur les pages. Si un compte
+  client ne peut pas être calculé, le tableau de bord s'ouvre quand même, sans ces alertes.
 - **Les relances ne sont pas encore préparées** par l'application : utilisez « Factures
   impayées » (sans la partie « à annuler ») pour savoir qui relancer.

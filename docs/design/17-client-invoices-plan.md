@@ -505,3 +505,121 @@ Only Postgres on GitHub can verify: RLS and grants on the five tables, the plpgs
 payments recorded at once getting 1 to 6, a double click racing itself, an agent's edit
 finishing while a payment holds the lock, and a move that waited for a payment being
 refused with its number.
+
+## 7. G3 as built (18 Dec 2026)
+
+Migration `0023` (six tables), the arithmetic `client_ledger.invoice_figures` (pure), the service
+`app/client_invoices.py`, the pages `app/web/routes/client_invoices.py` (`/client-invoices`).
+No new permission: `can_record_client_payment` (manager, accountant) issues and asks,
+`can_approve_client_correction` (manager) approves. Tests: `tests/test_client_invoice_figures.py`
+(hand-checked figures and random accounts), `tests/test_client_invoices.py`,
+`tests/test_client_invoice_pages.py`, `tests/test_migration_0023.py`, and on Postgres only
+`tests/test_client_invoices_postgres.py` and the G3 cases of `tests/test_rls.py`.
+
+**First, four display points from the review of G2** (no arithmetic changed):
+- a price that stood at the end of a day and was followed the same day by a version voided or
+  holding a cancelled ticket with another, non-zero P.B is marked « prix corrigé avec
+  l'annulation » (`Version.cancel_price`); without the manager's « beyond the limit »
+  confirmation, the cash given back on that sale stays within that later P.B in all
+  (`SaleItem.cancel_price`, `counter_room`);
+- « prix remonté après un remboursement : vérifiez que la différence a été encaissée » on a
+  line whose price rose on a day after cash went back at the counter
+  (`SaleRow.rose_after_refund`), counted on « Comptes clients » (such a client is listed even
+  with a settled account). The sale edit that lowers `counter_owed` is **not audited**: the
+  accounts are computed when read, never in the agent's save, so it is not cheap there; the
+  sale's version keeps who, when and why;
+- « rendu quand la vente était sur un autre client » with a link to that client
+  (`SaleRow.given_elsewhere`);
+- the guide: a price lowered the day of the sale goes back from the till that day, never later.
+
+**The rules.**
+- **An invoice moves no balance.** Nothing of an invoice or a credit note is an input of
+  `compute_account`; the debt comes from the sale (§3). Cancelling one can never change what a
+  client owes (tested: the balance before, after the invoice and after its credit note).
+- **What may be invoiced** (`client_invoices.candidates`, checked again under the lock): a sale
+  of the client's account (its group), **linked** to it (a waiting or provisional line could
+  move), a **credit sale** that still owes something, whose price counts (no cancelled ticket
+  waiting for its price, decision 31), not on another live invoice. Refused, with the reason on
+  « Créer une facture »: **said paid** (`said_paid`: the sale itself says the money was received;
+  a document seen outside the agency must not ask for it: record the payment or have the sale
+  put back on « Crédit »); a **counter debt** (`counter_owed`: cash given back beyond what the
+  sale allows is not a ticket's price, and printing it as one would be wrong; it stays on the
+  account and, in G4, on a reminder); a counter sale (paid at the counter). A paid sale is not
+  offered.
+- **Figures**: `invoice_figures` reads the very lines of the account at issue: per sale its P.B,
+  what was paid on it (at the sale and by payments since) and what remains; the total, paid
+  and remaining are their sums (`paid + remaining = total`, also a CHECK). Property tests over
+  random accounts: the invoice adds up and equals the account's lines.
+- **Lines**: one per ticket, from the very version the account read; a sale's one price on its
+  first ticket, 0 on the others (decision 21), paid and remaining on the first; the version
+  invoiced is kept (`sale_version`).
+- **Frozen**: `client_invoices` keeps the client's name, phone and code and the agency's details
+  (`agency_block`, « Coordonnées de l'agence » as they were) as printed; nothing is ever
+  updated (triggers). The invoice page shows « Aujourd'hui, selon le compte du client » apart.
+- **Numbers**: `FA<yymm>-<seq>` and `AV<yymm>-<seq>`, one sequence per agency and kind, `max+1`
+  under `lock_clients` in the transaction that writes the row (as `RG`), unique per agency;
+  the month of issue. Due 15 days after the invoice date (decision 6, `INVOICE_DUE_DAYS`).
+- **One live invoice per sale**: `client_invoice_sales` holds the sales (released once, when the
+  credit note counts), with a partial unique index on the live rows: the database refuses a
+  second live invoice even if the lock were bypassed. `may_change_client` says no while a sale
+  is held; attach and « Remettre à vérifier » then answer « Cette vente est sur la facture FA… :
+  … « Annuler par un avoir » … »; the client's page shows « Sur une facture » with a link.
+- **Credit note**: « Annuler par un avoir », a reason (printed on it). The accountant's request
+  waits on « À approuver » (beside the G2 items, counted in « À approuver (n) »), the manager's
+  counts at once; a rejection needs a reason; nobody decides their own. When it counts: the
+  credit note (its own copy of the client and of the agency's details, the invoice's total),
+  the sales released and re-checked as after a tick (`recheck_released`). One per invoice; one
+  request pending at a time.
+- **A sale changed after it was invoiced** (`client_invoices.differences`): voided, turned
+  partner, a cancelled ticket, P.B, tickets or passengers, day, no longer on this client's
+  account, said paid since. The invoice keeps its lines and is flagged « ne correspond plus aux
+  ventes » with what differs, on the invoice, the client's account and « Factures » (only for a
+  live invoice).
+
+**Pages.** « Factures » (from « Comptes clients »; unpaid first by due date, then paid, then
+cancelled; status « Impayée », « Payée en partie », « Payée », « Annulation en attente du
+gérant », « Annulée », plus « Échue » and « ne correspond plus aux ventes »; search POST by FA or
+AV number, or the client's name, code or phone; pages of 50), the invoice, « Créer une facture »
+(from the account), « Annuler par un avoir », the decision on « À approuver », and the two
+printable pages. P.B only; agents get the 403 page.
+
+**Printable page.** `client_invoices/print.html`: a whole document with `app.css` only, no
+script, nothing inline (strict CSP). A4 `@page` with margins and « Page n / N » in the bottom
+margin box, the table head repeated on each page, rows never split. French; every name
+(client, passengers, address) has `dir="auto"` and `unicode-bidi: plaintext`; the Arabic agency
+name is `lang="ar" dir="rtl"`; fonts fall back to Segoe UI, Tahoma, Noto Sans or Naskh Arabic
+and Arial for Arabic letters (Geist has none). Header from the agency's details, client block,
+lines, total, paid at issue, remaining, due date, « Pour payer » (bank and account, Bankily,
+Masrvi, Sedad, and the invoice number to quote). A cancelled invoice prints « Facture annulée
+par l'avoir AV… ». A credit note prints the same way, with the invoice it cancels and the reason.
+
+**Locks.** As G2: every write waits for `lock_clients` first, re-reads the request key, reads
+the account under it and writes; no sale, report day or partner lock is ever taken; the new
+rows point at `sale_clients`, so an agent saving a sale never waits. A sale saved while an
+invoice is being created is invoiced at the version read and flagged next time.
+
+**Queries.** « Factures » reads the agency in a fixed number of queries (its invoices with their
+client's root, the sales they hold, credit notes, pending requests, the accounts as « Comptes
+clients » does, then the page's lines and its sales now); the account page adds a fixed number.
+Indexes: `ix_client_invoices_agency_client`, the live-sale partial unique index, the unique
+`(agency_id, invoice_id, …)` keys. **Audit**: `client_invoice_issued`,
+`client_credit_note_requested`, `client_credit_note_decided`, `client_credit_note_issued`
+(ids, numbers, amounts, dates only).
+
+**For G4 and G5.** `InvoiceView.paid_today`, `remaining_today` and `overdue()` are the state of
+each live invoice from the account; « Factures impayées », « Situation de client », alerts and
+reminders read them (and `Line.said_paid` and `provisional`). G5's opening balances are
+`openings` of `compute_account`: never invoiced here (`invoice_figures` takes sale lines only).
+
+**For the owner to decide.** Whether a said-paid sale should rather be invoiceable with a
+warning; whether a credit sale carrying a counter debt should be invoiced at its P.B with the
+counter debt left on the account; whether the reason of a credit note should be printed (it is
+now, and the form says so); whether an invoice should also be offered for sales already paid
+(a receipt); whether a payment recorded « for an invoice » should tick its sales by itself.
+
+Only Postgres on GitHub can verify: RLS and grants on the six tables, the plpgsql triggers, two
+people invoicing the same sale, six invoices numbered at once, a double click racing itself, an
+agent's edit finishing while an invoice holds the lock, and a move waiting for an invoice then
+refused with its number. Not checked by any test: how the page prints in a real browser (A4,
+the page numbers in the margin box need a recent Chromium; Firefox may leave them out), and
+the Arabic glyphs, which depend on the fonts of the computer.

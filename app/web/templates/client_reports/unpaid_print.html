@@ -33,7 +33,7 @@
   {% else %}
   <p class="doc-note">{{ _("Aucune facture impayée.") }}</p>
   {% endif %}
-  {% if openings.rows %}
+  {% if openings is defined and openings.rows %}
   <section class="doc-apart" aria-labelledby="doc-openings-title">
     <h2 id="doc-openings-title">{{ _("Soldes d'ouverture (hors factures, hors totaux)") }}</h2>
     {{ openings_table(openings, "doc-openings-title") }}

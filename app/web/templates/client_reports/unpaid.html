@@ -21,7 +21,7 @@
   <p class="muted" role="status">{{ _("Aucune facture impayée.") }}</p>
   {% endif %}
 </section>
-{% if openings.rows %}
+{% if openings is defined and openings.rows %}
 <section class="card" aria-labelledby="openings-title">
   <h2 class="card-title" id="openings-title">{{ _("Soldes d'ouverture (hors factures)") }}</h2>
   <p class="help">{{ _("Ce que ces clients devaient avant l'application, en un seul total : ce n'est pas une facture, il n'est ni dans le total des factures ni dans une relance. « Reste aujourd'hui » vient du compte du client : les paiements vont d'abord à la dette la plus ancienne.") }}</p>

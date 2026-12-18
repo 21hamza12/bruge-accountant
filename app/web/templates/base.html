@@ -70,6 +70,14 @@
           <span class="nav-label">{{ icon("trend") }}{{ _("Bilan des ventes") }}</span>
         </a>
         {% endif %}
+        {% if shell.can_see_money_reports %}
+        <a class="nav-link" href="/owed-by-age"{% if shell.active == "owed_by_age" %} aria-current="page"{% endif %}>
+          <span class="nav-label">{{ icon("list") }}{{ _("Créances par ancienneté") }}</span>
+        </a>
+        <a class="nav-link" href="/money-received"{% if shell.active == "money_received" %} aria-current="page"{% endif %}>
+          <span class="nav-label">{{ icon("cash") }}{{ _("Encaissements") }}</span>
+        </a>
+        {% endif %}
         <a class="nav-link" href="/uploads"{% if shell.active == "uploads" %} aria-current="page"{% endif %}>
           <span class="nav-label">{{ icon("upload") }}{{ _("Rapports") }}</span>
         </a>

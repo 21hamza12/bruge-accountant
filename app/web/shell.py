@@ -56,6 +56,7 @@ class Shell:
     can_manage_clients: bool  # « Clients » (manager, accountant)
     can_view_agency_details: bool  # « Coordonnées de l'agence » (manager, accountant)
     can_see_sales_report: bool  # "Bilan des ventes" (manager)
+    can_see_money_reports: bool  # H2 « Créances » and « Encaissements » (manager, accountant)
     can_enter_sales: bool  # staff: "Saisir une vente" and "Mes ventes"
     can_see_day_sales: bool  # manager, accountant: "Ventes du jour"
     # Five tabs fit 320px, so the bottom bar differs by role (a test counts them per role):
@@ -134,6 +135,7 @@ def build_shell(db: Session, auth: AuthContext, active: str) -> Shell:
         can_manage_clients=permissions.can_manage_clients(user),
         can_view_agency_details=permissions.can_view_agency_details(user),
         can_see_sales_report=permissions.can_see_sales_report(user),
+        can_see_money_reports=permissions.can_see_totals(user),
         can_enter_sales=permissions.can_enter_own_sales(user),
         can_see_day_sales=permissions.can_edit_any_entry(user),
         bottom_bar_partners=permissions.can_manage_partners(user)

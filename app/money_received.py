@@ -40,6 +40,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.client_accounts import METHOD_LABELS, _ever_on_credit, _histories, _is_to_correct
+from app.formatting import date_fr
 from app.models import (
     AG_DIRECT,
     DECISION_APPROVE,
@@ -219,9 +220,7 @@ def money_received(db: Session, agency_id: int, start: date, end: date) -> Recei
         Line(m, method_label(m), methods[m])
         for m in sorted(methods, key=lambda m: (order.get(m, len(order)), m))
     )
-    by_day = tuple(
-        Line(d.isoformat(), d.isoformat(), days[d]) for d in _days(start, end) if d in days
-    )
+    by_day = tuple(Line(d.isoformat(), date_fr(d), days[d]) for d in _days(start, end) if d in days)
     return Received(start, end, by_method, by_day, total, cancelled, pending, to_correct)
 
 

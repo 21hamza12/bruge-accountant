@@ -123,3 +123,66 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
 - The application has one (light) theme; the page uses its colour tokens only. Each bar of the
   chart (31 days at most) is also said in words (`aria-label`), and the « Par jour » table holds
   the same amounts.
+
+## 5. H2 as built
+
+Two pages for the **manager and the accountant** (`permissions.can_see_totals`: amounts owed and
+received are not profit), linked from the menu beside « Bilan des ventes »; agents get the 403
+page and no link. No migration. Figures: `app/owed_by_age.py`, `app/money_received.py`; Excel:
+`app/export_money_reports.py` (the cell helpers of `export_sales_report`, so every typed text is
+cleaned, neutralised and a string cell); routes: `app/web/routes/money_reports.py`; templates
+`money_reports/owed.html` and `received.html`. Neither page, nor its Excel, holds a cost, a
+profit or a margin (tested).
+
+- **« Ce qu'on nous doit, par ancienneté »** (`/owed-by-age?au=AAAA-MM-JJ`, today by default,
+  not in the future, not before 2020-01-01: `client_accounts.parse_day`). Bands 0–15, 16–30,
+  31–60 and over 60 days, counted from the day of each debt to `au`.
+  - **Clients.** Nothing is recomputed: the whole agency is read as « Comptes clients » reads
+    it (`client_accounts._load`), each account cut at `au` as « Situation de client » cuts it
+    (`client_situation.as_of`), and `compute_account` spreads the payments. Each open line
+    (`Line.remaining`: a sale, a counter debt, money given back from the credit and owed again)
+    is aged from its own day, so a client's bands add up exactly to its balance (checked; a
+    mismatch raises). A merged client counts on the client kept; a provisional line counts, as
+    on the account page; a sale holding a cancelled ticket counts nothing (decision 31); an
+    invoice or a credit note moves nothing. **A client in credit** is not in the bands: it is
+    listed apart, « Clients en crédit ». « Dettes sans nom » is one row (credit sales without a
+    client, at their P.B, as « Comptes clients » totals them).
+  - **Partners.** The account of every partner of the agency (`partner_book._load` with the
+    snapshots: a closed period's lines come from its snapshot). The ledger allocates nothing,
+    so **first in, first out**, as `oldest_unpaid` does: the balance at the end of `au` (the
+    opening line when dated on or before `au`, every sale, counted line and payment dated on or
+    before it) is the newest debts, the oldest of them cut to what remains; a line waiting for
+    a decision counts for nothing. Today the total is the account's balance (tested). A
+    **negative balance** (the agency owes the partner) is listed apart, « Ce que l'agence doit
+    aux partenaires », never netted into the bands.
+- **« Encaissements »** (`/money-received`, the period picker of H1, a named period not over is
+  read up to today). Sources, every place money received is recorded:
+  - client payments (`client_payments`) on their `paid_on`; a payment whose cancellation counts
+    is left out and counted apart;
+  - **counter sales**: a direct sale never on « Crédit » in any version (`_ever_on_credit`),
+    active or voided since, counted as the client ledger counts the till (`SaleItem.rises`):
+    its first P.B that stood at the end of a day, on the day the sale is filed under, then each
+    later increase on the day it was saved; a price lowered later is not money received again
+    (what went back is a counter refund). A credit sale, even « dite payée au comptoir », is
+    paid only by its recorded payments. A sale of the period now holding a cancelled ticket is
+    flagged apart so its price gets corrected;
+  - partner payments (`partner_payments`) on their `paid_on`.
+  Money **given back** to clients (`client_refunds` that count, at the counter or from the
+  credit, on their `refunded_on`) has its own column, then the net; a refund waiting for the
+  manager is not counted and is said apart. Not money: invoices, a partner's `RFND` or
+  `AJUSTEMENT` line, a sale on « Crédit ». Per method, per day and the grand total add up
+  exactly (tested).
+- **Speed.** A fixed number of statements whatever the number of clients and partners (a test
+  adds clients, sales and partners and compares, after a warm-up read). Ids are never bound as
+  growing lists: the client names are read for every active client of the agency in one query;
+  the partner reads bind the agency's partner ids, as « Comptes partenaires » does.
+- **Excel**: one sheet per table (« Résumé », « Clients », « Partenaires »; « Résumé », « Par
+  mode de paiement », « Par jour »), `money_report_downloaded` in the audit log with the report's
+  name and dates only; `MONEY_REPORT_READ_USER` (300 an hour) and `MONEY_REPORT_EXPORT_USER`
+  (60 an hour) for each user. A bad date is the app's 400 page (tested with `0001-01-01`,
+  `9999-12-31`, words).
+- **Not done / to decide.** The partner age starts on the day of each sale or line, not on the
+  due date of its half-month (15 days after the period); the owner may prefer « en retard » by
+  due date. A past `au` is recomputed from the sales as they are today (the note of G4). The
+  opening balances of clients (being built apart) are not in the client bands yet: see the
+  report of the H2 branch for how they enter (`compute_account(openings=...)`).

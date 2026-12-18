@@ -1,0 +1,13 @@
+{% macro status_pills(view, labels, today) %}
+{%- set pill = {"cancelled": "pill-red", "cancel_pending": "pill-amber", "to_cancel": "pill-amber", "paid": "pill-green", "partly": "pill-neutral", "unpaid": "pill-amber"}[view.status] -%}
+<span class="pill {{ pill }}">{{ _(labels[view.status]) }}</span>{% if view.overdue(today) %} <span class="pill pill-red">{{ _("Échue") }}</span>{% endif %}{% if view.changed %} <span class="pill pill-amber">{{ _("ne correspond plus aux ventes") }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro differences(view) %}
+{% if view.changed %}
+<div class="error-box" role="note">
+  <p><strong>{{ _("Cette facture ne correspond plus aux ventes :") }}</strong> {{ _("elle garde ses lignes telles qu'imprimées. Si le client doit recevoir un document juste, annulez-la par un avoir et faites une nouvelle facture.") }}</p>
+  <ul>{% for sale_id, what in view.differences %}{% set first = view.sale_lines(sale_id)[0] %}<li><a href="/sales/{{ sale_id }}">{{ _("Vente du %(day)s", day=first.sale_day | date_fr) }}</a>{% if first.doc_number %} (<span class="num">{{ first.doc_number }}</span>){% endif %} : {{ what }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% endmacro %}

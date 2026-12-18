@@ -2442,3 +2442,332 @@ class ClientAccountDecision(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
+
+
+# --- Phase G3: client invoices (migration 0023) ---------------------------------------------
+
+CLIENT_INVOICE_PREFIX = "FA"
+CLIENT_CREDIT_NOTE_PREFIX = "AV"
+INVOICE_DUE_DAYS = 15  # decision 6: due 15 days after the invoice date
+# Why a sale stopped being held by an invoice (``client_invoice_sales.released_reason``).
+RELEASE_CREDIT_NOTE = "credit_note"  # the invoice was cancelled by a credit note
+INVOICE_RELEASE_REASONS = (RELEASE_CREDIT_NOTE,)
+MAX_DOC_NUMBER = 15
+MAX_PAX_NAME = 120
+MAX_RLOC = 16
+
+
+def _number_check(prefix: str) -> CheckConstraint:
+    return CheckConstraint(
+        f"substr(number, 1, 2) = '{prefix}' AND length(number) BETWEEN 11 AND 24",
+        name="number_format",
+    )
+
+
+def _users_fk(column: str, name: str) -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(
+        ["agency_id", column], ["users.agency_id", "users.id"], name=name, ondelete="RESTRICT"
+    )
+
+
+class ClientInvoice(Base):
+    """Append-only: an invoice issued to a client (decision 28: the accountant or the manager
+    picks the client's unpaid credit sales). Frozen: it keeps its own copy of the client's name,
+    phone and code and of the agency's details as printed (``agency_block``), and its lines
+    (``client_invoice_lines``); ``total``, ``paid`` and ``remaining`` are those of its sales on
+    the client's account at the moment of issue. It moves no balance: the debt comes from the
+    sale. ``number`` is ``FA<yymm>-<seq>``, ``seq`` one unbroken running number per agency,
+    given under the clients' advisory lock in the same transaction, never reused. A mistake is
+    cancelled by a credit note (``client_credit_notes``), never edited."""
+
+    __tablename__ = "client_invoices"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_client_invoices_agency_id_id"),
+        UniqueConstraint("agency_id", "seq", name="uq_client_invoices_agency_seq"),
+        UniqueConstraint("agency_id", "number", name="uq_client_invoices_agency_number"),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_invoices_agency_client",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("created_by_user_id", "fk_client_invoices_agency_created_by"),
+        CheckConstraint("seq >= 1", name="seq_positive"),
+        _number_check(CLIENT_INVOICE_PREFIX),
+        CheckConstraint("total > 0", name="total_positive"),
+        CheckConstraint("paid >= 0 AND remaining > 0", name="paid_and_remaining"),
+        CheckConstraint("paid + remaining = total", name="adds_up"),
+        CheckConstraint("due_on > issued_on", name="due_after_issue"),
+        CheckConstraint(f"issued_on >= '{CLIENT_DATE_FLOOR}'", name="issued_on_floor"),
+        CheckConstraint(
+            f"length(trim(client_name)) BETWEEN 1 AND {MAX_CLIENT_NAME}", name="client_name_length"
+        ),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        # A client's invoices (its account) and « Factures ».
+        Index("ix_client_invoices_agency_client", "agency_id", "client_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    seq: Mapped[int] = mapped_column(Integer)
+    number: Mapped[str] = mapped_column(String(24))
+    client_id: Mapped[int] = mapped_column(BigIntType)
+    issued_on: Mapped[date] = mapped_column(Date)
+    due_on: Mapped[date] = mapped_column(Date)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    paid: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    remaining: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    client_name: Mapped[str] = mapped_column(String(MAX_CLIENT_NAME))
+    client_phone: Mapped[str | None] = mapped_column(String(20))
+    client_code: Mapped[str] = mapped_column(String(24))
+    agency_block: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    created_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_invoices_request_key",
+    ClientInvoice.agency_id,
+    ClientInvoice.request_key,
+    unique=True,
+    sqlite_where=ClientInvoice.request_key.is_not(None),
+    postgresql_where=ClientInvoice.request_key.is_not(None),
+)
+
+
+class ClientInvoiceLine(Base):
+    """Append-only: one line of an invoice, one per ticket, as printed. A sale with several
+    tickets has one price (decision 21): its first line carries the P.B, what was paid and what
+    remained at issue; the others carry 0. ``sale_version`` is the version invoiced, so a sale
+    changed since is seen (« ne correspond plus aux ventes »). The foreign key names the sale's
+    link (``sale_clients``), not the sale: an invoice never locks a sale an agent is saving."""
+
+    __tablename__ = "client_invoice_lines"
+    __table_args__ = (
+        UniqueConstraint(
+            "agency_id", "invoice_id", "position", name="uq_client_invoice_lines_position"
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "invoice_id"],
+            ["client_invoices.agency_id", "client_invoices.id"],
+            name="fk_client_invoice_lines_agency_invoice",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sale_clients.agency_id", "sale_clients.sale_id"],
+            name="fk_client_invoice_lines_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("position >= 1", name="position_positive"),
+        CheckConstraint("sale_version >= 1", name="sale_version_positive"),
+        CheckConstraint("amount >= 0 AND paid >= 0 AND remaining >= 0", name="not_negative"),
+        CheckConstraint("paid + remaining = amount", name="adds_up"),
+        CheckConstraint("first_of_sale OR amount = 0", name="price_on_first_ticket"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    invoice_id: Mapped[int] = mapped_column(BigIntType)
+    position: Mapped[int] = mapped_column(Integer)
+    sale_id: Mapped[int] = mapped_column(BigIntType)
+    sale_version: Mapped[int] = mapped_column(Integer)
+    sale_day: Mapped[date] = mapped_column(Date)
+    first_of_sale: Mapped[bool] = mapped_column(Boolean)
+    doc_number: Mapped[str | None] = mapped_column(String(MAX_DOC_NUMBER))
+    pax_name: Mapped[str | None] = mapped_column(String(MAX_PAX_NAME))
+    rloc: Mapped[str | None] = mapped_column(String(MAX_RLOC))
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    paid: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    remaining: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+
+
+class ClientInvoiceSale(Base):
+    """A sale held by an invoice: a sale is on at most one live invoice (the partial unique
+    index), and keeps its client meanwhile (``client_links.may_change_client``). Never deleted
+    and never edited, only released once when the invoice's credit note counts (``released_at``,
+    by whom, why: a trigger). Its foreign key names the sale's link, not the sale."""
+
+    __tablename__ = "client_invoice_sales"
+    __table_args__ = (
+        UniqueConstraint(
+            "agency_id", "invoice_id", "sale_id", name="uq_client_invoice_sales_invoice_sale"
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "invoice_id"],
+            ["client_invoices.agency_id", "client_invoices.id"],
+            name="fk_client_invoice_sales_agency_invoice",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sale_clients.agency_id", "sale_clients.sale_id"],
+            name="fk_client_invoice_sales_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("released_by_user_id", "fk_client_invoice_sales_agency_released_by"),
+        CheckConstraint(
+            "(released_at IS NULL) = (released_by_user_id IS NULL)", name="released_by_whom"
+        ),
+        CheckConstraint("(released_at IS NULL) = (released_reason IS NULL)", name="released_why"),
+        CheckConstraint(
+            "released_reason IS NULL OR " + _in_list("released_reason", INVOICE_RELEASE_REASONS),
+            name="released_reason",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    invoice_id: Mapped[int] = mapped_column(BigIntType)
+    sale_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    released_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    released_by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+    released_reason: Mapped[str | None] = mapped_column(String(20))
+
+
+# « May this sale change client? » and « is it on a live invoice? »: one live row per sale.
+Index(
+    "ix_client_invoice_sales_live_sale",
+    ClientInvoiceSale.agency_id,
+    ClientInvoiceSale.sale_id,
+    unique=True,
+    sqlite_where=ClientInvoiceSale.released_at.is_(None),
+    postgresql_where=ClientInvoiceSale.released_at.is_(None),
+)
+
+
+class ClientCreditNoteRequest(Base):
+    """Append-only: « Annuler par un avoir », with a reason. The accountant's waits for the
+    manager (``client_credit_note_decisions``); the manager's counts at once. Once it counts, the
+    credit note is issued (``client_credit_notes``) and the invoice's sales are released."""
+
+    __tablename__ = "client_credit_note_requests"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_client_credit_note_requests_agency_id_id"),
+        ForeignKeyConstraint(
+            ["agency_id", "invoice_id"],
+            ["client_invoices.agency_id", "client_invoices.id"],
+            name="fk_client_credit_note_requests_agency_invoice",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("created_by_user_id", "fk_client_credit_note_requests_agency_created_by"),
+        CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        Index("ix_client_credit_note_requests_agency_invoice", "agency_id", "invoice_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    invoice_id: Mapped[int] = mapped_column(BigIntType)
+    reason: Mapped[str] = mapped_column(Text)
+    needs_approval: Mapped[bool] = mapped_column(Boolean)
+    created_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_credit_note_requests_request_key",
+    ClientCreditNoteRequest.agency_id,
+    ClientCreditNoteRequest.request_key,
+    unique=True,
+    sqlite_where=ClientCreditNoteRequest.request_key.is_not(None),
+    postgresql_where=ClientCreditNoteRequest.request_key.is_not(None),
+)
+
+
+class ClientCreditNoteDecision(Base):
+    """Append-only: the manager's one decision on a credit note the accountant asked for (a
+    rejection says why). Unique per request: decided once, never changed."""
+
+    __tablename__ = "client_credit_note_decisions"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "request_id", name="uq_client_credit_note_decisions_request"),
+        ForeignKeyConstraint(
+            ["agency_id", "request_id"],
+            ["client_credit_note_requests.agency_id", "client_credit_note_requests.id"],
+            name="fk_client_credit_note_decisions_agency_request",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("decided_by_user_id", "fk_client_credit_note_decisions_agency_decided_by"),
+        CheckConstraint(_in_list("decision", CLIENT_DECISIONS), name="decision"),
+        CheckConstraint(
+            f"note IS NULL OR length(trim(note)) >= {MIN_REASON_LENGTH}", name="note_length"
+        ),
+        CheckConstraint(
+            f"decision <> '{DECISION_REJECT}' OR note IS NOT NULL", name="reject_has_note"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    request_id: Mapped[int] = mapped_column(BigIntType)
+    decision: Mapped[str] = mapped_column(String(8))
+    decided_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+class ClientCreditNote(Base):
+    """Append-only: a credit note (« avoir ») cancelling a whole invoice, issued when its request
+    counts. One per invoice and per request. ``number`` is ``AV<yymm>-<seq>``, its own unbroken
+    sequence per agency, given like the invoices'. It keeps its own copy of the client's details
+    (those of the invoice) and of the agency's details as printed. It moves no balance: the
+    debt comes from the sales, which the invoice no longer holds."""
+
+    __tablename__ = "client_credit_notes"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "seq", name="uq_client_credit_notes_agency_seq"),
+        UniqueConstraint("agency_id", "number", name="uq_client_credit_notes_agency_number"),
+        UniqueConstraint("agency_id", "invoice_id", name="uq_client_credit_notes_invoice"),
+        UniqueConstraint("agency_id", "request_id", name="uq_client_credit_notes_request"),
+        ForeignKeyConstraint(
+            ["agency_id", "invoice_id"],
+            ["client_invoices.agency_id", "client_invoices.id"],
+            name="fk_client_credit_notes_agency_invoice",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "request_id"],
+            ["client_credit_note_requests.agency_id", "client_credit_note_requests.id"],
+            name="fk_client_credit_notes_agency_request",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("issued_by_user_id", "fk_client_credit_notes_agency_issued_by"),
+        CheckConstraint("seq >= 1", name="seq_positive"),
+        _number_check(CLIENT_CREDIT_NOTE_PREFIX),
+        CheckConstraint("total > 0", name="total_positive"),
+        CheckConstraint(f"issued_on >= '{CLIENT_DATE_FLOOR}'", name="issued_on_floor"),
+        CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
+        CheckConstraint(
+            f"length(trim(client_name)) BETWEEN 1 AND {MAX_CLIENT_NAME}", name="client_name_length"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    seq: Mapped[int] = mapped_column(Integer)
+    number: Mapped[str] = mapped_column(String(24))
+    invoice_id: Mapped[int] = mapped_column(BigIntType)
+    request_id: Mapped[int] = mapped_column(BigIntType)
+    issued_on: Mapped[date] = mapped_column(Date)
+    total: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    reason: Mapped[str] = mapped_column(Text)
+    client_name: Mapped[str] = mapped_column(String(MAX_CLIENT_NAME))
+    client_phone: Mapped[str | None] = mapped_column(String(20))
+    client_code: Mapped[str] = mapped_column(String(24))
+    agency_block: Mapped[dict[str, Any]] = mapped_column(JSONType)
+    issued_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )

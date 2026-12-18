@@ -111,6 +111,10 @@ class SaleItem:
     # the cash given back at the counter on it, counted (not waiting, not rejected), whatever
     # client it was entered on
     counter_given: Decimal = ZERO
+    # the lowest P.B a version voided or holding a cancelled ticket gave, the same day, to a
+    # price of the till (another one, not zero): « prix corrigé avec l'annulation ». Without the
+    # manager's confirmation, the cash given back on the sale stays within it (``counter_room``)
+    cancel_price: Decimal | None = None
 
     @property
     def history(self) -> tuple[tuple[Decimal, bool], ...]:
@@ -333,6 +337,8 @@ def _check_sale(sale: SaleItem) -> None:
             raise ValueError("a sale's P.B cannot be negative")
     if _money(sale.counter_given, "what was given back at the counter") < 0:
         raise ValueError("what was given back at the counter cannot be negative")
+    if sale.cancel_price is not None and _money(sale.cancel_price, "a corrected P.B") < 0:
+        raise ValueError("a sale's P.B cannot be negative")
 
 
 def _rises(prices: Sequence[Decimal]) -> Decimal:
@@ -354,13 +360,19 @@ def counter_room(sale: SaleItem, given_back: Decimal, *, beyond: bool = False) -
     """What may still be given back at the counter for ``sale`` once ``given_back`` (counted and
     waiting together, on every account) is: its highest P.B minus what it keeps minus what was
     given back; ``beyond`` (the manager, confirming): up to the sum of its price rises instead.
-    Nothing for a credit sale. Both read the till (``SaleItem.till``)."""
+    Without ``beyond``, a sale whose price was corrected with its cancellation the same day
+    (``SaleItem.cancel_price``) gives back at most that later P.B in all. Nothing for a credit
+    sale. Both read the till (``SaleItem.till``)."""
     _money(given_back, "what was given back")
     _check_sale(sale)
     if sale.credit_sale:
         return ZERO
     ceiling = sale.rises if beyond else sale.highest
-    return max(ZERO, ceiling - sale.keeps - given_back)
+    room = max(ZERO, ceiling - sale.keeps - given_back)
+    if beyond or sale.cancel_price is None:
+        return room
+    # a price corrected with its cancellation: beyond that later P.B, only the manager, confirming
+    return min(room, max(ZERO, sale.cancel_price - given_back))
 
 
 def refundable_credit(totals: AccountTotals, waiting: Decimal) -> Decimal:
@@ -484,3 +496,65 @@ def _totals(
         balance=balance.quantize(ZERO),
         oldest_unpaid=min(unpaid) if unpaid else None,
     )
+
+
+# --- an invoice (G3) ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class InvoiceLine:
+    """One sale of an invoice, at the moment of issue: its P.B, what was paid on it (at the sale
+    and by payments since) and what remained (``paid + remaining == amount``)."""
+
+    sale_id: int
+    day: date
+    amount: Decimal
+    paid: Decimal
+    remaining: Decimal
+
+
+@dataclass(frozen=True)
+class InvoiceFigures:
+    lines: tuple[InvoiceLine, ...]  # oldest first, as on the account
+    total: Decimal
+    paid: Decimal
+    remaining: Decimal
+
+
+def invoice_figures(totals: AccountTotals, sale_ids: Iterable[int]) -> InvoiceFigures:
+    """What an invoice of the sales ``sale_ids`` says, read from the account ``totals`` at the
+    moment of issue: the same lines, so the invoice and the account always agree. Every sale
+    must be a counted sale line of the account that still owes something and carries no counter
+    debt (cash given back is not a ticket's price): anything else raises ``ValueError`` (the
+    service says why before, in French). An invoice never moves the account: nothing here is
+    fed back into ``compute_account``."""
+    wanted = list(sale_ids)
+    _unique(wanted, "the sale")
+    if not wanted:
+        raise ValueError("an invoice needs a sale")
+    found: list[InvoiceLine] = []
+    for x in totals.lines:
+        if x.kind != KIND_SALE or x.item_id not in wanted:
+            continue
+        if not x.counted or x.counter_owed > 0 or x.remaining <= 0:
+            raise ValueError(f"the sale {x.item_id} cannot be invoiced")
+        paid = x.at_sale + x.paid
+        if paid + x.remaining != x.price:
+            raise ValueError("an invoice line does not add up")  # a bug, never a wrong invoice
+        found.append(InvoiceLine(x.item_id, x.day, x.price, paid, x.remaining))
+    if len(found) != len(wanted):
+        raise ValueError("a sale is not on the account")
+    lines = tuple(found)
+    total = sum((x.amount for x in lines), ZERO).quantize(ZERO)
+    paid = sum((x.paid for x in lines), ZERO).quantize(ZERO)
+    remaining = sum((x.remaining for x in lines), ZERO).quantize(ZERO)
+    if paid + remaining != total:
+        raise ValueError("the invoice does not add up")
+    return InvoiceFigures(lines, total, paid, remaining)
+
+
+def share(amount: Decimal, tickets: int) -> tuple[Decimal, ...]:
+    """A sale's one price on its tickets (decision 21): all of it on the first, 0 on the
+    others; one line even without a ticket."""
+    _money(amount, "a price")
+    return (amount, *(ZERO for _ in range(max(0, tickets - 1))))

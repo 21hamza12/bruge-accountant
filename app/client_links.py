@@ -100,6 +100,8 @@ from app.models import (
     Client,
     ClientAlias,
     ClientAliasEvent,
+    ClientInvoice,
+    ClientInvoiceSale,
     ClientPayment,
     ClientPaymentChoice,
     Sale,
@@ -163,15 +165,37 @@ def _live_choices(agency_id: int, sale_id: int) -> Any:
     )
 
 
+def _live_invoices(agency_id: int, sale_id: int) -> Any:
+    return (
+        select(ClientInvoice.number)
+        .join(
+            ClientInvoiceSale,
+            and_(
+                ClientInvoiceSale.agency_id == ClientInvoice.agency_id,
+                ClientInvoiceSale.invoice_id == ClientInvoice.id,
+            ),
+        )
+        .where(
+            ClientInvoiceSale.agency_id == agency_id,
+            ClientInvoiceSale.sale_id == sale_id,
+            ClientInvoiceSale.released_at.is_(None),
+        )
+    )
+
+
 def may_change_client(db: Session, agency_id: int, sale_id: int) -> bool:
     """Whether the client of a sale may still change. Every path that moves a link asks it.
 
     G2: no while a payment was explicitly put on the sale (a live ``client_payment_choices``
     row): the accountant chose that this client's money pays this sale, so the sale stays with
     the client until that choice is withdrawn (« Retirer ce choix » on the client's account).
-    Anything else may move, and the balances follow (they are computed, never stored). G3 will
-    add the sales on an invoice."""
-    return db.scalar(_live_choices(agency_id, sale_id).limit(1)) is None
+    G3: no while the sale is on a live invoice (a ``client_invoice_sales`` row not released):
+    the client received a document naming it; it is released when the invoice's credit note
+    counts. Anything else may move, and the balances follow (they are computed, never stored).
+    Two index-backed lookups."""
+    if db.scalar(_live_choices(agency_id, sale_id).limit(1)) is not None:
+        return False
+    return db.scalar(_live_invoices(agency_id, sale_id).limit(1)) is None
 
 
 def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> int:
@@ -203,16 +227,11 @@ def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
         )
         .execution_options(populate_existing=True)
     ).all()
-    reserved = reserved_phones(db, agency_id) if rows else frozenset()
     again = 0
     for link, version in rows:
         if not may_change_client(db, agency_id, link.sale_id):
             continue  # another payment still holds it
-        who = identity(version.clt, version.ap, reserved)
-        if version.ag_kind == AG_DIRECT and (link.name_key, link.phone) == (
-            who.key,
-            who.typed_phone,
-        ):
+        if version.ag_kind == AG_DIRECT and settled_for(link, version.clt, version.ap):
             continue  # nothing changed: nothing to decide
         link.sale_version = 0
         again += 1
@@ -223,6 +242,11 @@ def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
 def frozen_by(db: Session, agency_id: int, sale_id: int) -> list[str]:
     """The numbers of the payments explicitly put on this sale (why it keeps its client)."""
     return list(db.scalars(_live_choices(agency_id, sale_id).order_by(ClientPayment.seq)))
+
+
+def invoiced_by(db: Session, agency_id: int, sale_id: int) -> list[str]:
+    """The number of the live invoice holding this sale, if any (why it keeps its client)."""
+    return list(db.scalars(_live_invoices(agency_id, sale_id)))
 
 
 def lock_clients(db: Session, agency_id: int, *, wait: bool = True) -> bool:
@@ -279,6 +303,16 @@ def identity(name: str | None, phone: str | None, reserved: Collection[str] = ()
     clean = clean[:MAX_CLIENT_NAME].strip() or DEFAULT_CLIENT
     usable = None if phone is None or phone in reserved else phone
     return Identity(clean, name_key(clean), usable, phone)
+
+
+def settled_for(link: SaleClient, name: str | None, phone: str | None) -> bool:
+    """Whether a sale saying ``name`` and ``phone`` (its version's) says what its link was
+    settled for. A frozen link keeps what it was settled for while the sale moves on
+    (``_settle``): False then means another client was typed on the sale since (« client
+    changé sur la vente », ``recheck_released``). The agency's own numbers do not matter here:
+    the link keeps the phone as typed."""
+    who = identity(name, phone)
+    return (link.name_key, link.phone) == (who.key, who.typed_phone)
 
 
 def name_key(text: str) -> str:

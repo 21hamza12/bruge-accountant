@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import waiting_note %}
+{% from "client_invoices/_parts.html" import status_pills %}
+{% block title %}{{ _("Factures") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a></p>
+{{ waiting_note(waiting) }}
+<section class="card" aria-labelledby="invoices-title">
+  <h2 class="card-title" id="invoices-title">{{ _("Factures") }}</h2>
+  <p class="help">{{ _("Les factures remises aux clients, les impayées d'abord (la plus ancienne échéance en premier). « Reste aujourd'hui » vient du compte du client : une facture ne change jamais ; ce qui a été payé depuis se lit sur le compte. Pour faire une facture, ouvrez le compte du client.") }}</p>
+  <form class="form" method="post" action="/client-invoices/search" role="search">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="q">{{ _("Rechercher par numéro (FA…, AV…), nom, téléphone ou code du client") }}</label>
+      <input id="q" name="q" type="search" maxlength="120" autocomplete="off" value="{{ query }}">
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit">{{ _("Rechercher") }}</button>
+      {% if query %}<a class="btn" href="/client-invoices">{{ _("Toutes les factures") }}</a>{% endif %}
+    </div>
+  </form>
+  {% if found.rows %}
+  <p class="muted" role="status">{{ ngettext("%(num)d facture", "%(num)d factures", found.total) }}{% if found.changed %} · {{ ngettext("%(num)d sur cette page ne correspond plus aux ventes", "%(num)d sur cette page ne correspondent plus aux ventes", found.changed) }}{% endif %}</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Factures (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="invoices-title">
+      <thead>
+        <tr><th scope="col">{{ _("Numéro") }}</th><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Client") }}</th><th scope="col">{{ _("Total") }}</th><th scope="col">{{ _("Reste aujourd'hui") }}</th><th scope="col">{{ _("Échéance") }}</th><th scope="col">{{ _("Statut") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for v in found.rows %}{% set client = found.clients.get(v.owner) %}
+        <tr>
+          <td><a class="num" href="/client-invoices/{{ v.invoice.id }}">{{ v.invoice.number }}</a>{% if v.credit_note %} <span class="muted num">{{ v.credit_note.number }}</span>{% endif %}</td>
+          <td>{{ v.invoice.issued_on | date_fr }}</td>
+          <td>{% if client %}<a href="/client-accounts/{{ client.id }}" dir="auto">{{ client.name }}</a>{% else %}<span dir="auto">{{ v.invoice.client_name }}</span>{% endif %}</td>
+          <td class="num">{{ v.invoice.total | money_fr }}</td>
+          <td class="num">{% if v.live %}{{ v.remaining_today | money_fr }}{% else %}-{% endif %}</td>
+          <td>{{ v.invoice.due_on | date_fr }}</td>
+          <td>{{ status_pills(v, labels, today) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if found.pages > 1 %}
+  <form class="actions" method="post" action="/client-invoices/search">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="q" value="{{ query }}">
+    {% if found.number > 1 %}<button class="btn" type="submit" name="page" value="{{ found.number - 1 }}">{{ _("Page précédente") }}</button>{% endif %}
+    <span class="muted">{{ _("Page %(number)d sur %(pages)d", number=found.number, pages=found.pages) }}</span>
+    {% if found.number < found.pages %}<button class="btn" type="submit" name="page" value="{{ found.number + 1 }}">{{ _("Page suivante") }}</button>{% endif %}
+  </form>
+  {% endif %}
+  {% elif query %}
+  <p class="muted" role="status">{{ _("Aucune facture ne correspond à cette recherche.") }}</p>
+  {% else %}
+  <p class="muted">{{ _("Aucune facture pour l'instant. Pour en faire une, ouvrez le compte d'un client.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

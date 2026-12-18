@@ -40,8 +40,38 @@
     </li>
   {% endfor %}
   </ul>
-  {% else %}
+  {% elif not notes %}
   <p class="muted">{{ _("Rien n'attend d'approbation.") }}</p>
   {% endif %}
 </section>
+{% if notes %}
+<section class="card" aria-labelledby="notes-title">
+  <h2 class="card-title" id="notes-title">{{ _("Factures à annuler par un avoir") }}</h2>
+  <p class="help">{{ _("Une fois approuvée, l'avoir est fait (numéro AV…) et les ventes de la facture sont libérées. Le solde du client ne change pas : la dette vient des ventes.") }}</p>
+  <ul class="list-plain">
+  {% for n in notes %}
+    <li class="card">
+      <p>{{ _("Annulation de la facture %(number)s de %(amount)s MRU du %(day)s", number=n.invoice.number, amount=n.invoice.total | money_fr, day=n.invoice.issued_on | date_fr) }} — <a href="/client-invoices/{{ n.invoice.id }}">{{ _("voir la facture") }}<span class="visually-hidden"> {{ n.invoice.number }}</span></a> — <a href="/client-accounts/{{ n.client.id }}">{{ n.client.name }}</a></p>
+      <p class="muted">{{ _("Motif : %(reason)s", reason=n.request.reason) }} · {{ _("Saisi par %(who)s", who=names.get(n.request.created_by_user_id, "-")) }}</p>
+      {% if can_decide and n.request.created_by_user_id != me %}
+      <form class="form" method="post" action="/client-invoices/requests/{{ n.request.id }}/decision">
+        {% include "_csrf.html" %}
+        <input type="hidden" name="request_key" value="{{ key }}">
+        <div class="field">
+          <label for="note-credit-{{ n.request.id }}">{{ _("Motif (obligatoire pour rejeter)") }}</label>
+          <input id="note-credit-{{ n.request.id }}" name="note" type="text" maxlength="500">
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" name="decision" value="approve">{{ _("Approuver") }}</button>
+          <button class="btn" type="submit" name="decision" value="reject">{{ _("Rejeter") }}</button>
+        </div>
+      </form>
+      {% elif not can_decide %}
+      <p class="muted">{{ _("En attente du gérant.") }}</p>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% endblock %}

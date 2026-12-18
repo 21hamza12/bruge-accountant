@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Annuler par un avoir") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/client-invoices/{{ view.invoice.id }}">{{ _("Retour à la facture") }}</a></p>
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="cancel-title">
+  <h2 class="card-title" id="cancel-title">{{ _("Annuler la facture %(number)s par un avoir", number=view.invoice.number) }}</h2>
+  <p>{{ view.invoice.issued_on | date_fr }} — <span dir="auto">{{ view.invoice.client_name }}</span> — <span class="num">{{ view.invoice.total | money_fr }} MRU</span></p>
+  <p class="help">{{ _("Un avoir annule toute la facture : elle n'est ni modifiée ni effacée, et ses ventes sont libérées (elles peuvent aller sur une nouvelle facture, ou changer de client). L'avoir ne change pas ce que le client doit : la dette vient des ventes. Pour corriger une erreur, annulez la facture puis faites-en une nouvelle.") }} {% if manager %}{{ _("Votre avoir compte tout de suite.") }}{% else %}{{ _("L'avoir sera fait une fois la demande approuvée par le gérant ; d'ici là, la facture reste valable.") }}{% endif %}</p>
+  {% if not view.live %}
+  <p class="muted">{{ _("Cette facture est déjà annulée par l'avoir %(number)s.", number=view.credit_note.number) }}</p>
+  {% elif view.pending %}
+  <p class="muted">{{ _("Une annulation de cette facture attend déjà l'approbation du gérant.") }}</p>
+  {% else %}
+  <form class="form" method="post" action="/client-invoices/{{ view.invoice.id }}/credit-note">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="request_key" value="{{ form.request_key }}">
+    <div class="field">
+      <label for="reason">{{ _("Motif") }}</label>
+      <textarea id="reason" name="reason" required minlength="5" maxlength="500" aria-describedby="reason-help{% if error %} form-error{% endif %}">{{ form.reason or '' }}</textarea>
+      <p class="help" id="reason-help">{{ _("Le motif est imprimé sur l'avoir remis au client.") }}</p>
+    </div>
+    <button class="btn btn-primary" type="submit">{{ _("Annuler par un avoir") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

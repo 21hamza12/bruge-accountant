@@ -44,7 +44,7 @@ jobs:
   postgres:
     name: Migrations and full suite (Postgres 16)
     runs-on: ubuntu-latest
-    timeout-minutes: 90  # full Postgres suite in both RLS modes; ~40-55 min after phase F (Oct 2026), split into parallel jobs if it nears 75
+    timeout-minutes: 150  # full Postgres suite in both RLS modes; ~55 min after phase F, 70-85 after G2, over 90 with G3 (Dec 2026); to split into parallel jobs
     services:
       postgres:
         image: postgres:16

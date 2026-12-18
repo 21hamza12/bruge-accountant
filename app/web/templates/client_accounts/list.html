@@ -13,6 +13,7 @@
   <div class="actions">
     <a class="btn" href="/client-accounts/unnamed">{{ _("Dettes sans nom") }} ({{ found.unnamed.sales | length }})</a>
     <a class="btn" href="/client-accounts/waiting">{{ _("À approuver") }} ({{ approvals }})</a>
+    <a class="btn" href="/client-invoices">{{ _("Factures") }}</a>
   </div>
   <form class="form" method="post" action="/client-accounts/search" role="search">
     {% include "_csrf.html" %}
@@ -40,7 +41,7 @@
           <td class="num">{% if row.balance > 0 %}{{ _("Doit %(amount)s", amount=row.balance | money_fr) }}{% elif row.balance < 0 %}{{ _("Crédit %(amount)s", amount=row.credit | money_fr) }}{% else %}{{ _("Soldé") }}{% endif %}</td>
           <td>{% if row.oldest_unpaid %}{{ row.oldest_unpaid | date_fr }}{% else %}-{% endif %}</td>
           <td class="num">{% if row.oldest_unpaid %}{{ ngettext("%(num)d jour", "%(num)d jours", row.age(today)) }}{% else %}-{% endif %}</td>
-          <td>{% if row.to_correct %}<span class="pill pill-amber">{{ ngettext("%(num)d prix à corriger", "%(num)d prix à corriger", row.to_correct) }}</span> {% endif %}{% if row.said_paid %}<span class="pill pill-amber">{{ ngettext("%(num)d vente dite payée au comptoir", "%(num)d ventes dites payées au comptoir", row.said_paid) }}</span> {% endif %}{% if row.waiting %}<span class="pill pill-neutral">{{ ngettext("%(num)d en attente du gérant", "%(num)d en attente du gérant", row.waiting) }}</span>{% endif %}</td>
+          <td>{% if row.to_correct %}<span class="pill pill-amber">{{ ngettext("%(num)d prix à corriger", "%(num)d prix à corriger", row.to_correct) }}</span> {% endif %}{% if row.said_paid %}<span class="pill pill-amber">{{ ngettext("%(num)d vente dite payée au comptoir", "%(num)d ventes dites payées au comptoir", row.said_paid) }}</span> {% endif %}{% if row.rose_after_refund %}<span class="pill pill-amber">{{ ngettext("%(num)d prix remonté après un remboursement", "%(num)d prix remontés après un remboursement", row.rose_after_refund) }}</span> {% endif %}{% if row.waiting %}<span class="pill pill-neutral">{{ ngettext("%(num)d en attente du gérant", "%(num)d en attente du gérant", row.waiting) }}</span>{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>

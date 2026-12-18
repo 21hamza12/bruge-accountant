@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "client_invoices/_parts.html" import status_pills, differences %}
+{% block title %}{{ _("Facture %(number)s", number=view.invoice.number) }}{% endblock %}
+{% block content %}
+{% set inv = view.invoice %}
+<p><a class="card-link card-link-back" href="/client-invoices">{{ _("Retour aux factures") }}</a> · <a class="card-link" href="/client-accounts/{{ found.client.id }}">{{ _("Compte du client") }}</a></p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{{ differences(view) }}
+<section class="card" aria-labelledby="invoice-title">
+  <h2 class="card-title" id="invoice-title">{{ _("Facture %(number)s", number=inv.number) }} {{ status_pills(view, labels, today) }}</h2>
+  <dl class="kv">
+    <dt>{{ _("Client (tel qu'imprimé)") }}</dt><dd><span dir="auto">{{ inv.client_name }}</span> (<span class="num">{{ inv.client_code }}</span>){% if inv.client_phone %} <span class="num">{{ inv.client_phone }}</span>{% endif %}</dd>
+    <dt>{{ _("Date") }}</dt><dd>{{ inv.issued_on | date_fr }}</dd>
+    <dt>{{ _("Échéance") }}</dt><dd>{{ inv.due_on | date_fr }}</dd>
+    {% if view.credit_note %}<dt>{{ _("Avoir") }}</dt><dd><a class="num" href="/client-invoices/credit-notes/{{ view.credit_note.id }}/print">{{ view.credit_note.number }}</a> {{ _("du %(day)s", day=view.credit_note.issued_on | date_fr) }} — {{ _("Motif : %(reason)s", reason=view.credit_note.reason) }}</dd>{% endif %}
+  </dl>
+  <div class="actions">
+    <a class="btn btn-primary" href="/client-invoices/{{ inv.id }}/print">{{ _("Page à imprimer") }}</a>
+    {% if view.live and not view.pending %}<a class="btn" href="/client-invoices/{{ inv.id }}/credit-note/new">{{ _("Annuler par un avoir") }}</a>{% endif %}
+    {% if view.credit_note %}<a class="btn" href="/client-invoices/credit-notes/{{ view.credit_note.id }}/print">{{ _("Imprimer l'avoir") }}</a>{% endif %}
+  </div>
+  {% if view.pending %}<p class="muted">{{ _("Une annulation par avoir attend l'approbation du gérant : d'ici là, la facture reste valable.") }}</p>{% endif %}
+</section>
+<section class="card" aria-labelledby="lines-title">
+  <h2 class="card-title" id="lines-title">{{ _("Lignes de la facture (telles qu'imprimées)") }}</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Lignes de la facture (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="lines-title">
+      <thead><tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billet") }}</th><th scope="col">{{ _("Passager") }}</th><th scope="col">{{ _("PNR") }}</th><th scope="col">{{ _("Montant") }}</th><th scope="col">{{ _("Payé") }}</th><th scope="col">{{ _("Reste") }}</th></tr></thead>
+      <tbody>
+      {% for x in view.lines %}
+        <tr>
+          <td>{% if x.first_of_sale %}<a href="/sales/{{ x.sale_id }}">{{ x.sale_day | date_fr }}</a>{% endif %}</td>
+          <td class="num">{{ x.doc_number or "-" }}</td>
+          <td dir="auto">{{ x.pax_name or "-" }}</td>
+          <td class="num">{{ x.rloc or "-" }}</td>
+          <td class="num">{{ x.amount | money_fr }}</td>
+          <td class="num">{% if x.first_of_sale %}{{ x.paid | money_fr }}{% endif %}</td>
+          <td class="num">{% if x.first_of_sale %}{{ x.remaining | money_fr }}{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr><th scope="row" colspan="4">{{ _("Total") }}</th><td class="num">{{ inv.total | money_fr }}</td><td class="num">{{ inv.paid | money_fr }}</td><td class="num">{{ inv.remaining | money_fr }}</td></tr>
+      </tfoot>
+    </table>
+  </div>
+</section>
+{% if view.live %}
+<section class="card" aria-labelledby="today-title">
+  <h2 class="card-title" id="today-title">{{ _("Aujourd'hui, selon le compte du client") }}</h2>
+  <p class="help">{{ _("Ce n'est pas la facture : c'est l'état du compte à ce jour pour ses ventes. La facture garde ce qui avait été payé quand elle a été faite.") }}</p>
+  <dl class="kv">
+    <dt>{{ _("Payé sur ces ventes") }}</dt><dd class="num">{{ view.paid_today | money_fr }} MRU</dd>
+    <dt>{{ _("Reste dû sur ces ventes") }}</dt><dd class="num"><strong>{{ view.remaining_today | money_fr }} MRU</strong></dd>
+  </dl>
+  <ul class="list-plain">
+  {% for sale_id in view.sales %}{% set line = found.line_today(sale_id) %}{% set first = view.sale_lines(sale_id)[0] %}
+    <li>{{ _("Vente du %(day)s", day=first.sale_day | date_fr) }}{% if first.doc_number %} (<span class="num">{{ first.doc_number }}</span>){% endif %} : {% if line and line.counted %}{{ _("payé %(paid)s MRU, reste %(remaining)s MRU", paid=(line.at_sale + line.paid) | money_fr, remaining=line.remaining | money_fr) }}{% else %}{{ _("plus sur le compte de ce client") }}{% endif %}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

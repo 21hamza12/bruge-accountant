@@ -100,6 +100,15 @@ GRANTS = {
     "client_refunds": "SELECT, INSERT",
     "client_payment_cancellations": "SELECT, INSERT",
     "client_account_decisions": "SELECT, INSERT",
+    # Phase G3 (migration 0023). Invoices, their lines, credit note requests, decisions and
+    # credit notes are append-only; a sale held by an invoice is only released (an UPDATE a
+    # trigger limits). Nothing is ever deleted.
+    "client_invoices": "SELECT, INSERT",
+    "client_invoice_lines": "SELECT, INSERT",
+    "client_invoice_sales": "SELECT, INSERT, UPDATE",
+    "client_credit_note_requests": "SELECT, INSERT",
+    "client_credit_note_decisions": "SELECT, INSERT",
+    "client_credit_notes": "SELECT, INSERT",
 }
 # The tables migration 0003 grants on, frozen. 0003 passes this to ``apply_grants`` instead of
 # relying on GRANTS, which later phases extend: a fresh ``alembic upgrade head`` runs 0003 before

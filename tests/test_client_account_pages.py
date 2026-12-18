@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import html
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app import sales
+from app import clients, sales
 from app.formatting import NARROW_NBSP
 from app.models import ROLE_ACCOUNTANT, Client, ClientPayment, User
 from app.sales import SaleInput
@@ -312,3 +313,52 @@ def test_the_refund_form_and_the_approvals_show_the_price_history(env: Env) -> N
         waiting = text(m.get("/client-accounts/waiting"))
         assert "Historique des prix de la vente" in waiting
         assert f"P.B 1{NARROW_NBSP}000 MRU, Espèces" in waiting
+
+
+def test_the_account_shows_a_price_raised_after_a_refund_and_cash_given_back_elsewhere(
+    env: Env,
+) -> None:
+    [sale] = store(env, sale_data("Mu Un", P1, pb="1000", payment_method="cash"))
+    store(env, sale_data("Nu Un", P2, pb="200"))
+    with env.manager_a() as m:
+        m.get("/clients")
+        mu, nu = client_named(env, "Mu Un"), client_named(env, "Nu Un")
+        _edit(env, sale, sale_data("Mu Un", P1, pb="600", payment_method="cash"), T0 + timedelta(1))
+        back = {
+            **form_of(m, f"/client-accounts/{mu}/refunds/new"),
+            "amount": "400", "method": "cash", "reason": "billet annulé", "sale": str(sale),
+        }  # fmt: skip
+        done = m.post(f"/client-accounts/{mu}/refunds", data=back, follow_redirects=False)
+        assert done.headers["location"].endswith("fait=rembourse")
+        _edit(
+            env, sale, sale_data("Mu Un", P1, pb="1000", payment_method="cash"), T0 + timedelta(2)
+        )
+        flag = "prix remonté après un remboursement : vérifiez que la différence a été encaissée"
+        assert flag in text(m.get(f"/client-accounts/{mu}"))
+        assert "1 prix remonté après un remboursement" in text(m.get("/client-accounts"))
+        with owner_session(env.db.owner_url) as s:
+            rebind_tenant(s, env.seeded.agency_a)
+            user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
+            link = clients.client_sales(s, user, mu).rows[0]
+            clients.attach_sale(
+                s, user, sale, nu, seen_version=link.version_no, seen_client=mu, now=T0
+            )
+            s.commit()
+        page = m.get(f"/client-accounts/{nu}").text
+        assert f'href="/client-accounts/{mu}"' in page
+        assert "rendu quand la vente était sur un autre client" in html.unescape(page)
+
+
+def test_the_price_history_marks_a_price_corrected_with_its_cancellation(env: Env) -> None:
+    ticket = sale_data("Xi Un", P1).tickets[0]
+    [sale] = store(env, sale_data("Xi Un", P1, pb="1000", payment_method="cash", tickets=(ticket,)))
+    with env.manager_a() as m:
+        m.get("/clients")
+        xi = client_named(env, "Xi Un")
+        cancelled = replace(ticket, trnc="CANX")
+        _edit(
+            env, sale, sale_data("Xi Un", P1, pb="600", payment_method="cash", tickets=(cancelled,))
+        )
+        form = text(m.get(f"/client-accounts/{xi}/refunds/new"))
+        assert "prix corrigé avec l'annulation : au-delà de 600 MRU" in form
+        assert "peut encore être rendu : 600" in form

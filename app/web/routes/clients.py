@@ -24,7 +24,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from starlette.responses import RedirectResponse, Response
 
-from app import client_accounts, client_links, clients, partner_book, permissions
+from app import client_accounts, client_invoices, client_links, clients, partner_book, permissions
 from app.auth import ratelimit
 from app.clients import ClientConflict, ClientError, ClientForbidden, ClientNotFound
 from app.clock import Clock
@@ -345,6 +345,9 @@ def _detail_page(
             db, auth.user.agency_id, [line.sale_id for line in found.rows]
         ),
         money=client_accounts.money_on_sales(
+            db, auth.user.agency_id, [line.sale_id for line in found.rows]
+        ),
+        invoiced=client_invoices.invoiced_sales(
             db, auth.user.agency_id, [line.sale_id for line in found.rows]
         ),
         merged=clients.merged_into(db, auth.user, client.id),

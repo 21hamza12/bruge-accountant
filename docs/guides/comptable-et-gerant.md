@@ -241,6 +241,20 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
     mode de chaque version) ; une version **corrigée le même jour : ne compte pas** est marquée.
     Vérifiez qu'un prix plus haut d'un autre jour n'était pas une faute de frappe. L'argent
     rendu doit avoir vraiment été reçu.
+  - **Un prix baissé le jour même de la vente** se rend à la caisse **ce jour-là** : la caisse
+    du soir est comptée sur le dernier prix de la journée, donc la différence ne peut pas être
+    enregistrée plus tard comme un remboursement (pour l'application, l'argent n'a jamais été
+    reçu).
+  - **Prix corrigé avec l'annulation** : quand un billet est annulé (ou la vente annulée) le
+    même jour avec un autre P.B que zéro, l'application ne sait pas si ce P.B est le bon prix ou
+    ce qu'il faut rendre. La version est marquée ; au-delà de ce P.B, seul le gérant rend, en
+    cochant la confirmation.
+  - **Prix remonté après un remboursement** : de l'argent a été rendu au comptoir, puis le prix
+    a été remonté un autre jour. L'application compte cette hausse comme payée au comptoir ; la
+    ligne le signale et « Comptes clients » compte ces ventes : vérifiez que la différence a bien
+    été encaissée, sinon faites corriger la vente.
+  - **Rendu quand la vente était sur un autre client** : l'argent rendu reste enregistré sur le
+    client d'alors ; la ligne le dit, avec le lien vers ce client.
   - **Si la vente change ensuite** et ne justifie plus l'argent rendu (billet rétabli, prix
     corrigé, vente passée à « Crédit »), le client doit la différence : la ligne affiche
     **Rendu au comptoir : …, dont … dû**, et ce montant est dans « Reste dû ». Si le client a
@@ -264,3 +278,46 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   solde tant que son P.B n'est pas corrigé (modifiez la vente, retirez le billet annulé), qu'elle
   soit à crédit ou payée au comptoir ; « Comptes clients » la compte aussi. Si tous ses billets
   sont annulés, l'argent payé au comptoir peut être rendu sans attendre (puis annulez la vente).
+
+## 12. Factures des clients
+
+Sur le compte d'un client, bouton **Créer une facture** ; la liste de toutes les factures est
+**Factures** (depuis « Comptes clients »). Comptable et gérant ; les agents ne voient rien.
+
+- **Créer une facture** : les ventes à crédit du client encore dues, la plus ancienne d'abord,
+  toutes cochées ; décochez celles à ne pas facturer. Une ligne par billet ; une vente de
+  plusieurs billets a un seul prix, sur son premier billet, et va entière sur la facture. La
+  facture dit le total, ce qui était **déjà payé** sur ces ventes ce jour-là, et ce qui **reste à
+  payer**, avant l'échéance (15 jours après la date de la facture). Numéro `FA<aamm>-<numéro>`.
+- **Ce qui ne peut pas être facturé** (la page dit pourquoi, sous la liste) : une vente qui
+  attend dans « Ventes sans client » (rattachez-la d'abord), une vente avec un billet annulé
+  (faites corriger son prix), une vente **dite payée au comptoir** (enregistrez le paiement reçu
+  ou faites-la remettre à « Crédit » : une facture ne doit pas demander de l'argent que la vente
+  dit reçu), une vente sur laquelle de l'argent a été rendu au comptoir au-delà de ce qu'elle
+  permet (ce n'est pas le prix d'un billet ; c'est dû sur le compte, sans facture), une vente
+  déjà sur une autre facture, une vente payée au comptoir.
+- **Une facture ne change jamais** : elle garde ses lignes, le nom et le téléphone du client et
+  les coordonnées de l'agence tels qu'imprimés. Ce qui a été payé depuis se lit à côté, sous
+  « Aujourd'hui, selon le compte du client ». **Elle ne change pas le solde** : la dette vient
+  des ventes ; un paiement s'enregistre sur le compte comme d'habitude (cochez les ventes de la
+  facture si le client paie cette facture).
+- **Page à imprimer** : une page A4 (en-tête de l'agence, client, lignes, total, payé, reste,
+  échéance, « Pour payer » : banque, Bankily, Masrvi, Sedad). Imprimez-la ou enregistrez-la en
+  PDF avec le menu « Imprimer » du navigateur (Ctrl+P). Les noms en arabe s'affichent dans leur
+  sens. Les pages sont numérotées quand la facture tient sur plusieurs pages.
+- **Une vente facturée reste à ce client** : pour la changer de client, annulez d'abord la
+  facture par un avoir. Si une vente change après la facture (prix corrigé, vente annulée,
+  billet annulé, billets ou date modifiés, vente partenaire, un autre nom ou téléphone de
+  client saisi sur la vente), la facture garde ses lignes et affiche **ne correspond plus aux
+  ventes** avec ce qui diffère, sur la facture, le compte du client et la liste « Factures ».
+  Pour remettre au client un document juste, annulez-la par un avoir et faites une nouvelle
+  facture.
+- **À annuler par un avoir** : une facture dont une vente ne compte plus (annulée, passée en
+  vente partenaire, billet annulé en attente de son prix) ou dont les ventes sont payées pour
+  moins que ce qu'elle demande (prix baissé depuis) n'est jamais « Payée » : elle s'affiche « À
+  annuler par un avoir », en tête de « Factures » avec les impayées. Annulez-la par un avoir
+  avant de refacturer le billet.
+- **Annuler par un avoir** : sur la page de la facture, avec un motif (imprimé sur l'avoir).
+  L'avoir annule toute la facture (numéro `AV<aamm>-<numéro>`) et libère ses ventes. Celui de
+  la comptable attend le gérant dans **À approuver** ; celui du gérant compte tout de suite.
+  L'avoir ne change pas ce que le client doit. Il s'imprime comme une facture.

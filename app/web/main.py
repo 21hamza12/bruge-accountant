@@ -63,6 +63,7 @@ from app.web.routes import sales as sales_routes
 from app.web.routes import sales_report as sales_report_routes
 from app.web.routes import staff as staff_routes
 from app.web.routes import uploads as upload_routes
+from app.web.routes import weekly_advice as weekly_advice_routes
 from app.web.templating import TEMPLATES_DIR, render
 
 log = logging.getLogger("app.web")
@@ -207,6 +208,7 @@ def create_app(
     app.include_router(sales_routes.router)
     app.include_router(day_routes.router)
     app.include_router(sales_report_routes.router)
+    app.include_router(weekly_advice_routes.router)
     app.include_router(apres_compare_routes.router)
     app.include_router(staff_routes.router)
     app.include_router(flag_routes.router)

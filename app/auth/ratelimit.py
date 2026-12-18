@@ -94,6 +94,8 @@ PARTNER_STATEMENT_USER = Limit("partner_statement_user", 60, 3600)
 SALES_REPORT_READ_USER = Limit("sales_report_read_user", 300, 3600)
 # ... and 60 downloads of it as Excel.
 SALES_REPORT_EXPORT_USER = Limit("sales_report_export_user", 60, 3600)
+# Asking the AI for the weekly advice (H4), the page read apart: one call each at most.
+WEEKLY_ADVICE_USER = Limit("weekly_advice_user", 10, 3600)
 # Entering opening balances at the switch-over (F5): once per partner, a few dozen in one
 # sitting from the bulk page; 60 an hour for each user.
 PARTNER_OPENING_WRITE_USER = Limit("partner_opening_write_user", 60, 3600)

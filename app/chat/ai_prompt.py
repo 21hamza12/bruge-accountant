@@ -324,13 +324,13 @@ _TOOL_FIELDS: dict[str, _Obj] = {
             "pending": _SPEC_ID,
         }
     ),
-    # Client accounts (G4): ids, counts, dates and P.B amounts; never a name, a phone, a code,
-    # an invoice number or a typed reference.
+    # Client accounts (G4): counts, dates and P.B amounts; never a name, a phone, a code, an
+    # invoice number or a typed reference, and no client or invoice id either: a model names a
+    # client by text, nothing it is told needs an id, and none can be passed back to a tool.
     "client_balance": _Obj(
         {
             "found": _SPEC_BOOL,
             "matches": _SPEC_ID,
-            "client_id": _SPEC_ID,
             "balance": _is_amount,
             "credit": _is_amount,
             "oldest_unpaid": _SPEC_DAY,
@@ -350,8 +350,6 @@ _TOOL_FIELDS: dict[str, _Obj] = {
             "invoices": _List(
                 _Obj(
                     {
-                        "invoice_id": _SPEC_ID,
-                        "client_id": _SPEC_ID,
                         "remaining": _is_amount,
                         "due": _SPEC_DAY,
                         "days_late": _SPEC_ID,
@@ -364,7 +362,6 @@ _TOOL_FIELDS: dict[str, _Obj] = {
         {
             "found": _SPEC_BOOL,
             "matches": _SPEC_ID,
-            "client_id": _SPEC_ID,
             "start": _SPEC_DAY,
             "end": _SPEC_DAY,
             "opening": _is_amount,

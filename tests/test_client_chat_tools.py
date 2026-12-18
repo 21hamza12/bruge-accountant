@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from app import client_accounts as ca
+from app import client_reports as cr
 from app import clients
 from app.chat import ai_prompt, tools
 from app.chat import reply as r
@@ -35,6 +37,13 @@ def plain(answer: r.Reply) -> str:
 
 def model_sees(answer: r.Reply) -> str:
     return ai_prompt.model_view(answer)
+
+
+IDS = ("client_id", "invoice_id")  # never sent to a model: it names a client by text
+
+
+def without_ids(data: Any) -> dict[str, Any]:
+    return {k: v for k, v in dict(data).items() if k not in IDS}
 
 
 def alpha(w: Office) -> int:
@@ -66,7 +75,7 @@ def test_what_a_client_owes(office: Office) -> None:
     assert answer.data["balance"] == "11000.00" and answer.data["invoices_unpaid"] == 1
     assert "Alpha Client" in plain(answer) and "le client doit 11" in plain(answer)
     assert "21368" not in plain(answer) and "21 368" not in plain(answer)
-    assert ai_prompt.sanitize("client_balance", answer.data) == dict(answer.data)
+    assert ai_prompt.sanitize("client_balance", answer.data) == without_ids(answer.data)
     assert "Alpha" not in model_sees(answer) and P1 not in model_sees(answer)
     by_code = run_tool(ctx(office), "client_balance", {"client": office.client(cid).code})
     assert by_code.data["client_id"] == cid
@@ -119,7 +128,11 @@ def test_the_unpaid_invoices_most_overdue_first_and_bounded(office: Office) -> N
     [row] = late.data["invoices"]
     assert row["client_id"] == cid and row["remaining"] == "6000.00" and row["days_late"] == 5
     assert late.data["remaining"] == "6000.00"
-    assert ai_prompt.sanitize("client_unpaid_invoices", late.data) == dict(late.data)
+    sent = ai_prompt.sanitize("client_unpaid_invoices", late.data)
+    assert sent == {
+        **late.data,
+        "invoices": [{k: v for k, v in x.items() if k not in IDS} for x in late.data["invoices"]],
+    }
     assert "Alpha" in plain(late) and "Alpha" not in model_sees(late)
     for n in range(tools.MAX_ITEMS + 2):
         sale = office.swept(
@@ -136,7 +149,7 @@ def test_a_statements_figures_close_on_the_balance(office: Office) -> None:
     answer = run_tool(ctx(office), "client_statement", {"client": "Alpha Client"})
     assert answer.data["client_id"] == cid and answer.data["closing"] == "11000.00"
     assert answer.data["opening"] == "0.00" and answer.data["credits"] == "4000.00"
-    assert ai_prompt.sanitize("client_statement", answer.data) == dict(answer.data)
+    assert ai_prompt.sanitize("client_statement", answer.data) == without_ids(answer.data)
     assert any(
         x.href and x.href.endswith(".xlsx?du=2026-12-17&au=2026-12-17") for x in answer.lines
     )
@@ -153,3 +166,32 @@ def test_the_router_names_the_client_lookups(office: Office) -> None:
     assert route_message(ctx(office), "situation du client Alpha Client").data["found"] is True
     assert route_message(ctx(office), "solde du client alpha client").tool == "client_balance"
     assert route_message(ctx(office), "impayés").tool == "partners_owing"
+
+
+def test_no_client_or_invoice_id_reaches_a_model(office: Office) -> None:
+    alpha(office)
+    for name, args in (
+        ("client_balance", {"client": "Alpha Client"}),
+        ("client_unpaid_invoices", {}),
+        ("client_statement", {"client": "Alpha Client"}),
+    ):
+        seen = model_sees(run_tool(ctx(office, days=20), name, args))
+        assert "client_id" not in seen and "invoice_id" not in seen, name
+
+
+@pytest.mark.parametrize("name", ["client_balance", "client_unpaid_invoices"])
+def test_a_refused_account_is_the_tools_normal_refusal(
+    office: Office, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    alpha(office)
+
+    def refused(*_a: Any, **_k: Any) -> Any:
+        raise ca.AccountConflict("Ce client a été fusionné : ouvrez le compte gardé.")
+
+    monkeypatch.setattr(ca, "get_account", refused)
+    monkeypatch.setattr(cr, "unpaid_invoices", refused)
+    answer = run_tool(
+        ctx(office), name, {"client": "Alpha Client"} if name == "client_balance" else {}
+    )
+    assert answer.outcome == r.INVALID and answer.tool == name and answer.data == {}
+    assert "fusionné" in plain(answer)

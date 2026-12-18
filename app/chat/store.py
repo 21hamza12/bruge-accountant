@@ -18,7 +18,7 @@ from datetime import datetime, time
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.chat.router import looks_like_fragment
+from app.chat.router import looks_like_fragment, parse_message
 from app.models import CHAT_APP, CHAT_MAX_TEXT, CHAT_USER, ChatMessage, User
 
 StoredMessage = ChatMessage  # the row type the page reads (see the module note)
@@ -66,9 +66,19 @@ def day_start(now: datetime) -> datetime:
     return datetime.combine(now.date(), time.min, tzinfo=now.tzinfo)
 
 
+def answered_by_rules(text: str, now: datetime) -> bool:
+    """The router answers ``text`` by itself, without a model (a lookup it names, or its own
+    French refusal): the same pure matching as ``router.route_message``, run again on the
+    stored text (the table keeps no outcome, and needs no column for it)."""
+    intent = parse_message(text, now.date())
+    return intent.tool is not None or bool(intent.error)
+
+
 def recent_user_texts(db: Session, user: User, now: datetime, limit: int) -> list[str]:
-    """The last ``limit`` messages this person typed today (oldest first): what they said, not what
-    the application answered, and no pasted-screen placeholder. The context sent to the model."""
+    """The last ``limit`` messages this person typed today (oldest first) that a model was asked
+    about: what they said, not what the application answered, no pasted-screen placeholder, and
+    none the rules answered by themselves (« solde du client … » names a client, and was never
+    meant for a model). The context sent to the model. One query, of at most ``HISTORY`` rows."""
     rows = db.scalars(
         select(ChatMessage.text)
         .where(
@@ -79,9 +89,10 @@ def recent_user_texts(db: Session, user: User, now: datetime, limit: int) -> lis
             ChatMessage.created_at >= day_start(now),
         )
         .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-        .limit(limit)
+        .limit(max(limit, HISTORY))
     )
-    return list(reversed(list(rows)))
+    asked = [t for t in rows if not answered_by_rules(t, now)][:limit]
+    return list(reversed(asked))
 
 
 def recent(db: Session, user: User, now: datetime, limit: int = HISTORY) -> list[ChatMessage]:

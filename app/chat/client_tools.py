@@ -15,9 +15,11 @@ module is imported there, before « help »), under the same rules as every othe
   candidates are listed in the lines, at most ``MAX_ITEMS``);
 * lists are bounded (``MAX_ITEMS`` rows, the rest is a link to the screen);
 * names, phones and typed references go to the lines only, never to ``data``: ``data`` holds
-  ids, counts, ISO dates and amounts as plain two-decimal strings, which is all
-  ``ai_prompt.sanitize`` lets through to a model. A client's name is a record, shown as data,
-  never read as an instruction.
+  ids, counts, ISO dates and amounts as plain two-decimal strings; ``ai_prompt.sanitize`` lets
+  the counts, dates and amounts through to a model, not the client and invoice ids. A client's
+  name is a record, shown as data, never read as an instruction;
+* a refusal of the client services (``ClientAccountError``: a merged client, a bad period) is
+  the tool's normal refusal, its French message.
 """
 
 from __future__ import annotations
@@ -117,8 +119,11 @@ def client_balance(ctx: ChatContext, args: Mapping[str, Any]) -> Reply:
     if len(found) != 1:
         return _not_one("client_balance", found)
     client = found[0]
-    acc = ca.get_account(ctx.db, ctx.user, client.id)
-    views = [v for v in ci.invoices_of(ctx.db, ctx.user, acc) if v.live]
+    try:
+        acc = ca.get_account(ctx.db, ctx.user, client.id)
+        views = [v for v in ci.invoices_of(ctx.db, ctx.user, acc) if v.live]
+    except ClientAccountError as exc:
+        return r.refuse(r.INVALID, r.say(str(exc)), tool="client_balance")
     rows = [cr.row_today(v, acc.totals, ctx.today) for v in views if not cr.is_apart(v)]
     unpaid = [x for x in rows if x.remaining > 0]
     overdue = [x for x in unpaid if x.days_overdue > 0]
@@ -164,7 +169,10 @@ def client_balance(ctx: ChatContext, args: Mapping[str, Any]) -> Reply:
     params=(Param("late", "flag", "seulement les factures échues"),),
 )
 def client_unpaid_invoices(ctx: ChatContext, args: Mapping[str, Any]) -> Reply:
-    found = cr.unpaid_invoices(ctx.db, ctx.user, today=ctx.today)
+    try:
+        found = cr.unpaid_invoices(ctx.db, ctx.user, today=ctx.today)
+    except ClientAccountError as exc:
+        return r.refuse(r.INVALID, r.say(str(exc)), tool="client_unpaid_invoices")
     clients = {g.client.id: g.client for g in found.groups}
     every = sorted(found.rows, key=lambda x: (-x.days_overdue, x.invoice.due_on, x.invoice.seq))
     shown = [x for x in every if x.days_overdue > 0] if args.get("late") else every

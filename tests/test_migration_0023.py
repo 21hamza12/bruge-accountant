@@ -17,7 +17,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.schema import CheckConstraint, ForeignKeyConstraint, UniqueConstraint
 
 from app.db import Base, make_engine, make_session_factory
@@ -275,6 +275,23 @@ def test_the_line_checks(office: Office, bad: dict[str, Any]) -> None:
         office.db.commit()
 
 
+def _refused(office: Office, statement: str) -> None:
+    """The statement changes nothing. SQLite's triggers refuse it. On Postgres a table with no
+    UPDATE or DELETE policy hides every row from the statement before its trigger is reached,
+    so it touches no row at all; where a policy lets the row through, the trigger refuses."""
+    try:
+        done = office.db.execute(text(statement))
+    except (IntegrityError, ProgrammingError):  # a trigger, or a role with no such right
+        touched = None
+    else:
+        touched = done.rowcount  # type: ignore[attr-defined]
+    office.db.rollback()
+    rebind_tenant(office.db, office.agency_id)
+    if touched is not None:
+        assert _is_postgres(str(office.db.get_bind().engine.url)), statement
+        assert touched == 0, statement
+
+
 def test_invoices_and_credit_notes_are_append_only(office: Office) -> None:
     sale, client = _linked(office)
     invoice = _invoice(office, client)
@@ -312,10 +329,7 @@ def test_invoices_and_credit_notes_are_append_only(office: Office) -> None:
         "UPDATE client_credit_notes SET total = 1",
         "DELETE FROM client_credit_notes",
     ):
-        with pytest.raises(IntegrityError):
-            office.db.execute(text(statement))
-        office.db.rollback()
-        rebind_tenant(office.db, office.agency_id)
+        _refused(office, statement)
     for bad in (
         {"request_id": request.id},  # decided once
         {"decision": "confirm"},
@@ -365,10 +379,7 @@ def test_a_sale_is_held_by_one_live_invoice_and_released_only_once(office: Offic
         "= (SELECT created_by_user_id FROM client_invoices LIMIT 1), released_reason = 'weird'",
         "DELETE FROM client_invoice_sales",
     ):
-        with pytest.raises(IntegrityError):
-            office.db.execute(text(statement))
-        office.db.rollback()
-        rebind_tenant(office.db, office.agency_id)
+        _refused(office, statement)
     release = text(
         "UPDATE client_invoice_sales SET released_at = CURRENT_TIMESTAMP, "
         "released_by_user_id = :by, released_reason = 'credit_note'"

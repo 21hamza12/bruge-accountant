@@ -29,10 +29,10 @@ still owes something, whose price counts (no cancelled ticket waiting for its pr
 * a counter sale (never on « Crédit »): paid at the counter, nothing to invoice.
 
 **When a sale changes after it was invoiced** (price corrected, voided, turned partner, ticket
-cancelled, tickets or date changed, said paid), the invoice keeps its lines and says « ne
-correspond plus aux ventes », with what differs (``differences``), on the invoice, the client's
-account and « Factures ». A sale on a live invoice keeps its client
-(``client_links.may_change_client``); a credit note releases it.
+cancelled, tickets or date changed, said paid, another client's name or phone typed on it), the
+invoice keeps its lines and says « ne correspond plus aux ventes », with what differs
+(``differences``), on the invoice, the client's account and « Factures ». A sale on a live
+invoice keeps its client (``client_links.may_change_client``); a credit note releases it.
 
 **Numbers.** ``FA<yymm>-<seq>`` for invoices, ``AV<yymm>-<seq>`` for credit notes, ``seq`` one
 unbroken running number per agency and kind, read and used under the clients' advisory lock in
@@ -59,8 +59,16 @@ they hold, the credit notes and requests, the accounts as « Comptes clients » 
 the lines and the sales of the page). Every query filters on the agency explicitly, on top of
 row-level security. Functions never commit, except the audit row of a refusal.
 
+**An invoice to cancel** (``InvoiceView.to_cancel``): a live invoice holding a sale that no
+longer counts on the client's account (voided, turned partner, waiting for its price after a
+cancelled ticket, or off the account), or whose sales are paid today for less than it printed
+(its P.B lowered since). Its status is « À annuler par un avoir » (a pending cancellation keeps
+« Annulation en attente du gérant »), never « Payée », and « Factures » lists it with the unpaid.
+
 For G4 (« Factures impayées », « Situation de client », reminders): ``InvoiceView`` gives each
-live invoice's state today (``paid_today``, ``remaining_today``, ``overdue``) from the account.
+live invoice's state today (``paid_today``, ``remaining_today``, ``overdue``) from the account,
+and ``to_cancel``: such an invoice asks for what the sales no longer owe; leave it out of a
+reminder (or flag it) until its credit note.
 """
 
 from __future__ import annotations
@@ -121,12 +129,14 @@ MAX_INVOICE_SALES = 100  # sales on one invoice
 
 STATUS_CANCELLED = "cancelled"
 STATUS_CANCEL_PENDING = "cancel_pending"
+STATUS_TO_CANCEL = "to_cancel"
 STATUS_PAID = "paid"
 STATUS_PARTLY = "partly"
 STATUS_UNPAID = "unpaid"
 STATUS_LABELS = {
     STATUS_CANCELLED: "Annulée",
     STATUS_CANCEL_PENDING: "Annulation en attente du gérant",
+    STATUS_TO_CANCEL: "À annuler par un avoir",
     STATUS_PAID: "Payée",
     STATUS_PARTLY: "Payée en partie",
     STATUS_UNPAID: "Impayée",
@@ -168,6 +178,10 @@ DIFF_PRICE = "P.B modifié : {before} MRU sur la facture, {now} MRU aujourd'hui"
 DIFF_TICKETS = "billets ou passagers modifiés"
 DIFF_DAY = "date de vente modifiée : {before} sur la facture, {now} aujourd'hui"
 DIFF_CLIENT = "n'est plus sur le compte de ce client"
+DIFF_IDENTITY = (
+    "client changé sur la vente (un autre nom ou téléphone) : elle reste sur ce compte tant "
+    "que la facture compte"
+)
 DIFF_SAID_PAID = "dite payée au comptoir depuis la facture (aucun paiement enregistré)"
 
 
@@ -475,6 +489,10 @@ class InvoiceView:
     remaining_today: Decimal | None
     lines: tuple[ClientInvoiceLine, ...] = ()  # loaded for the invoice and the pages' rows
     today: Mapping[int, SaleToday] = field(default_factory=dict)
+    # live, and it asks for what its sales no longer owe: one of them does not count on the
+    # account today (voided, partner, its price waiting, off the account), or they are paid
+    # today for less than it printed. « À annuler par un avoir »; G4 leaves it out of reminders
+    to_cancel: bool = False
 
     @property
     def live(self) -> bool:
@@ -486,6 +504,8 @@ class InvoiceView:
             return STATUS_CANCELLED
         if self.pending is not None:
             return STATUS_CANCEL_PENDING
+        if self.to_cancel:
+            return STATUS_TO_CANCEL
         if not self.remaining_today:
             return STATUS_PAID
         return STATUS_PARTLY if self.paid_today else STATUS_UNPAID
@@ -642,24 +662,29 @@ def differences(
         out.append(DIFF_DAY.format(before=date_fr(first.sale_day), now=date_fr(now.day)))
     if now.owner != owner or not now.linked:
         out.append(DIFF_CLIENT)
+    if now.client_changed:
+        out.append(DIFF_IDENTITY)
     if now.item().said_paid:
         out.append(DIFF_SAID_PAID)
     return tuple(out)
 
 
 def _today(
-    sale_ids: Sequence[int], totals: AccountTotals | None
-) -> tuple[Decimal | None, Decimal | None]:
-    """What the account says today was paid on these sales and still remains."""
-    if totals is None:
-        return ZERO, ZERO
+    invoice: ClientInvoice, sale_ids: Sequence[int], totals: AccountTotals | None
+) -> tuple[Decimal, Decimal, bool]:
+    """What the account says today was paid on these sales and still remains, and whether the
+    invoice is to cancel (``InvoiceView.to_cancel``)."""
     paid = remaining = ZERO
+    gone = False
     for sale_id in sale_ids:
-        line = totals.line(KIND_SALE, sale_id)
-        if line is not None and line.counted:
-            paid += line.at_sale + line.paid
-            remaining += line.remaining
-    return paid, remaining
+        line = None if totals is None else totals.line(KIND_SALE, sale_id)
+        if line is None or not line.counted:
+            gone = True
+            continue
+        paid += line.at_sale + line.paid
+        remaining += line.remaining
+    paid_less = remaining == 0 and paid < invoice.total
+    return paid, remaining, bool(sale_ids) and (gone or paid_less)
 
 
 def _views(
@@ -683,9 +708,17 @@ def _views(
     for inv in invoices:
         owner = owners.get(inv.client_id, inv.client_id)
         note = notes.get(inv.id)
-        sale_ids = tuple(holds.get(inv.id, ())) if note is None else ()
-        paid, remaining = (None, None) if note else _today(sale_ids, accounts.get(owner))
-        out.append(InvoiceView(inv, owner, note, pending.get(inv.id), sale_ids, paid, remaining))
+        if note is not None:
+            out.append(InvoiceView(inv, owner, note, pending.get(inv.id), (), None, None))
+            continue
+        sale_ids = tuple(holds.get(inv.id, ()))
+        paid, remaining, to_cancel = _today(inv, sale_ids, accounts.get(owner))
+        out.append(
+            InvoiceView(
+                inv, owner, None, pending.get(inv.id), sale_ids, paid, remaining,
+                to_cancel=to_cancel,
+            )
+        )  # fmt: skip
     return out
 
 
@@ -713,7 +746,7 @@ def _with_lines(
 ) -> InvoiceView:
     return InvoiceView(
         v.invoice, v.owner, v.credit_note, v.pending, v.sale_ids, v.paid_today,
-        v.remaining_today, lines, today,
+        v.remaining_today, lines, today, v.to_cancel,
     )  # fmt: skip
 
 
@@ -799,7 +832,8 @@ class InvoiceList:
 
 def _rank(today: date) -> Any:
     def key(v: InvoiceView) -> tuple[Any, ...]:
-        if v.status in (STATUS_UNPAID, STATUS_PARTLY, STATUS_CANCEL_PENDING) and v.remaining_today:
+        unpaid = v.status in (STATUS_UNPAID, STATUS_PARTLY, STATUS_CANCEL_PENDING)
+        if v.live and (v.to_cancel or (unpaid and v.remaining_today)):
             return (0, v.invoice.due_on, v.invoice.seq)  # unpaid first, the oldest due first
         if v.live:
             return (1, -v.invoice.seq)
@@ -841,13 +875,21 @@ def invoice_list(
     invoices = [inv for inv, _r in rows]
     owners = {inv.client_id: int(r) for inv, r in rows}
     loaded = ca._load(db, agency_id, None) if invoices else ca._Loaded()
-    accounts: dict[int, AccountTotals] = {}
-    for owner in set(owners.values()):
-        accounts[owner] = ca._compute(
-            [s for s in loaded.sales if s.owner == owner],
-            [p for p in loaded.payments if p.owner == owner],
-            [r for r in loaded.refunds if r.owner == owner],
-        )
+    wanted_owners = set(owners.values())
+    sales_of: dict[int, list[SaleRow]] = defaultdict(list)
+    for s in loaded.sales:
+        if s.owner in wanted_owners:
+            sales_of[s.owner].append(s)
+    payments_of: dict[int, list[ca.Payment]] = defaultdict(list)
+    for p in loaded.payments:
+        payments_of[p.owner].append(p)
+    refunds_of: dict[int, list[ca.Refund]] = defaultdict(list)
+    for r in loaded.refunds:
+        refunds_of[r.owner].append(r)
+    accounts = {
+        owner: ca._compute(sales_of[owner], payments_of[owner], refunds_of[owner])
+        for owner in wanted_owners
+    }
     views = sorted(_views(db, agency_id, invoices, accounts, owners, every=True), key=_rank(day))
     number = max(1, page)
     shown = _detailed(db, agency_id, views[(number - 1) * PAGE_SIZE : number * PAGE_SIZE])

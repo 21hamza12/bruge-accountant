@@ -450,6 +450,10 @@ class SaleRow:
     # group's) it was entered on
     counter_days: tuple[date, ...] = ()
     counter_clients: tuple[int, ...] = ()
+    # it has a client, and its current version names another name or phone than the one its
+    # link was settled for: kept by a live invoice or a ticked payment (the sweep leaves a
+    # frozen link as it was), or not settled yet (``client_links.settled_for``)
+    client_changed: bool = False
 
     @property
     def rose_after_refund(self) -> bool:
@@ -617,10 +621,13 @@ def _histories(db: Session, agency_id: int, sale_ids: Any) -> dict[int, tuple[Ve
 
 
 def _cancel_price(version: Version, later: Sequence[Version]) -> Decimal | None:
-    """The lowest other, non-zero P.B a cancellation gave later the same day to ``version``
-    (the price that stood that day): « prix corrigé avec l'annulation »."""
+    """The lowest other, non-zero P.B a direct cancellation gave later the same day to
+    ``version`` (the price that stood that day): « prix corrigé avec l'annulation ». A partner
+    version's P.B is the partner's price, not the client's: never a candidate."""
     found = [
-        v.pb for v in later if v.day == version.day and v.gone and v.pb != 0 and v.pb != version.pb
+        v.pb
+        for v in later
+        if v.day == version.day and v.direct and v.gone and v.pb != 0 and v.pb != version.pb
     ]
     return min(found) if found else None
 
@@ -707,6 +714,12 @@ def _sales(db: Session, agency_id: int, wanted: Any, *, voided: bool = False) ->
                 all_cancelled=_is_all_cancelled(tickets),
                 voided=voided,
                 history=histories.get(int(sale_id), ()),
+                client_changed=(
+                    link is not None
+                    and link.client_id is not None
+                    and link.name_key is not None
+                    and not client_links.settled_for(link, version.clt, version.ap)
+                ),
             )
         )
     return found

@@ -1007,6 +1007,28 @@ def test_r1b_a_cancellation_at_pb_0_or_at_the_same_pb_changes_nothing(office: Of
         assert all(v.cancel_price is None for v in sale.history)
 
 
+def test_r1c_a_partner_version_the_same_day_is_not_the_price_corrected_with_the_cancellation(
+    office: Office,
+) -> None:
+    """50 000 cash; the same day a partner version holding the cancelled ticket (its P.B the
+    lowest), then a direct one at 40 000: only the direct one says the corrected price."""
+    a = office.swept("Alpha Client", P1, pb="50000", payment_method="cash", tickets=(ticket(64),))
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    partner = sale_data(
+        None, ag_kind="partner", partner_id=office.partner.id, pb=None,
+        tickets=(ticket(64, "CANX"),),
+    )  # fmt: skip
+    office.edit(a, partner, same_day=True)
+    office.edit(a, cash("40000", tickets=(ticket(64, "CANX"),)), same_day=True)
+    office.sweep()
+    sale = account(office, cid).sale(a)
+    assert sale is not None
+    [first, between, last] = sale.history
+    assert not between.direct and between.gone and 0 < between.pb < D(40000)
+    assert (first.pb, first.counts, first.cancel_price) == (D(50000), True, D(40000))
+    assert last.cancel_price is None
+
+
 def test_r2_a_price_raised_after_cash_went_back_is_shown_and_counted(office: Office) -> None:
     """1 000 cash, lowered to 600 the next day, 400 given back, raised to 1 000 a day later:
     the rise is taken as cash paid again (nothing owed), so it is shown to be checked, and the

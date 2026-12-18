@@ -572,9 +572,21 @@ No new permission: `can_record_client_payment` (manager, accountant) issues and 
   request pending at a time.
 - **A sale changed after it was invoiced** (`client_invoices.differences`): voided, turned
   partner, a cancelled ticket, P.B, tickets or passengers, day, no longer on this client's
-  account, said paid since. The invoice keeps its lines and is flagged « ne correspond plus aux
-  ventes » with what differs, on the invoice, the client's account and « Factures » (only for a
-  live invoice).
+  account, said paid since, **another client typed on it** (« client changé sur la vente »:
+  `SaleRow.client_changed`, the name key and phone the link was settled on against those of the
+  sale's current version, by `client_links.settled_for`, the comparison `recheck_released`
+  uses; read from the columns the account loads already, no query more). The invoice keeps its
+  lines and is flagged « ne correspond plus aux ventes » with what differs, on the invoice, the
+  client's account and « Factures » (only for a live invoice).
+- **An invoice to cancel** (`InvoiceView.to_cancel`, status « À annuler par un avoir », amber,
+  never « Payée »): a live invoice holding a sale that no longer counts on the client's account
+  today (voided, turned partner, waiting for its price after a cancelled ticket, or off the
+  account), **or** whose sales are fully paid today for less than it printed (printed 5 000,
+  P.B lowered to 3 000, 3 000 paid: nothing is owed, the document asks for 5 000). The same
+  status for both, the simplest: one flag, computed in `_views` from the account already read
+  (no query more), so « Factures » ranks it with the unpaid (before the paid ones) on every
+  page. A price raised then paid stays « Payée » with « ne correspond plus aux ventes ». A
+  pending cancellation keeps « Annulation en attente du gérant » (`to_cancel` stays True).
 
 **Pages.** « Factures » (from « Comptes clients »; unpaid first by due date, then paid, then
 cancelled; status « Impayée », « Payée en partie », « Payée », « Annulation en attente du
@@ -608,7 +620,11 @@ Indexes: `ix_client_invoices_agency_client`, the live-sale partial unique index,
 
 **For G4 and G5.** `InvoiceView.paid_today`, `remaining_today` and `overdue()` are the state of
 each live invoice from the account; « Factures impayées », « Situation de client », alerts and
-reminders read them (and `Line.said_paid` and `provisional`). G5's opening balances are
+reminders read them (and `Line.said_paid` and `provisional`). **`InvoiceView.to_cancel`**: the
+invoice asks for what its sales no longer owe (above); a reminder must leave it out, or show it
+apart as « À annuler par un avoir », until its credit note. Its `remaining_today` counts only
+the sales that still count. Not covered by it: a price lowered and only partly paid (« Payée en
+partie » with « ne correspond plus aux ventes »; `remaining_today` is the true figure). G5's opening balances are
 `openings` of `compute_account`: never invoiced here (`invoice_figures` takes sale lines only).
 
 **For the owner to decide.** Whether a said-paid sale should rather be invoiceable with a

@@ -307,10 +307,16 @@ Sur le compte d'un client, bouton **Créer une facture** ; la liste de toutes le
   sens. Les pages sont numérotées quand la facture tient sur plusieurs pages.
 - **Une vente facturée reste à ce client** : pour la changer de client, annulez d'abord la
   facture par un avoir. Si une vente change après la facture (prix corrigé, vente annulée,
-  billet annulé, billets ou date modifiés, vente partenaire), la facture garde ses lignes et
-  affiche **ne correspond plus aux ventes** avec ce qui diffère, sur la facture, le compte du
-  client et la liste « Factures ». Pour remettre au client un document juste, annulez-la par
-  un avoir et faites une nouvelle facture.
+  billet annulé, billets ou date modifiés, vente partenaire, un autre nom ou téléphone de
+  client saisi sur la vente), la facture garde ses lignes et affiche **ne correspond plus aux
+  ventes** avec ce qui diffère, sur la facture, le compte du client et la liste « Factures ».
+  Pour remettre au client un document juste, annulez-la par un avoir et faites une nouvelle
+  facture.
+- **À annuler par un avoir** : une facture dont une vente ne compte plus (annulée, passée en
+  vente partenaire, billet annulé en attente de son prix) ou dont les ventes sont payées pour
+  moins que ce qu'elle demande (prix baissé depuis) n'est jamais « Payée » : elle s'affiche « À
+  annuler par un avoir », en tête de « Factures » avec les impayées. Annulez-la par un avoir
+  avant de refacturer le billet.
 - **Annuler par un avoir** : sur la page de la facture, avec un motif (imprimé sur l'avoir).
   L'avoir annule toute la facture (numéro `AV<aamm>-<numéro>`) et libère ses ventes. Celui de
   la comptable attend le gérant dans **À approuver** ; celui du gérant compte tout de suite.

@@ -29,7 +29,7 @@
 <section class="card" aria-labelledby="invoices-title">
   <h2 class="card-title" id="invoices-title">{{ _("Factures") }} ({{ invoices | length }})</h2>
   {% set changed = invoices | selectattr("changed") | list %}
-  {% if changed %}<p class="error-box" role="note">{{ ngettext("%(num)d facture ne correspond plus aux ventes : une vente a changé depuis (prix, billets, annulation). Ouvrez-la pour voir ce qui diffère.", "%(num)d factures ne correspondent plus aux ventes : une vente a changé depuis (prix, billets, annulation). Ouvrez-les pour voir ce qui diffère.", changed | length) }}</p>{% endif %}
+  {% if changed %}<p class="error-box" role="note">{{ ngettext("%(num)d facture ne correspond plus aux ventes : une vente a changé depuis (prix, billets, client, annulation). Ouvrez-la pour voir ce qui diffère.", "%(num)d factures ne correspondent plus aux ventes : une vente a changé depuis (prix, billets, client, annulation). Ouvrez-les pour voir ce qui diffère.", changed | length) }}</p>{% endif %}
   <ul class="list-plain">
   {% for v in invoices %}
     <li><a class="num" href="/client-invoices/{{ v.invoice.id }}">{{ v.invoice.number }}</a> — {{ v.invoice.issued_on | date_fr }} — <span class="num">{{ v.invoice.total | money_fr }} MRU</span>{% if v.live %} — {{ _("reste aujourd'hui %(amount)s MRU, échéance %(day)s", amount=v.remaining_today | money_fr, day=v.invoice.due_on | date_fr) }}{% endif %} {{ status_pills(v, labels, today) }}</li>

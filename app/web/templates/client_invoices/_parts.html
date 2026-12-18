@@ -1,5 +1,5 @@
 {% macro status_pills(view, labels, today) %}
-{%- set pill = {"cancelled": "pill-red", "cancel_pending": "pill-amber", "paid": "pill-green", "partly": "pill-neutral", "unpaid": "pill-amber"}[view.status] -%}
+{%- set pill = {"cancelled": "pill-red", "cancel_pending": "pill-amber", "to_cancel": "pill-amber", "paid": "pill-green", "partly": "pill-neutral", "unpaid": "pill-amber"}[view.status] -%}
 <span class="pill {{ pill }}">{{ _(labels[view.status]) }}</span>{% if view.overdue(today) %} <span class="pill pill-red">{{ _("Échue") }}</span>{% endif %}{% if view.changed %} <span class="pill pill-amber">{{ _("ne correspond plus aux ventes") }}</span>{% endif %}
 {%- endmacro %}
 

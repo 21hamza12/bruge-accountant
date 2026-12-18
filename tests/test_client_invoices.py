@@ -295,6 +295,8 @@ def test_differences_compares_the_printed_lines_with_the_sale_now() -> None:
     assert ci.differences([line], moved, None, 7) == (
         "date de vente modifiée : 1 décembre 2026 sur la facture, 2 décembre 2026 aujourd'hui",
     )
+    renamed = ca.SaleRow(**{**now.__dict__, "client_changed": True})
+    assert ci.differences([line], renamed, None, 7) == (ci.DIFF_IDENTITY,)
 
 
 # --- credit notes -------------------------------------------------------------------------------
@@ -381,3 +383,97 @@ def test_the_list_puts_the_unpaid_first_and_finds_by_number_or_client(office: Of
     by_name = ci.invoice_list(office.db, office.accountant, "beta")
     assert [v.invoice.id for v in by_name.rows] == [unpaid.id]
     assert not ci.invoice_list(office.db, office.accountant, "zzz").rows
+
+
+# --- the review of G3 -------------------------------------------------------------------------
+
+
+def test_m1_another_client_typed_on_an_invoiced_sale_is_flagged_everywhere(office: Office) -> None:
+    """B stays on Alpha (the invoice freezes it), but the sale now names Beta: said, not hidden."""
+    cid, _a, b, _c = alpha(office)
+    office.found("Beta Client", P2, pb="3000")
+    inv = invoice(office, cid, b).row
+    office.edit(b, sale_data("Beta Client", P2, pb="5000", tickets=(ticket(3),)))
+    office.sweep()
+    assert office.client_of(b).id == cid  # type: ignore[union-attr]
+    view = ci.get_invoice(office.db, office.accountant, inv.id).view
+    assert view.differences == ((b, ci.DIFF_IDENTITY),)
+    acc = ca.get_account(office.db, office.accountant, cid)
+    [listed] = ci.invoices_of(office.db, office.accountant, acc)
+    assert listed.differences == ((b, ci.DIFF_IDENTITY),)
+    assert ci.invoice_list(office.db, office.accountant).changed == 1
+    # a new phone alone is a change too; the same name and phone again is none
+    office.edit(b, sale_data("Alpha Client", P2, pb="5000", tickets=(ticket(3),)))
+    office.sweep()
+    assert ci.get_invoice(office.db, office.accountant, inv.id).view.changed
+    office.edit(b, sale_data("Alpha Client", P1, pb="5000", tickets=(ticket(3),)))
+    office.sweep()
+    assert not ci.get_invoice(office.db, office.accountant, inv.id).view.changed
+
+
+def test_m2_an_invoice_whose_sales_no_longer_count_is_to_cancel_never_paid(
+    office: Office,
+) -> None:
+    cid, a, b, _c = alpha(office)
+    paid = invoice(office, cid, a).row
+    voided = invoice(office, cid, b).row
+    pay(office, cid, "6000")  # A is paid
+    sales.void_sale(office.db, office.manager, b, "annulée pour le test", now=NOW)
+    office.db.commit()
+    view = ci.get_invoice(office.db, office.accountant, voided.id).view
+    assert view.remaining_today == 0  # nothing of it counts on the account any more
+    assert view.status == ci.STATUS_TO_CANCEL and view.to_cancel
+    assert ci.STATUS_LABELS[view.status] == "À annuler par un avoir"
+    assert ci.get_invoice(office.db, office.accountant, paid.id).view.status == ci.STATUS_PAID
+    assert not ci.get_invoice(office.db, office.accountant, paid.id).view.to_cancel
+    found = ci.invoice_list(office.db, office.accountant, today=NOW.date())
+    assert [v.invoice.id for v in found.rows] == [voided.id, paid.id]  # before the paid ones
+    acc = ca.get_account(office.db, office.accountant, cid)
+    shown = {v.invoice.id: v.status for v in ci.invoices_of(office.db, office.accountant, acc)}
+    assert shown[voided.id] == ci.STATUS_TO_CANCEL
+    cancel(office, voided.id)  # the accountant's request waits: its own status
+    view = ci.get_invoice(office.db, office.accountant, voided.id).view
+    assert view.status == ci.STATUS_CANCEL_PENDING and view.to_cancel
+    found = ci.invoice_list(office.db, office.accountant, today=NOW.date())
+    assert [v.invoice.id for v in found.rows] == [voided.id, paid.id]
+
+
+@pytest.mark.parametrize("change", ["partner", "cancelled"])
+def test_m2_a_sale_turned_partner_or_waiting_for_its_price_makes_it_to_cancel(
+    office: Office, change: str
+) -> None:
+    cid, _a, b, _c = alpha(office)
+    inv = invoice(office, cid, b).row
+    if change == "partner":
+        office.edit(b, office.partner_data())
+    else:
+        office.edit(b, credit("5000", ticket(3, "CANX")))
+    office.sweep()
+    view = ci.get_invoice(office.db, office.accountant, inv.id).view
+    assert view.status == ci.STATUS_TO_CANCEL and view.to_cancel
+    assert view.changed
+
+
+def test_m2_a_price_lowered_then_paid_is_not_shown_as_paid(office: Office) -> None:
+    """Printed 5 000, P.B lowered to 3 000, 3 000 paid: nothing is owed, but the invoice asks
+    for 5 000. Not « Payée »: « À annuler par un avoir »."""
+    cid, _a, b, _c = alpha(office)
+    inv = invoice(office, cid, b).row
+    office.edit(b, credit("3000", ticket(3)))
+    office.sweep()
+    pay(office, cid, "3000", b)
+    view = ci.get_invoice(office.db, office.accountant, inv.id).view
+    assert (view.paid_today, view.remaining_today) == (D(3000), D(0))
+    assert view.status == ci.STATUS_TO_CANCEL and view.to_cancel and view.changed
+    found = ci.invoice_list(office.db, office.accountant, today=NOW.date())
+    assert found.rows[0].status == ci.STATUS_TO_CANCEL
+
+
+def test_m2_a_price_raised_then_paid_is_paid(office: Office) -> None:
+    cid, _a, b, _c = alpha(office)
+    inv = invoice(office, cid, b).row
+    office.edit(b, credit("6000", ticket(3)))
+    office.sweep()
+    pay(office, cid, "6000", b)
+    view = ci.get_invoice(office.db, office.accountant, inv.id).view
+    assert view.status == ci.STATUS_PAID and not view.to_cancel and view.changed

@@ -227,16 +227,11 @@ def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
         )
         .execution_options(populate_existing=True)
     ).all()
-    reserved = reserved_phones(db, agency_id) if rows else frozenset()
     again = 0
     for link, version in rows:
         if not may_change_client(db, agency_id, link.sale_id):
             continue  # another payment still holds it
-        who = identity(version.clt, version.ap, reserved)
-        if version.ag_kind == AG_DIRECT and (link.name_key, link.phone) == (
-            who.key,
-            who.typed_phone,
-        ):
+        if version.ag_kind == AG_DIRECT and settled_for(link, version.clt, version.ap):
             continue  # nothing changed: nothing to decide
         link.sale_version = 0
         again += 1
@@ -308,6 +303,16 @@ def identity(name: str | None, phone: str | None, reserved: Collection[str] = ()
     clean = clean[:MAX_CLIENT_NAME].strip() or DEFAULT_CLIENT
     usable = None if phone is None or phone in reserved else phone
     return Identity(clean, name_key(clean), usable, phone)
+
+
+def settled_for(link: SaleClient, name: str | None, phone: str | None) -> bool:
+    """Whether a sale saying ``name`` and ``phone`` (its version's) says what its link was
+    settled for. A frozen link keeps what it was settled for while the sale moves on
+    (``_settle``): False then means another client was typed on the sale since (« client
+    changé sur la vente », ``recheck_released``). The agency's own numbers do not matter here:
+    the link keeps the phone as typed."""
+    who = identity(name, phone)
+    return (link.name_key, link.phone) == (who.key, who.typed_phone)
 
 
 def name_key(text: str) -> str:

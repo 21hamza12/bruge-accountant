@@ -11,10 +11,11 @@ import re
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app import sales
 from app.formatting import NARROW_NBSP, date_fr
-from app.models import AgencyDetails, ClientCreditNote, ClientInvoice
+from app.models import AgencyDetails, ClientCreditNote, ClientInvoice, User
 from app.tenancy import rebind_tenant
-from tests.client_support import P1, P2, sale_data
+from tests.client_support import P1, P2, P3, REASON, sale_data
 from tests.page_support import Env
 from tests.test_client_account_pages import accountant, client_named, text
 from tests.test_client_pages import env, hidden, rows, store  # noqa: F401
@@ -199,3 +200,37 @@ def test_the_list_and_the_account_send_a_constant_number_of_statements(env: Env)
         with owner_session(env.db.owner_url) as s:
             rebind_tenant(s, env.seeded.agency_a)
             assert len(s.scalars(select(ClientInvoice.id)).all()) == 5
+
+
+def _change(env: Env, sale_id: int, data: object = None) -> None:
+    """Edit (``data``) or void a sale, as the manager, without the pages."""
+    with owner_session(env.db.owner_url) as s:
+        rebind_tenant(s, env.seeded.agency_a)
+        user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
+        if data is None:
+            sales.void_sale(s, user, sale_id, "annulée pour le test")
+        else:
+            sales.edit_sale(s, user, sale_id, data, REASON)  # type: ignore[arg-type]
+        s.commit()
+
+
+def test_a_renamed_and_a_voided_sale_are_shown_on_every_page(env: Env) -> None:
+    [renamed] = store(env, sale_data("Kappa Un", P1, pb="4000"))
+    with accountant(env) as c:
+        c.get("/clients")
+        kappa = client_named(env, "Kappa Un")
+        first, _data = create(c, kappa)
+        [voided] = store(env, sale_data("Kappa Un", P1, pb="5000"))
+        c.get("/clients")
+        second, _data = create(c, kappa)
+        _change(env, renamed, sale_data("Lambda Deux", P3, pb="4000"))
+        _change(env, voided)
+        c.get("/clients")  # the sweep: the renamed sale stays on Kappa (its invoice)
+        assert "client changé sur la vente" in text(c.get(first))
+        shown = text(c.get(second))
+        assert "À annuler par un avoir" in shown and "Payée" not in shown.split("Aujourd")[0]
+        account = text(c.get(f"/client-accounts/{kappa}"))
+        assert "À annuler par un avoir" in account and "ne correspondent plus" in account
+        listing = text(c.get("/client-invoices"))
+        assert "À annuler par un avoir" in listing
+        assert "2 sur cette page ne correspondent" in listing

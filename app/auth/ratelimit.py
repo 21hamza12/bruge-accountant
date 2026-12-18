@@ -28,13 +28,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select, tuple_, update
+from sqlalchemy import and_, delete, not_, or_, select, tuple_, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from app.models import RateLimitBucket
 
-MAX_WINDOW_SECONDS = 3600  # the longest window below; purge keeps one of them as a margin
+MAX_WINDOW_SECONDS = 3600  # the longest short window below; purge keeps one of them as a margin
 PURGE_CHUNK = 10_000  # rows per DELETE statement, so a big backlog never holds a long lock
 
 
@@ -96,6 +96,14 @@ SALES_REPORT_READ_USER = Limit("sales_report_read_user", 300, 3600)
 SALES_REPORT_EXPORT_USER = Limit("sales_report_export_user", 60, 3600)
 # Asking the AI for the weekly advice (H4), the page read apart: one call each at most.
 WEEKLY_ADVICE_USER = Limit("weekly_advice_user", 10, 3600)
+# ... for the whole agency, counted in ``app.weekly_advice`` right before each call to the model
+# (whatever the answer): one a minute, so a double POST makes one paid call, not two ...
+WEEKLY_ADVICE_AGENCY_BUSY = Limit("weekly_advice_agency_busy", 1, 60)
+# ... and 5 a day (UTC day: the window starts at midnight UTC), the agency's AI budget aside.
+WEEKLY_ADVICE_AGENCY_DAY = Limit("weekly_advice_agency_day", 5, 24 * 3600)
+# Limits whose window is longer than MAX_WINDOW_SECONDS: the purge keeps their windows until they
+# are over (plus the same margin), not one hour.
+LONG_LIMITS = (WEEKLY_ADVICE_AGENCY_DAY,)
 # Entering opening balances at the switch-over (F5): once per partner, a few dozen in one
 # sitting from the bulk page; 60 an hour for each user.
 PARTNER_OPENING_WRITE_USER = Limit("partner_opening_write_user", 60, 3600)
@@ -187,18 +195,26 @@ def reset(session: Session, limit: Limit, subject: str) -> None:
 
 
 def purge_expired_windows(session: Session, now: datetime) -> int:
-    """Remove windows that ended more than ``MAX_WINDOW_SECONDS`` ago; returns how many.
+    """Remove windows that ended more than ``MAX_WINDOW_SECONDS`` ago; returns how many. A window
+    of one of ``LONG_LIMITS`` is kept until its own length plus that margin has passed.
 
     Deletes ``PURGE_CHUNK`` rows per statement and commits after each, so an hourly job that
     finds a big backlog never holds one long lock on a table every login writes to.
     """
     _check_aware(now)
     cutoff = now - timedelta(seconds=MAX_WINDOW_SECONDS)
+    still_running = [
+        and_(
+            RateLimitBucket.key.startswith(f"{limit.name}:", autoescape=True),
+            RateLimitBucket.window_start >= cutoff - timedelta(seconds=limit.window_seconds),
+        )
+        for limit in LONG_LIMITS
+    ]
     total = 0
     while True:
         oldest = (
             select(RateLimitBucket.key, RateLimitBucket.window_start)
-            .where(RateLimitBucket.window_start < cutoff)
+            .where(RateLimitBucket.window_start < cutoff, not_(or_(*still_running)))
             .order_by(RateLimitBucket.window_start)
             .limit(PURGE_CHUNK)
         )

@@ -3,8 +3,10 @@
 ``GET /weekly-advice`` shows the advice stored for the last complete week, if any, with the
 button « Demander le conseil de la semaine »; ``POST /weekly-advice`` (CSRF, rate-limited by
 ``WEEKLY_ADVICE_USER``) asks for it, or with ``regenerate=1`` asks once more. Asking again the
-same week shows the stored advice and calls nothing. The accountant and the agents get the 403
-page and a ``permission_denied`` audit event: the payload holds the profit. ``no-store``.
+same week shows the stored advice and calls nothing. Calls to the model are also capped per agency
+(one a minute, five a day: ``app.weekly_advice``), with a plain message when spent. The accountant
+and the agents get the 403 page and a ``permission_denied`` audit event: the payload holds the
+profit. ``no-store``.
 """
 
 from __future__ import annotations

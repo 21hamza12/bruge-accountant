@@ -4,6 +4,7 @@ AI is always the project's fake client: no real call is ever made."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ from app import weekly_advice as wa
 from app.ai.chat_client import MAX_OUTPUT_TOKENS, AnthropicChatClient, ChatRequest
 from app.ai.client import AiUnavailable
 from app.ai.fake import FakeChatClient, fake_response, fake_text
+from app.airlines import AIRLINES
 from app.auth import ratelimit
 from app.models import AgencyAiSettings, AiUsage, WeeklyAdvice
 from app.sales_report import Figures
@@ -124,12 +126,12 @@ KEYS = {
     "semaine", "semaine_precedente", "evolution", "debut", "fin", "provisoire",
     "jours_non_clotures", "ventes_a_corriger", "totaux", "par_jour", "par_compagnie",
     "ventes_directes", "partenaires", "origine_inconnue", "jour", "date", "compagnie",
+    "nom_compagnie",
     "ventes", "billets", "chiffre_affaires", "cout", "commission", "profit", "marge_pourcent",
     "remboursements", "montant_rembourse", "chiffre_affaires_pourcent", "profit_pourcent",
     "ventes_pourcent", "cout_pourcent",
 }  # fmt: skip
 ISO = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-AIRLINE = re.compile(r"[A-Z0-9]{2,3}")
 
 
 def _walk(value: Any, keys: set[str], strings: list[str]) -> None:
@@ -171,7 +173,8 @@ def test_the_model_receives_totals_only_never_a_name_a_ticket_or_a_pnr(env: Env)
             ISO.fullmatch(value)
             or value in wa.WEEKDAYS
             or value in wa.FIXED_AIRLINE_LABELS
-            or AIRLINE.fullmatch(value)
+            or value in AIRLINES  # a code of the application's airline table ...
+            or value in AIRLINES.values()  # ... or its name there, never text of the database
         ), value
 
 
@@ -190,24 +193,32 @@ def test_the_payload_holds_the_week_and_the_week_before(env: Env) -> None:
     assert week["partenaires"]["chiffre_affaires"] == 10500  # partners as one total
     assert week["ventes_directes"]["chiffre_affaires"] == 24000
     assert [d["jour"] for d in week["par_jour"]] == list(wa.WEEKDAYS)
-    assert {a["compagnie"] for a in week["par_compagnie"]} == {"199", "147"}
+    assert {a["compagnie"]: a["nom_compagnie"] for a in week["par_compagnie"]} == {
+        "199": "Tunisair",
+        "147": "Royal Air Maroc",
+    }
     assert week["provisoire"] is True  # no day of it was closed
     assert payload["evolution"]["ventes_pourcent"] == 100.0
 
 
 def test_a_payload_is_built_from_named_fields_only() -> None:
     """Whitelist: every field of the payload is a number, a date, a weekday, a fixed label or an
-    airline code; an unexpected airline key becomes a fixed label."""
+    airline code of ``app.airlines`` with its name there; any other airline key (a code the table
+    does not know, a refund without airline, anything unexpected) becomes a fixed label."""
     figures = Figures(sales=1, tickets=1)
     lines = [
-        SimpleNamespace(key="AF", figures=figures),
-        SimpleNamespace(key="", figures=figures),
-        SimpleNamespace(key="?", figures=figures),
-        SimpleNamespace(key="<b>Nom</b>", figures=figures),
+        SimpleNamespace(key=key, figures=figures)
+        for key in ("147", "MRX", "JD", "", "?", "<b>Nom</b>")
     ]
     found = wa._airlines(lines)  # type: ignore[arg-type]
-    assert [a.compagnie for a in found] == ["AF", wa.NOT_GIVEN, wa.SEVERAL]
-    assert found[1].totaux.ventes == 2
+    assert [(a.compagnie, a.nom) for a in found] == [
+        ("147", "Royal Air Maroc"),
+        (wa.NOT_GIVEN, None),
+        (wa.SEVERAL, None),
+    ]
+    assert found[1].totaux.ventes == 4
+    assert [a.as_dict().get("nom_compagnie") for a in found] == ["Royal Air Maroc", None, None]
+    assert "nom_compagnie" not in found[1].as_dict()
 
 
 # --- the answer -----------------------------------------------------------------------------------
@@ -229,7 +240,8 @@ def test_the_advice_is_shown_with_its_label_week_and_time_and_stored_once(env: E
     again = ask(c)
     assert "Semaine provisoire." in again.text and len(fake.requests) == 1
     assert "Semaine provisoire." in c.get(URL).text
-    # Regenerated once ...
+    # Regenerated once (a minute later: one call per agency per minute) ...
+    env.clock.advance(seconds=61)
     regenerated = ask(c, regenerate="1")
     assert "Les ventes directes portent tout." in regenerated.text and len(fake.requests) == 2
     assert [a.attempt for a in stored(env)] == [1, 2]
@@ -289,6 +301,99 @@ def test_figures_of_the_totals_pass(env: Env) -> None:
     ask(c)
     (advice,) = stored(env)
     assert advice.text == answer
+
+
+def _payload(**totals: int) -> wa.AdvicePayload:
+    """A payload whose week holds ``totals`` and one airline, Royal Air Maroc (147)."""
+    week, before, evolution = _empty_weeks()
+    filled = {**wa.Totals.of(Figures()).as_dict(), **totals}
+    shown = wa.Totals(**filled)
+    airline = wa.AirlineTotals("147", "Royal Air Maroc", shown)
+    week = dataclasses.replace(week, totaux=shown, par_compagnie=(airline,))
+    return wa.AdvicePayload(week, before, evolution)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Vendez les billets moins cher le mardi.",
+        "Augmentez vos frais de service le lundi.",
+        "Accordez une remise de quinze pour cent aux clients fidèles.",
+        "Marge de ¹⁵ %.",  # superscript digits are digits (NFKC)
+        "Visez une marge de 15 pour cent.",
+        "Visez une marge de 15 pourcents.",
+        "Gagnez 3 points de marge.",
+        "Gagnez trois points de marge.",
+        "Visez vingt-cinq % de marge.",
+        "Proposez un rabais aux groupes.",
+        "Une promotion le mercredi attirerait du monde.",
+        "Appliquez une majoration le week-end.",
+        "Un billet plus cher passerait.",
+        "Le P.B de deux billets peut monter.",
+        "Royal Air Maroc fait 147 % de plus.",  # an airline code is never a percentage
+    ],
+)
+def test_price_advice_and_made_up_percentages_are_refused(line: str) -> None:
+    assert not wa.acceptable([line], _payload(ventes=12, chiffre_affaires=134500))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Le mardi concentre 12 ventes pour 134 500 de chiffre d'affaires.",
+        "Le mardi concentre 12 ventes pour 134 500 de chiffre d'affaires.",  # no-break spaces
+        "Une semaine plus chargée que la précédente.",
+        "Royal Air Maroc (147) porte 134 500 de chiffre d'affaires.",  # its code is a known number
+        "Deux jours sans vente.",
+    ],
+)
+def test_observations_on_the_payload_figures_pass(line: str) -> None:
+    assert wa.acceptable([line], _payload(ventes=12, chiffre_affaires=134500))
+
+
+def test_the_model_is_told_to_name_airlines_and_write_labels_in_french() -> None:
+    assert "nom_compagnie" in wa.SYSTEM and "plusieurs compagnies" in wa.SYSTEM
+    assert wa.clean_answer("Les plusieurs_compagnies et autres_compagnies.") == (
+        "Les plusieurs compagnies et autres compagnies.",
+    )
+
+
+def test_an_answer_naming_an_airline_by_its_code_is_stored(env: Env) -> None:
+    c = seed_week(env)
+    answer = "Royal Air Maroc (147) porte 10 500 de chiffre d'affaires."
+    with_ai(env, [fake_text(answer)])
+    ask(c)
+    (advice,) = stored(env)
+    assert advice.text == answer
+
+
+def test_one_call_per_agency_per_minute(env: Env) -> None:
+    """A second POST while the first is still being answered (or right after a refused answer)
+    calls nothing: the agency's one-minute window is spent."""
+    c = seed_week(env)
+    fake = with_ai(env, [fake_text("Le chiffre d'affaires est de 999999."), fake_text(SAFE_ANSWER)])
+    ask(c)
+    busy = ask(c)
+    assert wa.BUSY_MESSAGE.replace("'", "&#39;") in busy.text and len(fake.requests) == 1
+    env.clock.advance(seconds=61)
+    assert "Semaine provisoire." in ask(c).text and len(fake.requests) == 2
+
+
+def test_at_most_five_calls_per_agency_a_day(env: Env) -> None:
+    c = seed_week(env)
+    refused = fake_text("Le chiffre d'affaires est de 999999.")
+    fake = with_ai(env, [refused] * 5 + [fake_text(SAFE_ANSWER)] * 2)
+    for _ in range(5):
+        assert wa.REJECTED.replace("'", "&#39;") in ask(c).text
+        env.clock.advance(seconds=61)
+    capped = ask(c)
+    assert wa.CAPPED_MESSAGE.replace("'", "&#39;") in capped.text
+    assert len(fake.requests) == 5 and stored(env) == []
+    # Another agency keeps its own count ...
+    assert "Semaine provisoire." in post(env.manager_b(), URL, {}, via=URL).text
+    # ... and the next day (UTC) the count starts again: 12:05 + 11 h 59 is past midnight.
+    env.clock.advance(hours=11, minutes=59)
+    assert "Semaine provisoire." in ask(c).text and len(fake.requests) == 7
 
 
 # --- budget, switch, failures -------------------------------------------------------------------

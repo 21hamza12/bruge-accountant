@@ -3,13 +3,19 @@
 The manager asks, on demand, for 3 to 5 short observations on the last complete week (Monday to
 Sunday) compared with the week before. What the model receives is built here **by whitelist**:
 ``AdvicePayload`` is made of named numeric fields taken from the « Bilan des ventes » figures
-(``sales_report.build_report``), the dates of the two weeks, fixed French labels and airline
-codes. No client, passenger, agent or partner name, no ticket number, no PNR, no id and no free
-text of the database can reach it: the payload has no field that could hold one.
+(``sales_report.build_report``), the dates of the two weeks, fixed French labels, and the airline
+codes and names of the application's fixed table (``app.airlines``). No client, passenger, agent
+or partner name, no ticket number, no PNR, no id and no free text of the database can reach it:
+the payload has no field that could hold one.
 
 * One advice per agency and week (``weekly_advice``, append-only). Asking again the same week
   shows the stored one and calls nothing; the manager may regenerate it once
   (``WEEKLY_ADVICE_ATTEMPTS``).
+* At most 5 calls to the model per agency and UTC day, and one per agency and minute (a double
+  POST makes one paid call): two agency-scoped windows of the database rate limiter
+  (``ratelimit.WEEKLY_ADVICE_AGENCY_DAY`` and ``WEEKLY_ADVICE_AGENCY_BUSY``), counted right before
+  the call whatever its outcome. The session is committed before the call (the chat's rule), so a
+  Postgres advisory lock could not be held across it: the one-minute window stands in for it.
 * The call goes through ``app.ai.calls.Caller`` with the chat's purpose, estimate and share of the
   budget, so the agency's AI budget counts and limits it exactly as the chat. Over budget, AI off,
   no client, an error, a timeout, a cut or refused answer: a plain message, nothing stored.
@@ -41,6 +47,8 @@ from app import permissions, sales_report
 from app.ai import budget, pricing
 from app.ai.calls import BudgetRefused, Caller, CallFailed, Usage
 from app.ai.chat_client import ChatModelClient, ChatRequest, ChatResponse
+from app.airlines import AIRLINES
+from app.auth import ratelimit
 from app.errors import UserError
 from app.models import WEEKLY_ADVICE_ATTEMPTS, WEEKLY_ADVICE_MAX_TEXT, User, WeeklyAdvice
 from app.sales_report import CUSTOM, Figures, Line, Period, Report
@@ -66,6 +74,14 @@ REJECTED: Final = (
     "indication de prix. Rien n'a été enregistré ; vous pouvez redemander."
 )
 NO_MORE: Final = "Le conseil de cette semaine a déjà été régénéré une fois."
+BUSY_MESSAGE: Final = (
+    "Un conseil vient d'être demandé pour votre agence : patientez une minute avant de "
+    "redemander. Aucune nouvelle demande n'a été faite à l'IA."
+)
+CAPPED_MESSAGE: Final = (
+    "Limite atteinte : 5 demandes de conseil à l'IA par jour pour votre agence. Aucune nouvelle "
+    "demande n'a été faite ; vous pourrez redemander demain."
+)
 
 WEEKDAYS: Final = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
 SEVERAL: Final = "plusieurs_compagnies"
@@ -73,7 +89,6 @@ NOT_GIVEN: Final = "compagnie_non_indiquee"
 OTHERS: Final = "autres_compagnies"
 FIXED_AIRLINE_LABELS: Final = frozenset({SEVERAL, NOT_GIVEN, OTHERS})
 MAX_AIRLINES: Final = 12  # the rest goes on « autres_compagnies »: the payload stays small
-_AIRLINE_CODE = re.compile(r"[A-Z0-9]{2,3}")
 
 MAX_LINES: Final = 8
 MAX_LINE_CHARS: Final = 400
@@ -81,8 +96,9 @@ MAX_LINE_CHARS: Final = 400
 FREE_SMALL_NUMBERS: Final = frozenset(range(8))
 
 # Outcomes of ``ask``.
-STORED, CREATED, NO_CLIENT, DISABLED, BUDGET, DOWN, REFUSED_TEXT, LIMIT = (
-    "stored", "created", "no_client", "disabled", "budget", "down", "rejected", "limit",
+STORED, CREATED, NO_CLIENT, DISABLED, BUDGET, DOWN, REFUSED_TEXT, LIMIT, BUSY, CAPPED = (
+    "stored", "created", "no_client", "disabled", "budget", "down", "rejected", "limit", "busy",
+    "capped",
 )  # fmt: skip
 MESSAGES: Final = {
     NO_CLIENT: NOT_CONFIGURED,
@@ -91,6 +107,8 @@ MESSAGES: Final = {
     DOWN: FAILED,
     REFUSED_TEXT: REJECTED,
     LIMIT: NO_MORE,
+    BUSY: BUSY_MESSAGE,
+    CAPPED: CAPPED_MESSAGE,
 }
 CUT_OFF: Final = frozenset({"max_tokens", "refusal", "pause_turn"})
 
@@ -99,7 +117,9 @@ Tu es le conseiller du gérant d'une agence de voyages, dans son application de 
 Tu reçois uniquement les totaux de la dernière semaine complète (du lundi au dimanche) et ceux \
 de la semaine d'avant, au format JSON. Les montants sont dans la monnaie de l'agence, arrondis \
 à l'unité ; « marge_pourcent » est le profit divisé par le chiffre d'affaires avant \
-remboursements, en pour cent ; « evolution » donne les écarts déjà calculés, en pour cent.
+remboursements, en pour cent ; « evolution » donne les écarts déjà calculés, en pour cent. \
+Dans « par_compagnie », « compagnie » est le code numérique de la compagnie et « nom_compagnie » \
+son nom.
 
 Ce que tu écris :
 - 3 à 5 observations ou suggestions courtes sur la semaine, en français, une par ligne, en texte \
@@ -109,6 +129,9 @@ chiffre : reprends les nombres tels qu'ils sont dans les données.
 - Ne propose jamais de prix, de tarif ni de montant à faire payer pour un billet, et ne conseille \
 pas de changer les prix : les prix sont fixés par l'agence, pas par toi. Tu peux parler des \
 coûts, des tendances, des jours et des compagnies.
+- Désigne chaque compagnie par son « nom_compagnie » (par exemple « Royal Air Maroc »). Écris \
+les libellés fixes en français ordinaire, sans tiret bas : « plusieurs compagnies », « compagnie \
+non indiquée », « autres compagnies », jamais « plusieurs_compagnies ».
 - Si « provisoire » vaut true pour une semaine, dis-le dans ta première ligne : une journée \
 n'était pas clôturée et les chiffres peuvent encore changer.
 - Si « ventes_a_corriger » n'est pas 0, rappelle que ces ventes ne sont pas dans les chiffres.
@@ -202,11 +225,13 @@ class DayTotals:
 
 @dataclass(frozen=True)
 class AirlineTotals:
-    compagnie: str  # an airline code (``[A-Z0-9]{2,3}``) or one of FIXED_AIRLINE_LABELS
+    compagnie: str  # a code of ``app.airlines.AIRLINES`` or one of FIXED_AIRLINE_LABELS
+    nom: str | None  # the code's name in that table; None for a fixed label (no name sent)
     totaux: Totals
 
     def as_dict(self) -> dict[str, Any]:
-        return {"compagnie": self.compagnie, "totaux": self.totaux.as_dict()}
+        named = {} if self.nom is None else {"nom_compagnie": self.nom}
+        return {"compagnie": self.compagnie, **named, "totaux": self.totaux.as_dict()}
 
 
 @dataclass(frozen=True)
@@ -275,9 +300,9 @@ class AdvicePayload:
 def _airline_label(code: str) -> str:
     if code == "":
         return SEVERAL
-    if _AIRLINE_CODE.fullmatch(code):
+    if code in AIRLINES:
         return code
-    return NOT_GIVEN  # « ? » (a refund line without airline), or anything unexpected
+    return NOT_GIVEN  # « ? » (a refund without airline), a code the table lacks, anything else
 
 
 def _airlines(lines: Iterable[Line]) -> tuple[AirlineTotals, ...]:
@@ -293,7 +318,7 @@ def _airlines(lines: Iterable[Line]) -> tuple[AirlineTotals, ...]:
     if rest:
         grouped[OTHERS] = sum((grouped[k] for k in rest), grouped.get(OTHERS, Figures()))
     tail = [k for k in (OTHERS, NOT_GIVEN, SEVERAL) if k in grouped]
-    return tuple(AirlineTotals(k, Totals.of(grouped[k])) for k in (*kept, *tail))
+    return tuple(AirlineTotals(k, AIRLINES.get(k), Totals.of(grouped[k])) for k in (*kept, *tail))
 
 
 def _week(report: Report) -> WeekPayload:
@@ -359,20 +384,21 @@ def request_for(payload: AdvicePayload, model: str) -> ChatRequest:
 # --- the answer: untrusted text -------------------------------------------------------------------
 
 _URL = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
-_MARKERS = re.compile(r"[*#_`<>|\[\]~{}\\]")
+_MARKERS = re.compile(r"[*#`<>|\[\]~{}\\]")
 _BULLET = re.compile(r"^\s*(?:[-•–—]+|\d{1,2}\s*[.)])\s*")
 
 
 def clean_answer(text: str) -> tuple[str, ...]:
     """The model's answer as plain lines: NFC, no control or format character (``Cc``, ``Cf``),
-    no Markdown marker or angle bracket, no URL, no list bullet or numbering. At most
+    no Markdown marker or angle bracket, no URL, no list bullet or numbering; an underscore becomes
+    a space (« plusieurs_compagnies » reads « plusieurs compagnies »). At most
     ``MAX_LINES`` lines of ``MAX_LINE_CHARS`` characters, ``WEEKLY_ADVICE_MAX_TEXT`` in all."""
     lines: list[str] = []
     room = WEEKLY_ADVICE_MAX_TEXT
     for raw in unicodedata.normalize("NFC", text).replace("\t", " ").splitlines():
         line = "".join(c for c in raw if unicodedata.category(c) not in ("Cc", "Cf"))
         line = _BULLET.sub("", line)
-        line = _MARKERS.sub("", _URL.sub("", line))
+        line = _MARKERS.sub("", _URL.sub("", line)).replace("_", " ")
         line = " ".join(line.split())[:MAX_LINE_CHARS][: max(room, 0)].strip()
         if not line:
             continue
@@ -417,13 +443,43 @@ def date_parts(payload: AdvicePayload) -> frozenset[Decimal]:
     return frozenset(_numbers(payload.as_dict(), dates=True))
 
 
-_GROUP = "   "  # space, narrow no-break space, no-break space
+_GROUP = "\u0020\u202f\u00a0"  # space, narrow no-break space, no-break space
 _NUMBER = re.compile(rf"[0-9]+(?:[{_GROUP}.,][0-9]+)*")
-_PRICE_WORD = re.compile(r"\b(?:prix|tarif\w*|factur\w*)\b")
+# Price words: refused with a verb of change or a number (in digits or in words) on the line.
+_PRICE_WORD = re.compile(
+    r"\b(?:prix|tarif\w*|factur\w*|chers?|cheres?|frais|reduction\w*|p\.\s?b)(?![a-z])"
+)
+# Discount and surcharge words, « moins cher » and « plus cher »: refused on their own.
+_PRICE_ADVICE = re.compile(
+    r"\b(?:(?:moins|plus|trop)\s+cher\w*|remises?|rabais|majoration\w*|promo\w*)\b"
+)
 _CHANGE_VERB = re.compile(
     r"\b(?:augment|baiss|redui|reduis|fix|chang|modifi|ajust|propos|appliqu|mont|relev|diminu|"
     r"revis|aligne|pratiqu|demand)\w*"
 )
+# French number words, at least one to twenty, the tens, a hundred and a thousand. They count as
+# a number on a line with a price word, and as an unknown percentage before « % », « pour cent »,
+# « pourcent(s) » or « point(s) ».
+_NUMBER_WORD = (
+    r"(?:une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|"
+    r"seize|vingts?|trente|quarante|cinquante|soixante|septante|huitante|octante|nonante|cents?|"
+    r"mille)"
+)
+_NUMBER_WORDS = re.compile(rf"\b{_NUMBER_WORD}\b")
+_PERCENT_SIGN = r"\s*(?:%|pour\s*cents?\b|pourcents?\b|points?\b)"
+_PERCENT_AFTER = re.compile(_PERCENT_SIGN)
+_WORD_PERCENT = re.compile(rf"\b{_NUMBER_WORD}[\s-]*{_PERCENT_SIGN}")
+
+
+def airline_codes(payload: AdvicePayload) -> frozenset[Decimal]:
+    """The numeric airline codes of the payload (« 147 »): a number the answer may quote, never
+    as a percentage."""
+    codes = (
+        airline.compagnie
+        for week in (payload.semaine, payload.semaine_precedente)
+        for airline in week.par_compagnie
+    )
+    return frozenset(Decimal(code) for code in codes if code.isascii() and code.isdigit())
 
 
 def _ascii_digits(text: str) -> str:
@@ -454,23 +510,33 @@ def _readings(token: str) -> set[Decimal]:
     return values
 
 
+def _price_advice(folded: str) -> bool:
+    if _PRICE_ADVICE.search(folded):
+        return True
+    return bool(_PRICE_WORD.search(folded)) and bool(
+        _CHANGE_VERB.search(folded)
+        or any(c.isdigit() for c in folded)
+        or _NUMBER_WORDS.search(folded)
+    )
+
+
 def acceptable(lines: Iterable[str], payload: AdvicePayload) -> bool:
     """True when the answer states no number the payload does not hold (a date's day, month or
-    year, and small counts aside, but never as a percentage) and suggests no price (decision
-    14)."""
-    known, parts = known_numbers(payload), date_parts(payload)
+    year, an airline code and small counts aside, but never as a percentage) and suggests no
+    price (decision 14). Each line is read after NFKC (« ¹⁵ » is 15); « pour cent », « pourcent »
+    and « points » after a number mean « % »; a number in words before one of them is a number
+    the payload does not hold."""
+    known, parts = known_numbers(payload), date_parts(payload) | airline_codes(payload)
     for line in lines:
-        text = _ascii_digits(line)
+        text = _ascii_digits(unicodedata.normalize("NFKC", line))
         folded = _fold(text)
-        if _PRICE_WORD.search(folded) and (
-            _CHANGE_VERB.search(folded) or any(c.isdigit() for c in folded)
-        ):
+        if _price_advice(folded) or _WORD_PERCENT.search(folded):
             return False
         for found in _NUMBER.finditer(text):
             values = _readings(found.group())
             if values & known:
                 continue
-            if text[found.end() :].lstrip(_GROUP).startswith("%"):
+            if _PERCENT_AFTER.match(_fold(text[found.end() :])):
                 return False  # a percentage is always one of the payload's
             if values & parts or any(v in FREE_SMALL_NUMBERS for v in values):
                 continue
@@ -525,6 +591,27 @@ def _failed(kind: str, agency_id: int) -> None:
     log.warning("weekly advice not stored", extra={"kind": kind, "agency_id": agency_id})
 
 
+def _spend_a_call(db: Session, agency_id: int, now: datetime) -> str | None:
+    """Count one call to the model for the agency, committed at once so a concurrent request sees
+    it: None when it may go ahead, else BUSY (one a minute: a double POST) or CAPPED (5 a day).
+
+    Limits: fixed windows, so two requests on each side of a minute boundary both pass (the unique
+    key on ``weekly_advice`` then keeps one advice; the second call is paid), and a call slower
+    than a minute no longer holds the window; the day is the UTC day. A call that the budget then
+    refuses still counts."""
+    subject = str(agency_id)
+    if not ratelimit.hit(db, ratelimit.WEEKLY_ADVICE_AGENCY_BUSY, subject, now).allowed:
+        db.commit()
+        _failed("busy", agency_id)
+        return BUSY
+    capped = not ratelimit.hit(db, ratelimit.WEEKLY_ADVICE_AGENCY_DAY, subject, now).allowed
+    db.commit()
+    if capped:
+        _failed("daily_cap", agency_id)
+        return CAPPED
+    return None
+
+
 def ask(
     db: Session,
     actor: User,
@@ -549,6 +636,9 @@ def ask(
     agency_id = actor.agency_id
     if not budget.agency_enabled(db, agency_id):
         return Asked(DISABLED, existing)
+    refused = _spend_a_call(db, agency_id, now)
+    if refused is not None:
+        return Asked(refused, existing)
     payload = build_payload(db, actor, now.date())
     model = settings.ai_chat_model
     caller = Caller(

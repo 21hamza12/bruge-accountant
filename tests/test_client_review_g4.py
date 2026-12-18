@@ -78,7 +78,7 @@ def test_a_price_raised_after_printing_is_not_to_cancel(office: Office) -> None:
     assert not v.to_cancel and v.remaining_today == D(11000) and v.changed
 
 
-# --- c. a ticket already on another live invoice ---------------------------------------------------
+# --- c. a ticket already on another live invoice --------------------------------------------------
 
 
 def _reentered(w: Office) -> tuple[int, Any, int]:

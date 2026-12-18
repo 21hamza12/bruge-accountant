@@ -83,12 +83,9 @@ def test_a_hand_checked_statement() -> None:
     whole = situation(entries, day(0), day(30))
     assert whole.opening == 0 and whole.closing == D(6500)
     assert [m.kind for m in whole.movements[:3]] == [MOVE_SALE, MOVE_SALE, MOVE_AT_COUNTER]
-    sales, pays, refunds = (list(x) for x in (
-        [e.item for e in entries.sales],
-        [p.item for p in entries.payments],
-        entries.refunds,
-    ))  # fmt: skip
-    assert whole.closing == compute_account(sales, pays, refunds).balance
+    sales = [e.item for e in entries.sales]
+    pays = [p.item for p in entries.payments]
+    assert whole.closing == compute_account(sales, pays, entries.refunds).balance
 
 
 def test_cash_given_back_beyond_what_a_credit_sale_allows_is_a_line_on_its_day() -> None:
@@ -120,7 +117,10 @@ def test_a_sale_waiting_for_its_price_is_no_line_and_flags_travel() -> None:
         refunds=(),
     )
     moves = movements(entries)
-    assert [(m.ref, m.provisional, m.said_paid) for m in moves] == [(2, True, False), (3, False, True)]
+    assert [(m.ref, m.provisional, m.said_paid) for m in moves] == [
+        (2, True, False),
+        (3, False, True),
+    ]
     assert situation(entries, day(0), day(5)).closing == D(1200)
 
 
@@ -143,9 +143,7 @@ def _random_entries(rng: random.Random) -> Entries:
         n = rng.randint(0, 40)
         on_credit = rng.random() < 0.6
         before = tuple((_amount(rng), rng.random() < 0.4) for _ in range(rng.randint(0, 2)))
-        counter = tuple(
-            (day(rng.randint(0, 45)), _amount(rng)) for _ in range(rng.randint(0, 2))
-        )
+        counter = tuple((day(rng.randint(0, 45)), _amount(rng)) for _ in range(rng.randint(0, 2)))
         item = SaleItem(
             sale_id, day(n), _amount(rng), on_credit,
             to_correct=rng.random() < 0.1, provisional=rng.random() < 0.2, before=before,
@@ -169,7 +167,7 @@ def _random_entries(rng: random.Random) -> Entries:
 
 @pytest.mark.parametrize("seed", range(60))
 def test_the_running_balance_is_the_account_at_every_date(seed: int) -> None:
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - test data, not security
     entries = _random_entries(rng)
     whole = situation(entries, day(-3), day(50))
     by_day = {m.day: m.balance for m in whole.movements}

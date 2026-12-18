@@ -641,3 +641,119 @@ agent's edit finishing while an invoice holds the lock, and a move waiting for a
 refused with its number. Not checked by any test: how the page prints in a real browser (A4,
 the page numbers in the margin box need a recent Chromium; Firefox may leave them out), and
 the Arabic glyphs, which depend on the fonts of the computer.
+
+## 8. G4 as built (18 Dec 2026)
+
+No migration, no new table, no new permission: everything is read from G2's and G3's tables
+with `can_record_client_payment` (manager, accountant). Code: the statement arithmetic
+`app/client_situation.py` (pure), the two documents `app/client_reports.py`, their Excel
+`app/export_client_reports.py`, the home page counts `app/client_alerts.py`, the chat lookups
+`app/chat/client_tools.py`, the pages `app/web/routes/client_reports.py` (`/client-reports`).
+Tests: `tests/test_client_situation.py` (hand-checked statements and 60 random histories),
+`tests/test_client_reports.py`, `tests/test_client_report_pages.py`,
+`tests/test_client_chat_tools.py`, `tests/test_client_review_g4.py` (part 1).
+
+**First, three carry-overs from the reviews.**
+- The account shows « client changé sur la vente (un autre nom ou téléphone) : elle reste sur ce
+  compte tant que le paiement coché ou la facture compte » on a sale kept by a live tick or a
+  live invoice whose current name or phone is not the one its link was settled for
+  (`SaleRow.client_changed`, computed in the route from what the page reads already). Display
+  only.
+- `InvoiceView.to_cancel` also when `paid_today + remaining_today < total` (G3 as built, above).
+- « Créer une facture » warns when a ticket of a sale is already printed on another **live**
+  invoice of the agency (a voided sale entered again as a new sale): « Le billet … est déjà sur
+  la facture FA…, pour une autre vente », a pill on the sale, and a visible box « Je confirme
+  facturer ce billet de nouveau ». `create_invoice(confirm_duplicates=...)` checks it again
+  under the lock and refuses without it (409, the page says why); the audit event then carries
+  `duplicate_sale_ids`. A cancelled invoice does not warn. One query
+  (`client_invoices.printed_tickets`, on `client_invoice_lines.doc_number`).
+
+**« Factures impayées »** (`client_reports.unpaid_invoices`, `/client-reports/unpaid`, `/print`,
+`.xlsx`). The live invoices that still ask for money today, grouped by client (name order),
+the oldest due first: number, date, due date, total, paid today, remaining today, days overdue;
+a subtotal per client and the total. What is owed is the account's figure today, line by line
+(`Line.remaining` of each sale the invoice holds), never the printed total; a sale's line that
+is `provisional` (counted there only while it waits for a person) is left out of the paid and
+the remaining; a `said_paid` sale prints « Dite payée au comptoir : enregistrez le paiement
+reçu » on its invoice's row. An invoice `to_cancel`, **or whose credit note waits for the
+manager** (choice made here: it is about to be cancelled, a reminder must not ask for it), is
+shown apart under « À annuler par un avoir », with its status, out of every total. Reads the
+agency with `client_invoices.agency_invoices` (the invoices with their client's root, the
+accounts as « Comptes clients » reads them, credit notes, requests, holds) and one query for the
+clients: a fixed number of queries.
+
+**« Situation de client »** (`client_reports.client_situation`,
+`/client-reports/clients/<id>/situation?du=…&au=…`, `/print`, `.xlsx`). One client's group
+(merged clients included) over a period, by default from the first line of the account to
+today; a period ending after today or ending before it starts is refused with a French message
+(400). Lines in date order with the running balance:
+- a sale: its P.B (debit); a counter sale also « Payé au comptoir le jour de la vente » (credit);
+- cash given back at the counter beyond what the sale allows: on the day of each counted counter
+  refund (on any client), the part of the counter debt it opens (debit); within what the sale
+  allows, no line (it moves no balance);
+- money given back from the credit, once it counts (debit), on its day;
+- a payment (credit) and, when its cancellation counted, « Annulation du paiement » (debit) on
+  the day it counted (the manager's decision, or the manager's own cancellation);
+- a sale holding a cancelled ticket is no line until its price is corrected (the page says how
+  many); a provisional or said-paid line carries its mention.
+**Agreement with the account.** The balance at a date `D` is `compute_account` over what stood at
+the end of `D` (`client_situation.as_of`: the sales of a day up to `D`, the counter refunds up to
+`D`, the payments up to `D` counted unless their cancellation counted by `D`, the refunds up to
+`D`); since the account's balance is a sum whatever the spread, every line moves it by its own
+amount. `situation` checks the opening (the day before the period) and the closing against
+`compute_account` and raises on a mismatch. Tested by hand, over 60 random histories at every
+date, and through the services on a history with two clients merged, payments on several days,
+a refund from the credit, a payment cancelled later and a period starting mid-history (opening
+12 000, closing 1 500 = the account page's balance). The client's live invoices follow, with
+today's remaining and status. Pages show the P.B only.
+
+**Printable pages** follow G3's: a whole document with `app.css` only, no script, nothing
+inline, A4 with the page numbers, the table head repeated, every name `dir="auto"`, the Arabic
+agency name `lang="ar" dir="rtl"`. Three classes were added to the stylesheet (`.doc-apart`, its
+heading, and the client's heading row). **Excel**: one sheet each, amounts as numbers, dates as
+dates, every typed text (client and passenger names, payment references, the agency's name)
+through `clean_text` and `neutralise` in a string cell; file names hold dates and the client's
+code only. A download is audited: `client_report_downloaded` (which document, the client's id,
+the dates).
+
+**Alerts** (`client_alerts.client_alerts`, on the home page of the manager and the accountant,
+`_client_alerts.html`): the number of invoices overdue, due within 3 days (decision 7), to cancel
+by a credit note, and of refunds, payment cancellations and credit notes waiting for the manager,
+with the remaining of the overdue ones. Counts only, no name; shown only when one is not zero.
+One query when the agency has no invoice (plus one for the three waiting counts, in one
+statement); a fixed number otherwise (tested: the home page sends the same number of statements
+with 1 or 5 invoices).
+
+**Chat** (`app/chat/client_tools.py`, registered in `tools.TOOLS` before « help »):
+`client_balance` (« solde du client … »), `client_unpaid_invoices` (« factures impayées »,
+« factures en retard »: `late` keeps the overdue ones) and `client_statement` (« situation de … »,
+optional `start` and `end`). Manager and accountant only (an agent gets « pas disponible pour
+votre rôle », a handler called directly checks again); P.B figures only. A client is named by
+text (`client`, at most 80 characters) matched in Python against the agency's clients' names and
+codes, a merged client standing for the one kept (two queries; the text never reaches a query);
+no match or several are said so, the candidates listed (at most 20). Lists are bounded to 20
+rows, the rest is a link. « impayés » alone still asks about partners. **What a model receives**
+(the existing allowlist, `ai_prompt._TOOL_FIELDS`; nothing else of a reply leaves):
+- `client_balance`: `found`, `matches`, `client_id`, `balance`, `credit`, `oldest_unpaid`,
+  `days_old`, `invoices_unpaid`, `invoices_overdue`, `said_paid`, `to_correct`;
+- `client_unpaid_invoices`: `count`, `overdue`, `to_cancel`, `remaining`, and per invoice
+  `invoice_id`, `client_id`, `remaining`, `due`, `days_late`;
+- `client_statement`: `found`, `matches`, `client_id`, `start`, `end`, `opening`, `debits`,
+  `credits`, `closing`, `lines`, `invoices`.
+Ids, counts, ISO dates and two-decimal amounts only: never a name, a phone, a client code, an
+invoice number or a typed reference (tested with a client whose name is an instruction).
+
+**For the owner to decide.** Whether an invoice whose credit note waits should stay in
+« Factures impayées » (it is apart now); whether the home page should also count invoices not
+yet due; whether « Situation de client » should leave out the counter sales (paid the same day,
+they add two lines that cancel out; the old document listed every purchase); whether a
+provisional sale should be printed on a statement the client receives (it is, marked
+« provisoire », because the balance must agree with the account); the prepared reminders of the
+G4 slice (decision 8: the app prepares the message, a person sends it) are **not built**: the
+brief of this slice did not ask for them; « Factures impayées » without its « à annuler » part
+is what they would be built on.
+
+Only Postgres on GitHub can verify: the new queries under FORCE RLS (each also filters on the
+agency explicitly), in particular `printed_tickets` and the three counts of `waiting_count` in
+one statement. Not checked by any test: how the printable pages print in a real browser, and the
+Arabic glyphs, which depend on the fonts of the computer.

@@ -103,7 +103,9 @@ class Situation:
     credits: Decimal
 
 
-def as_of(entries: Entries, day: date) -> tuple[list[SaleItem], list[PaymentItem], list[RefundItem]]:
+def as_of(
+    entries: Entries, day: date
+) -> tuple[list[SaleItem], list[PaymentItem], list[RefundItem]]:
     """What ``compute_account`` reads for the account as it stood at the end of ``day``."""
     sales = [
         replace(
@@ -131,19 +133,17 @@ def _sale_moves(entry: SaleEntry) -> list[Movement]:
     s = entry.item
     if not s.counted:
         return []  # its price waits (decision 31): it counts nothing
-    flags = {"provisional": s.provisional, "said_paid": s.said_paid}
-    out = [Movement(s.day, MOVE_SALE, s.sale_id, debit=s.pb, **flags)]
+    mark = Movement(s.day, MOVE_SALE, s.sale_id, provisional=s.provisional, said_paid=s.said_paid)
+    out = [replace(mark, debit=s.pb)]
     if not s.credit_sale:
-        out.append(Movement(s.day, MOVE_AT_COUNTER, s.sale_id, credit=s.pb, **flags))
+        out.append(replace(mark, kind=MOVE_AT_COUNTER, credit=s.pb))
     given = ZERO
     for day, amount in sorted(entry.counter):
         before = max(ZERO, given - s.allowed)
         given += amount
         opened = max(ZERO, given - s.allowed) - before
         if opened > 0:
-            out.append(
-                Movement(max(day, s.day), MOVE_COUNTER_DEBT, s.sale_id, debit=opened, **flags)
-            )
+            out.append(replace(mark, day=max(day, s.day), kind=MOVE_COUNTER_DEBT, debit=opened))
     return out
 
 

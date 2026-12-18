@@ -59,7 +59,9 @@ def _download(content: bytes, name: str) -> Response:
     )
 
 
-def _audit(db: Session, request: Request, auth: AuthContext, clock: Clock, **details: object) -> None:
+def _audit(
+    db: Session, request: Request, auth: AuthContext, clock: Clock, **details: object
+) -> None:
     audit.record(
         db, audit.CLIENT_REPORT_DOWNLOADED, agency_id=auth.user.agency_id,
         actor_user_id=auth.user.id, ip=client_ip(request), details=dict(details), now=clock(),
@@ -143,14 +145,13 @@ def _situation_page(
     du: str | None,
     au: str | None,
 ) -> Response:
-    found = _situation(db, auth, clock, client_id, du, au)
-    if isinstance(found, Response):
-        return found
-    error = found if isinstance(found, str) else None
-    if error is not None:
-        found = _situation(db, auth, clock, client_id, None, None)
-        if not isinstance(found, cr.SituationPage):  # pragma: no cover - the default is valid
-            raise HTTPException(status_code=404)
+    asked = _situation(db, auth, clock, client_id, du, au)
+    if isinstance(asked, Response):
+        return asked
+    error = asked if isinstance(asked, str) else None
+    found = _situation(db, auth, clock, client_id, None, None) if error is not None else asked
+    if not isinstance(found, cr.SituationPage):  # pragma: no cover - the default is valid
+        raise HTTPException(status_code=404)
     return page(
         "client_reports/situation.html",
         status_code=400 if error else 200,

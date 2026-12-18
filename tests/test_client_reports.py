@@ -11,10 +11,9 @@ from typing import Any
 import pytest
 
 from app import client_accounts as ca
-from app import client_alerts
+from app import client_alerts, clients, sales
 from app import client_invoices as ci
 from app import client_reports as cr
-from app import clients, sales
 from app.client_accounts import AccountForbidden, ClientAccountError
 from app.client_ledger import KIND_SALE, AccountTotals, Line
 from app.client_situation import (
@@ -53,7 +52,7 @@ def paid_on(w: Office, client_id: int, amount: str, day: date) -> Any:
     return written.row
 
 
-# --- « Situation de client » ------------------------------------------------------------------------
+# --- « Situation de client » ----------------------------------------------------------------------
 
 
 def _history(w: Office) -> tuple[int, Any]:
@@ -212,7 +211,7 @@ def test_a_provisional_line_is_left_out_of_what_an_invoice_asks() -> None:
         ),
         allocations=(),
     )
-    row = cr._row(view, totals, date(2026, 12, 4))
+    row = cr.row_today(view, totals, date(2026, 12, 4))
     assert (row.remaining, row.provisional, row.days_overdue) == (D(400), 1, 3)
 
 

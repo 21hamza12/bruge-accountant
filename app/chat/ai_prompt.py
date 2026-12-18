@@ -324,6 +324,57 @@ _TOOL_FIELDS: dict[str, _Obj] = {
             "pending": _SPEC_ID,
         }
     ),
+    # Client accounts (G4): ids, counts, dates and P.B amounts; never a name, a phone, a code,
+    # an invoice number or a typed reference.
+    "client_balance": _Obj(
+        {
+            "found": _SPEC_BOOL,
+            "matches": _SPEC_ID,
+            "client_id": _SPEC_ID,
+            "balance": _is_amount,
+            "credit": _is_amount,
+            "oldest_unpaid": _SPEC_DAY,
+            "days_old": _SPEC_ID,
+            "invoices_unpaid": _SPEC_ID,
+            "invoices_overdue": _SPEC_ID,
+            "said_paid": _SPEC_ID,
+            "to_correct": _SPEC_ID,
+        }
+    ),
+    "client_unpaid_invoices": _Obj(
+        {
+            "count": _SPEC_ID,
+            "overdue": _SPEC_ID,
+            "to_cancel": _SPEC_ID,
+            "remaining": _is_amount,
+            "invoices": _List(
+                _Obj(
+                    {
+                        "invoice_id": _SPEC_ID,
+                        "client_id": _SPEC_ID,
+                        "remaining": _is_amount,
+                        "due": _SPEC_DAY,
+                        "days_late": _SPEC_ID,
+                    }
+                )
+            ),
+        }
+    ),
+    "client_statement": _Obj(
+        {
+            "found": _SPEC_BOOL,
+            "matches": _SPEC_ID,
+            "client_id": _SPEC_ID,
+            "start": _SPEC_DAY,
+            "end": _SPEC_DAY,
+            "opening": _is_amount,
+            "debits": _is_amount,
+            "credits": _is_amount,
+            "closing": _is_amount,
+            "lines": _SPEC_ID,
+            "invoices": _SPEC_ID,
+        }
+    ),
 }
 
 

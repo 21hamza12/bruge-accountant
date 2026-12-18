@@ -127,7 +127,7 @@ class UnpaidList:
         return sum(1 for r in self.rows if r.days_overdue > 0)
 
 
-def _row(view: ci.InvoiceView, totals: AccountTotals | None, today: date) -> UnpaidRow:
+def row_today(view: ci.InvoiceView, totals: AccountTotals | None, today: date) -> UnpaidRow:
     paid = remaining = ZERO
     said_paid = False
     skipped = 0
@@ -145,7 +145,7 @@ def _row(view: ci.InvoiceView, totals: AccountTotals | None, today: date) -> Unp
     return UnpaidRow(view, paid, remaining, late, said_paid, skipped)
 
 
-def _apart(view: ci.InvoiceView) -> bool:
+def is_apart(view: ci.InvoiceView) -> bool:
     """Not a reminder: to cancel by a credit note, or its cancellation waits for the manager."""
     return view.to_cancel or view.pending is not None
 
@@ -175,8 +175,8 @@ def unpaid_invoices(db: Session, actor: User, *, today: date | None = None) -> U
         client = clients.get(v.owner)
         if client is None:  # pragma: no cover - every invoice has a client of the agency
             continue
-        row = _row(v, accounts.get(v.owner), day)
-        if _apart(v):
+        row = row_today(v, accounts.get(v.owner), day)
+        if is_apart(v):
             apart.append((row, client))
         elif row.remaining > 0:
             by_client[v.owner].append(row)
@@ -245,7 +245,9 @@ def entries_of(acc: ca.ClientAccount) -> Entries:
     )
 
 
-def period(start: date | None, end: date | None, first: date | None, today: date) -> tuple[date, date]:
+def period(
+    start: date | None, end: date | None, first: date | None, today: date
+) -> tuple[date, date]:
     """The period asked for: by default from the first line of the account to today."""
     last = end or today
     if last > today:
@@ -345,8 +347,10 @@ __all__ = [
     "UnpaidRow",
     "client_situation",
     "entries_of",
+    "is_apart",
     "period",
     "period_text",
+    "row_today",
     "statement_lines",
     "unpaid_invoices",
 ]

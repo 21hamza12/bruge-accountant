@@ -151,16 +151,16 @@ def test_the_situation_closes_on_the_accounts_balance(env: Env) -> None:
         _bare(shown.text)
         query = re.search(r"situation/print\?(du=[0-9-]+&amp;au=[0-9-]+)", shown.text)
         assert query is not None
-        printed = c.get(f"/client-reports/clients/{delta}/situation/print?" + html.unescape(
-            query.group(1)
-        ))
+        printed = c.get(
+            f"/client-reports/clients/{delta}/situation/print?" + html.unescape(query.group(1))
+        )
         assert printed.status_code == 200 and "SITUATION DE CLIENT" in text(printed)
         assert 'dir="auto">Delta Un' in printed.text and "8\u202f500" in printed.text
         _bare(printed.text, printed=True)
         sheet = c.get(f"/client-reports/clients/{delta}/situation.xlsx")
         assert sheet.status_code == 200
         assert re.fullmatch(
-            r'attachment; filename="situation-CU\d{4}-\d+-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.xlsx"',
+            r'attachment; filename="situation-CU\d{4}-\d+(-\d{4}-\d{2}-\d{2}){2}\.xlsx"',
             sheet.headers["content-disposition"],
         )
         rows = _workbook(sheet.content)

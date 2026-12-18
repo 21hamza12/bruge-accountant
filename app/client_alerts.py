@@ -58,7 +58,9 @@ def _pending(model: Any, decision: Any, key: Any, agency_id: int) -> Any:
 
 def waiting_count(db: Session, agency_id: int) -> int:
     """What waits for the manager on the client accounts: one query of three counts."""
-    refunds = _pending(ClientRefund, ClientAccountDecision, ClientAccountDecision.refund_id, agency_id)
+    refunds = _pending(
+        ClientRefund, ClientAccountDecision, ClientAccountDecision.refund_id, agency_id
+    )
     cancels = _pending(
         ClientPaymentCancellation, ClientAccountDecision, ClientAccountDecision.cancellation_id,
         agency_id,
@@ -79,7 +81,9 @@ def client_alerts(db: Session, actor: User, today: date) -> ClientAlerts | None:
     found = client_reports.unpaid_invoices(db, actor, today=today)
     overdue = [r for r in found.rows if r.days_overdue > 0]
     soon = [
-        r for r in found.rows if r.days_overdue == 0 and (r.invoice.due_on - today).days <= DUE_SOON_DAYS
+        r
+        for r in found.rows
+        if r.days_overdue == 0 and (r.invoice.due_on - today).days <= DUE_SOON_DAYS
     ]
     return ClientAlerts(
         overdue=len(overdue),

@@ -349,7 +349,6 @@ class NewInvoice:
     def refused(self) -> tuple[Candidate, ...]:
         return tuple(c for c in self.candidates if not c.ok)
 
-
     @property
     def duplicates(self) -> tuple[Candidate, ...]:
         """The sales that may be invoiced, one of whose tickets is on another live invoice."""
@@ -500,8 +499,8 @@ def create_invoice(
             )  # fmt: skip
     twins = [by_sale[i] for i in picked if by_sale[i].duplicates]
     if twins and not confirm_duplicates:
-        found = " ".join(duplicate_text(c) for c in twins)
-        raise AccountConflict(CONFIRM_DUPLICATE.format(found=found))
+        named = " ".join(duplicate_text(c) for c in twins)
+        raise AccountConflict(CONFIRM_DUPLICATE.format(found=named))
     figures = invoice_figures(acc.totals, picked)
     rows = {c.sale.sale_id: c.sale for c in by_sale.values()}
     tickets = _versions(db, agency_id, [rows[i] for i in picked])
@@ -972,9 +971,7 @@ def agency_invoices(
         select(ClientInvoice, root_id(member))
         .join(
             member,
-            and_(
-                member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id
-            ),
+            and_(member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id),
         )
         .where(ClientInvoice.agency_id == agency_id)
         .order_by(ClientInvoice.seq)

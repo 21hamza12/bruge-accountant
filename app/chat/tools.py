@@ -24,6 +24,11 @@ approved aliases (``pnr_sales.find_partners``, the paste screen's rule): the tex
 query. No match, or several, is answered so (the candidates' names are listed in the lines for
 the person to choose); a partner of another agency is never a candidate. Amounts go to ``data``
 as plain two-decimal strings; names only to the lines.
+
+Client accounts (phase G4: ``client_balance``, ``client_unpaid_invoices``, ``client_statement``,
+in ``app.chat.client_tools``) follow the same rules for the manager and the accountant
+(``permissions.can_record_client_payment``): a client is named by text matched in Python, P.B
+figures only, names to the lines only.
 """
 
 from __future__ import annotations
@@ -91,11 +96,14 @@ MAX_DOC_ARG = 32  # characters of a ticket number argument (ten digits, an airli
 MAX_SIGN_ARG = 16  # characters of a staff sign argument (``0004SV``)
 MAX_PARTNER_ARG = 80  # characters of a partner name argument
 BAD_PARTNER = "Je n'ai pas compris le nom du partenaire."
+MAX_CLIENT_ARG = 80  # characters of a client name or code argument (G4)
+BAD_CLIENT = "Je n'ai pas compris le nom du client."
 # What a model is told on top of ``Param.hint``: how to write the value.
 SCHEMA_HINTS = {
     "day": " (date ISO AAAA-MM-JJ, ex. 2026-10-19)",
     "sign": " (ex. 0004SV)",
     "partner": " (tel que la personne l'a écrit)",
+    "client": " (tel que la personne l'a écrit)",
 }
 NO_SUCH_TOOL = "Cette demande n'existe pas."
 DENIED = "Cette demande n'est pas disponible pour votre rôle."
@@ -124,7 +132,7 @@ class ChatContext:
 @dataclass(frozen=True)
 class Param:
     """``kind``: ``day`` (a date), ``doc`` (a ticket number, normalised to ten digits), ``sign``
-    (a staff sign), ``partner`` (a partner's name, spaces collapsed), ``text`` or ``flag`` (a
+    (a staff sign), ``partner`` or ``client`` (a name, spaces collapsed), ``text`` or ``flag`` (a
     boolean). ``hint`` is the French noun phrase used
     both to say what is missing and to describe the argument to a model."""
 
@@ -214,6 +222,9 @@ def _coerce(p: Param, value: Any) -> Any:
     if p.kind == "partner":
         name = " ".join(value.split()) if isinstance(value, str) else ""
         return name if name and len(name) <= MAX_PARTNER_ARG else _bad(BAD_PARTNER)
+    if p.kind == "client":
+        name = " ".join(value.split()) if isinstance(value, str) else ""
+        return name if name and len(name) <= MAX_CLIENT_ARG else _bad(BAD_CLIENT)
     return value if isinstance(value, str) else _bad(BAD_REQUEST)
 
 
@@ -842,6 +853,12 @@ def partner_statement(ctx: ChatContext, args: Mapping[str, Any]) -> Reply:
         closing=_amount(closing),
         pending=len(period.pending),
     )
+
+
+# --- client accounts (G4) ---------------------------------------------------------------------
+# ``app.chat.client_tools`` registers ``client_balance``, ``client_unpaid_invoices`` and
+# ``client_statement`` here, before « help », with the helpers above.
+from app.chat import client_tools  # noqa: E402, F401
 
 
 @tool(

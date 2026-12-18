@@ -1,6 +1,8 @@
 """The two documents of phase G4: « Factures impayées » (the agency's unpaid invoices) and
 « Situation de client » (one client's statement over a period), each as a page, a printable A4
-page and an Excel file.
+page and an Excel file; and G5's prepared reminder of one client (« Relance », decision 8): a
+page with the text to copy and a printable A4 letter. The application sends nothing: no e-mail,
+no SMS, no call; the accountant copies or prints it and sends it herself.
 
 Beside G2's and G3's pages and with the same rules: manager and accountant only
 (``permissions.can_record_client_payment``), staff get the 403 page and a ``permission_denied``
@@ -24,9 +26,10 @@ from starlette.responses import RedirectResponse, Response
 
 from app import audit
 from app import client_invoices as ci
+from app import client_reminders as reminders
 from app import client_reports as cr
 from app import export_client_reports as export
-from app.client_accounts import ClientAccountError
+from app.client_accounts import AccountConflict, ClientAccountError
 from app.clock import Clock
 from app.models import Agency
 from app.web.csrf import csrf_protect
@@ -237,6 +240,50 @@ def situation_xlsx(
         start=s.start.isoformat(), end=s.end.isoformat(),
     )  # fmt: skip
     return _download(content, export.situation_filename(found))
+
+
+# --- « Relance » (G5) -------------------------------------------------------------------------
+
+
+def _reminder(
+    db: Session, auth: AuthContext, clock: Clock, client_id: int
+) -> reminders.Reminder | Response:
+    """The reminder of an active client; a redirect to the client kept for a merged one."""
+    client = _client_or_404(db, auth, client_id)
+    if client.merged_into_id is not None:
+        return RedirectResponse(
+            f"/client-reports/clients/{client.merged_into_id}/reminder", status_code=303
+        )
+    try:
+        return reminders.prepare_reminder(db, auth.user, client.id, today=clock().date())
+    except AccountConflict:  # pragma: no cover - merged between the two reads
+        raise HTTPException(status_code=404) from None
+
+
+@router.get("/clients/{client_id}/reminder")
+def reminder(client_id: ClientId, request: Request, db: Db, clock: Now, auth: Auth) -> Response:
+    _read(db, request, auth, clock)
+    found = _reminder(db, auth, clock, client_id)
+    if isinstance(found, Response):
+        return found
+    return page(
+        "client_reports/reminder.html",
+        headers=NO_STORE,
+        **shell_context(db, auth, ACTIVE_CLIENTS),
+        found=found,
+        labels=ci.STATUS_LABELS,
+    )
+
+
+@router.get("/clients/{client_id}/reminder/print")
+def reminder_print(
+    client_id: ClientId, request: Request, db: Db, clock: Now, auth: Auth
+) -> Response:
+    _read(db, request, auth, clock)
+    found = _reminder(db, auth, clock, client_id)
+    if isinstance(found, Response):
+        return found
+    return page("client_reports/reminder_print.html", headers=NO_STORE, found=found)
 
 
 __all__ = ["router"]

@@ -385,5 +385,16 @@ Comptable et gérant ; les agents ne voient rien.
   **en attente du gérant**. Les chiffres seulement ; les noms sont sur les pages. Si un compte
   client ne peut pas être calculé, ou si la base de données refuse la lecture, le tableau de
   bord s'ouvre quand même, sans ces alertes.
-- **Les relances ne sont pas encore préparées** par l'application : utilisez « Factures
-  impayées » (sans la partie « à annuler ») pour savoir qui relancer.
+- **Préparer une relance** (bouton sur le compte du client, ou lien à côté du client dans
+  « Factures impayées ») : l'application **prépare** le texte, elle **n'envoie rien** (ni
+  e-mail, ni SMS, ni appel). Vous copiez le texte (cliquez dedans, Ctrl+A, Ctrl+C) ou imprimez
+  la lettre (A4), puis vous l'envoyez vous-même. La relance reprend les factures impayées du
+  client avec, pour chacune, le numéro, la date, l'échéance, le retard et **ce qui reste dû
+  aujourd'hui** (jamais le total imprimé), les factures échues d'abord, puis le total. Elle
+  laisse de côté les factures **à annuler par un avoir** et celles dont l'annulation attend le
+  gérant (la page les liste à part), et toute vente **en attente de vérification**. Une vente
+  **dite payée au comptoir** garde sa ligne avec la mention « Dite payée au comptoir :
+  enregistrez le paiement reçu » : vérifiez avec l'agent avant d'envoyer. La page dit aussi le
+  solde du compte et ce qu'il doit en dehors de ces factures (ventes non facturées, argent rendu
+  au comptoir), que la relance ne demande pas. Un client sans facture à relancer : « Rien à
+  relancer ».

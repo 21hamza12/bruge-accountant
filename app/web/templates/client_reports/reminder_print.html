@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+{% from "client_reports/_parts.html" import reminder_table %}
+{% set block = found.block %}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ _("Relance %(code)s", code=found.client.code) }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="doc-body">
+<p class="doc-tools no-print"><a href="/client-reports/clients/{{ found.client.id }}/reminder">{{ _("Retour à la relance") }}</a> · {{ _("Pour imprimer ou enregistrer en PDF : menu du navigateur « Imprimer » (Ctrl+P), format A4. L'application n'envoie rien : envoyez-la vous-même.") }}</p>
+<main class="doc">
+  <header class="doc-head">
+    <div class="doc-agency">
+      <p class="doc-agency-name" dir="auto">{{ block.name }}</p>
+      {% if block.name_ar %}<p class="doc-agency-name doc-ar" lang="ar" dir="rtl">{{ block.name_ar }}</p>{% endif %}
+      {% if block.address %}<p dir="auto">{{ block.address }}</p>{% endif %}
+      {% if block.phones %}<p>{{ _("Tél. : %(phones)s", phones=block.phones) }}</p>{% endif %}
+      {% if block.email %}<p>{{ _("E-mail : %(email)s", email=block.email) }}</p>{% endif %}
+      {% if block.nif %}<p>{{ _("NIF : %(nif)s", nif=block.nif) }}</p>{% endif %}
+    </div>
+    <div class="doc-title">
+      <h1 id="doc-title">{{ _("RELANCE") }}</h1>
+      <dl class="doc-kv">
+        <dt>{{ _("Le") }}</dt><dd>{{ found.today | date_fr }}</dd>
+      </dl>
+    </div>
+  </header>
+  <section class="doc-client" aria-labelledby="doc-client-title">
+    <h2 id="doc-client-title">{{ _("Client") }}</h2>
+    <p class="doc-client-name" dir="auto">{{ found.client.name }}</p>
+    <p>{{ _("Code client : %(code)s", code=found.client.code) }}{% if found.client.phone %} · {{ _("Tél. : %(phone)s", phone=found.client.phone) }}{% endif %}</p>
+  </section>
+  {% if found.empty %}
+  <p class="doc-note">{{ _("Rien à relancer pour ce client : aucune facture impayée aujourd'hui.") }}</p>
+  {% else %}
+  <p class="doc-note">{{ _("Bonjour,") }}</p>
+  <p class="doc-note">{{ _("Sauf erreur de notre part, au %(day)s, les factures suivantes ne sont pas encore entièrement réglées. Montants en MRU : ce qui reste à payer aujourd'hui sur chaque facture.", day=found.today | date_fr) }}</p>
+  {{ reminder_table(found, "doc-title") }}
+  <dl class="doc-totals">
+    <dt class="doc-due">{{ _("Total restant dû") }}</dt><dd class="num doc-due">{{ found.total | money_fr }} MRU</dd>
+  </dl>
+  {% if block.bank_name or block.bank_account or block.bankily or block.masrvi or block.sedad %}
+  <section class="doc-pay" aria-labelledby="doc-pay-title">
+    <h2 id="doc-pay-title">{{ _("Pour payer") }}</h2>
+    <ul class="list-plain">
+      {% if block.bank_name or block.bank_account %}<li>{{ _("Banque : %(bank)s", bank=block.bank_name or "") }}{% if block.bank_account %} · {{ _("Compte : %(account)s", account=block.bank_account) }}{% endif %}</li>{% endif %}
+      {% if block.bankily %}<li>{{ _("Bankily : %(number)s", number=block.bankily) }}</li>{% endif %}
+      {% if block.masrvi %}<li>{{ _("Masrvi : %(number)s", number=block.masrvi) }}</li>{% endif %}
+      {% if block.sedad %}<li>{{ _("Sedad : %(number)s", number=block.sedad) }}</li>{% endif %}
+    </ul>
+    <p>{{ _("Merci d'indiquer le numéro de la facture avec votre paiement.") }}</p>
+  </section>
+  {% endif %}
+  <p class="doc-note">{{ _("Si vous avez déjà réglé, merci de ne pas tenir compte de ce message.") }}</p>
+  <p class="doc-note">{{ _("Cordialement,") }}</p>
+  <p class="doc-note" dir="auto">{{ block.name }}</p>
+  {% endif %}
+</main>
+</body>
+</html>

@@ -1931,6 +1931,27 @@ details.field summary {
   resize: vertical;
 }
 
+/* G5: the text of a prepared reminder, read only, to copy into a message. */
+.reminder-text {
+  inline-size: 100%;
+  min-block-size: 16rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  resize: vertical;
+}
+
+.reminder-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
 .chat-note {
   font-size: 0.8125rem;
 }

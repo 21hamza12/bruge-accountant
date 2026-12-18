@@ -154,3 +154,13 @@ def _after_begin(session: Session, transaction: SessionTransaction, connection: 
 
 
 event.listen(Session, "after_begin", _after_begin)
+
+
+LOCK_TIMEOUT_KEY = "lock_timeout"
+
+
+def set_local_lock_timeout(session: Session, value: str) -> None:
+    """Postgres: ``lock_timeout`` for the rest of the current transaction only (the clients'
+    batches, phase G1). It lives here because only this module may build ``set_config``; the key is
+    fixed, so it can never switch the tenant."""
+    session.execute(set_config_statement(LOCK_TIMEOUT_KEY, value))

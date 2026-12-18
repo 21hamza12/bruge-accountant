@@ -1,7 +1,8 @@
 """Command line interface.
 
 ``python -m app <command>`` with command one of: init-db, add-agency, bootstrap-agency,
-reset-password, ai-budget, ai-smoke, grant-app-role, purge-expired, import, seed-demo.
+reset-password, ai-budget, ai-smoke, grant-app-role, purge-expired, import, seed-demo,
+link-clients.
 
 Exit codes: 0 success, 1 failure (database, file, parse), 2 usage or refusal (bad arguments, a
 name already taken, a role that may not be used), 130 interrupted at the password prompt.
@@ -11,9 +12,11 @@ import argparse
 import dataclasses
 import getpass
 import json
+import logging
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -22,11 +25,14 @@ from typing import Any, NoReturn
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
 from pydantic import ValidationError
+from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 
-from app import alerting, audit, db_roles
+from app import alerting, audit, client_links, db_roles, models
 from app.ai import budget as ai_budget
 from app.ai import pricing as ai_pricing
 from app.ai.chat_client import AnthropicChatClient, ChatRequest
@@ -36,7 +42,7 @@ from app.auth.phone import InvalidPhoneError, mask_phone, normalize_phone
 from app.auth.ratelimit import purge_expired_windows
 from app.auth.temp_passwords import TEMP_PASSWORD_TTL
 from app.clock import utc_now
-from app.db import default_database_url, make_engine, make_session_factory
+from app.db import Base, default_database_url, make_engine, make_session_factory
 from app.demo import (
     ALL_PHONES,
     OVERRIDE_FLAG,
@@ -65,6 +71,8 @@ EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130  # the shell convention for Ctrl-C
+
+_log = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -239,6 +247,21 @@ def _build_parser() -> argparse.ArgumentParser:
     switch.add_argument("--disable", action="store_true", help="switch the AI off for the agency")
     switch.add_argument("--enable", action="store_true", help="switch the AI back on")
 
+    link = sub.add_parser(
+        "link-clients",
+        parents=[db_option],
+        allow_abbrev=False,
+        help="settle the client of one agency's waiting sales, in batches (counts only)",
+        description=(
+            "Find the client of every sale of the agency that is not settled yet (the sales "
+            "stored before phase G, and any changed since), 100 per short transaction, under the "
+            "same rule as the pages: a sale is linked only when nothing contradicts it, the "
+            "others wait in « Ventes sans client ». Safe to run again, and while the agency "
+            "works: a sale being edited is left for the next run. Prints counts only."
+        ),
+    )
+    link.add_argument("--agency", required=True, help="the agency's slug")
+
     imp = sub.add_parser("import", parents=[db_option], help="import an Amadeus daily report")
     imp.add_argument("file", type=Path, help="Amadeus report (.xlsx)")
     imp.add_argument("--agency", required=True, help="agency slug (must already exist)")
@@ -274,10 +297,86 @@ def _fail(message: str, code: int) -> int:
     return code
 
 
+_REVISION = re.compile(r"\d{4}", re.ASCII)
+
+
+class UpgradeSkipped(RuntimeError):
+    """Sent as an alert: ``init-db`` left a database newer than this release alone (a rollback).
+    The text is fixed: no URL, no data."""
+
+
+class NotOurDatabase(RuntimeError):
+    """Sent as an alert: the database says it is newer, but lacks tables of this release."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Ahead:
+    revisions: list[str]  # the database's, when every unknown one is simply later than our head
+    missing: list[str]  # tables of this release (its models) the database does not have
+
+
+def _ahead_of_scripts(cfg: Config, url: str) -> _Ahead:
+    """When the database was migrated by a NEWER release: its revisions (every one unknown here,
+    a four-digit number above our head, revisions being numbered in order) and the tables of this
+    release it lacks. A newer release of ours only ever adds (expand-only migrations), so a
+    database that is really ours has every table this release knows, the core ones and those of
+    our own head. Empty revisions otherwise, also for an unknown revision that is not simply
+    later: then the upgrade fails, as it should."""
+    nothing = _Ahead([], [])
+    script = ScriptDirectory.from_config(cfg)
+    known = {r.revision for r in script.walk_revisions()}
+    heads = script.get_heads()
+    if not heads or not all(_REVISION.fullmatch(h) for h in heads):
+        return nothing
+    try:
+        engine = make_engine(url)
+        try:
+            with engine.connect() as conn:
+                current = MigrationContext.configure(conn).get_current_heads()
+                present = set(inspect(conn).get_table_names())
+        finally:
+            engine.dispose()
+    except SQLAlchemyError:
+        return nothing  # the upgrade reports it
+    unknown = [r for r in current if r not in known]
+    newest = max(int(h) for h in heads)
+    if unknown and all(_REVISION.fullmatch(r) and int(r) > newest for r in unknown):
+        wanted = set(Base.metadata.tables) | {"alembic_version"}
+        return _Ahead(list(current), sorted(wanted - present))
+    return nothing
+
+
 def _init_db(url: str) -> int:
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
     cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    ahead = _ahead_of_scripts(cfg, url)
+    if ahead.revisions:
+        heads = ", ".join(ScriptDirectory.from_config(cfg).get_heads())
+        revisions = ", ".join(ahead.revisions)
+        if ahead.missing:
+            shown = ", ".join(ahead.missing[:5])
+            alerting.capture_exception(
+                NotOurDatabase("init-db refused a database that lacks tables of this release"),
+                job="init-db",
+            )
+            return _fail(
+                f"the database is at revision {revisions}, unknown to this release ({heads}), "
+                f"and lacks {len(ahead.missing)} of its tables ({shown}): it is not a newer "
+                "database of this application. Check DATABASE_URL. Nothing was changed.",
+                EXIT_FAILURE,
+            )
+        message = (
+            f"warning: the database is at revision {revisions}, newer than this release "
+            f"({heads}): a rollback. Nothing was changed."
+        )
+        print(message, file=sys.stderr)
+        _log.warning("init-db: database ahead of this release, nothing changed")
+        alerting.capture_exception(
+            UpgradeSkipped("init-db skipped the upgrade: the database is newer than this release"),
+            job="init-db",
+        )
+        return EXIT_OK
     try:
         command.upgrade(cfg, "head")
     except CommandError as exc:
@@ -603,6 +702,76 @@ def _date_warning(result: IngestResult) -> str | None:
     )
 
 
+LINK_PAUSE_S = 0.1  # between two batches: the lock is free for the pages and the sale forms
+LINK_RETRIES = 3  # a batch that lost a lock race is tried again this many times
+
+
+def _link_clients(url: str, slug: str) -> int:
+    """Settle the client of every waiting sale of one agency, in batches of
+    ``client_links.BATCH``, each its own short transaction under the agency's clients lock.
+    Safe to run again and while the agency works: a sale being edited is skipped (the next run or
+    page takes it), a save never waits for it. Prints counts only, never a name or a phone."""
+    engine = make_engine(url)
+    try:
+        with make_session_factory(engine)() as session:
+            agency = get_agency_by_slug(session, slug)
+            if agency is None:
+                return _fail(f"unknown agency {slug!r}", EXIT_USAGE)
+            agency_id = agency.id
+            bind_tenant(session, agency_id)  # row-level security: everything below is this agency
+            before = client_links.pending_count(session, agency_id)
+            session.commit()
+            looked = batches = retries = 0
+            limit = before // client_links.BATCH + 10  # new sales keep coming: never endless
+            while batches < limit:
+                try:
+                    done = client_links.sync_sales(
+                        session, agency_id, utc_now(), limit=client_links.BATCH
+                    )
+                    session.commit()
+                except DBAPIError as exc:
+                    session.rollback()
+                    if not client_links.lost_lock(exc) or retries >= LINK_RETRIES:
+                        raise
+                    retries += 1
+                    time.sleep(LINK_PAUSE_S * 10)
+                    continue
+                batches += 1
+                looked += done
+                if done < client_links.BATCH:
+                    break
+                time.sleep(LINK_PAUSE_S)
+            status = models.SaleClient.status
+            by_status = dict(
+                session.execute(
+                    select(status, func.count())
+                    .where(models.SaleClient.agency_id == agency_id)
+                    .group_by(status)
+                ).all()
+            )
+            clients = session.scalar(
+                select(func.count())
+                .select_from(models.Client)
+                .where(models.Client.agency_id == agency_id, models.Client.merged_into_id.is_(None))
+            )
+            left = client_links.pending_count(session, agency_id)
+            session.commit()
+    finally:
+        engine.dispose()
+    _emit(
+        {
+            "agency": slug,
+            "batches": batches,
+            "sales_settled": looked,
+            "to_settle_before": before,
+            "to_settle_now": left,
+            "links": {str(k): int(v) for k, v in sorted(by_status.items())},
+            "active_clients": int(clients or 0),
+        }
+    )
+    return EXIT_OK
+
+
 def _import(url: str, file: Path, slug: str, override: date | None) -> int:
     engine = make_engine(url)
     try:
@@ -680,7 +849,8 @@ def _default_url_for(command_name: str) -> str:
     return settings.database_url.get_secret_value() or default_database_url()
 
 
-JOB_COMMANDS = frozenset({"init-db", "purge-expired"})  # run by Render: a failure must alert
+# Run by Render, or by the operator on a deploy day: a failure must alert.
+JOB_COMMANDS = frozenset({"init-db", "purge-expired", "link-clients"})
 
 
 def _start_alerting() -> bool:
@@ -765,6 +935,8 @@ def _dispatch(args: argparse.Namespace, url: str) -> int:
         return _purge_expired(url)
     if args.command == "seed-demo":
         return _seed_demo(url, args)
+    if args.command == "link-clients":
+        return _link_clients(url, args.agency)
     return _import(url, args.file, args.agency, args.date)
 
 

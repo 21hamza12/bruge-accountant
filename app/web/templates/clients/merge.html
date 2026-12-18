@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Fusionner deux clients") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/clients/{{ client.id }}">{{ _("Retour au client") }}</a></p>
+<section class="card" aria-labelledby="merge-title">
+  <h2 class="card-title" id="merge-title">{{ _("Fusionner %(name)s (%(code)s) avec…", name=client.name, code=client.code) }}</h2>
+  <p class="help">{{ _("Cherchez l'autre fiche de la même personne. Rien n'est fusionné avant la confirmation.") }}</p>
+  <form class="form" method="post" action="/clients/{{ client.id }}/merge" role="search">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="q">{{ _("Rechercher par nom, téléphone ou code") }}</label>
+      <input id="q" name="q" type="search" required maxlength="120" autocomplete="off" value="{{ query }}">
+    </div>
+    <button class="btn btn-primary" type="submit">{{ _("Rechercher") }}</button>
+  </form>
+  {% if choices %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Clients trouvés (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="merge-title">
+      <thead>
+        <tr><th scope="col">{{ _("Nom") }}</th><th scope="col">{{ _("Code") }}</th><th scope="col">{{ _("Téléphone") }}</th><th scope="col">{{ _("Ventes") }}</th><th scope="col">{{ _("Action") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for row in choices %}
+        <tr>
+          <td>{{ row.client.name }}</td>
+          <td class="num">{{ row.client.code }}</td>
+          <td class="num">{{ row.client.phone or "-" }}</td>
+          <td class="num">{{ row.sale_count }}</td>
+          <td><a class="btn" href="/clients/{{ client.id }}/merge/{{ row.client.id }}">{{ _("Choisir") }}<span class="visually-hidden"> {{ row.client.code }}</span></a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif query %}
+  <p class="muted" role="status">{{ _("Aucun autre client ne correspond à cette recherche.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

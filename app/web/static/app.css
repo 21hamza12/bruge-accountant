@@ -1744,7 +1744,7 @@ select:focus-visible {
   min-block-size: var(--tap);
 }
 
-.field-check input[type="checkbox"] {
+.field-check input:is([type="checkbox"], [type="radio"]) {
   inline-size: 1.25rem;
   block-size: 1.25rem;
   accent-color: var(--accent);

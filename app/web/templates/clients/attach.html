@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import tickets, reason %}
+{% block title %}{{ _("Rattacher une vente") }}{% endblock %}
+{% macro seen() %}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<input type="hidden" name="version" value="{{ line.version_no }}">
+<input type="hidden" name="from_client" value="{{ line.client.id if line.client else '' }}">
+{% endmacro %}
+{% block content %}
+<p><a class="card-link card-link-back" href="{{ '/clients/%d' | format(line.client.id) if line.client else '/clients/unattached' }}">{{ _("Retour") }}</a></p>
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="sale-title">
+  <h2 class="card-title" id="sale-title">{{ _("Vente du %(day)s", day=line.day | date_fr) }}</h2>
+  <dl class="kv">
+    <dt>{{ _("Billets et passagers") }}</dt><dd>{{ tickets(line) }}</dd>
+    <dt>{{ _("P.B") }}</dt><dd class="num">{{ line.pb | money_fr }} {{ agency.currency }}</dd>
+    <dt>{{ _("Paiement") }}</dt><dd>{{ payments.get(line.payment_method, line.payment_method) }}</dd>
+    <dt>{{ _("Saisi sur la vente") }}</dt><dd>{{ line.clt }}{% if line.ap %} <span class="num">{{ line.ap }}</span>{% endif %}</dd>
+    {% if line.status and line.status != "linked" %}<dt>{{ _("Raison") }}</dt><dd>{{ reason(line.status, none) }}</dd>{% endif %}
+    <dt>{{ _("Client actuel") }}</dt><dd>{% if line.client %}{{ line.client.name }} (<span class="num">{{ line.client.code }}</span>){% else %}{{ _("Aucun") }}{% endif %}</dd>
+  </dl>
+</section>
+<section class="card" aria-labelledby="existing-title">
+  <h2 class="card-title" id="existing-title">{{ _("Un client existant") }}</h2>
+  <form class="form" method="post" action="/clients/sales/{{ line.sale_id }}/search" role="search">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="q">{{ _("Rechercher par nom, téléphone ou code") }}</label>
+      <input id="q" name="q" type="search" maxlength="120" autocomplete="off" value="{{ query }}">
+    </div>
+    <button class="btn" type="submit">{{ _("Rechercher") }}</button>
+  </form>
+  {% if choices %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Clients possibles (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="existing-title">
+      <thead>
+        <tr><th scope="col">{{ _("Nom") }}</th><th scope="col">{{ _("Code") }}</th><th scope="col">{{ _("Téléphone") }}</th><th scope="col">{{ _("Ventes") }}</th><th scope="col">{{ _("Action") }}</th></tr>
+      </thead>
+      <tbody>
+      {% for row in choices %}
+        <tr>
+          <td>{{ row.client.name }}</td>
+          <td class="num">{{ row.client.code }}</td>
+          <td class="num">{{ row.client.phone or "-" }}</td>
+          <td class="num">{{ row.sale_count }}</td>
+          <td>
+            <form class="inline-form" method="post" action="/clients/sales/{{ line.sale_id }}/attach">
+              {{ seen() }}
+              <input type="hidden" name="client_id" value="{{ row.client.id }}">
+              {% if typed.phone and not row.client.phone %}<div class="field-check"><input id="tp-{{ row.client.id }}" name="take_phone" type="checkbox" value="1"><label for="tp-{{ row.client.id }}">{{ _("Ajouter le numéro de la vente à la fiche") }}</label></div>{% endif %}
+              {% if not typed.placeholder and typed.key != row.client.name_key %}<div class="field-check"><input id="tn-{{ row.client.id }}" name="take_name" type="checkbox" value="1"><label for="tn-{{ row.client.id }}">{{ _("Prendre le nom de la vente pour la fiche") }}</label></div>{% endif %}
+              <button class="btn btn-primary" type="submit">{{ _("Rattacher") }}<span class="visually-hidden"> {{ _("à %(code)s", code=row.client.code) }}</span></button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif query %}
+  <p class="muted" role="status">{{ _("Aucun client ne correspond à cette recherche.") }}</p>
+  {% endif %}
+</section>
+<section class="card" aria-labelledby="new-title">
+  <h2 class="card-title" id="new-title">{{ _("Un nouveau client") }}</h2>
+  <form class="form" method="post" action="/clients/sales/{{ line.sale_id }}/attach">
+    {{ seen() }}
+    <input type="hidden" name="request_key" value="{{ request_key }}">
+    <div class="field">
+      <label for="name">{{ _("Nom") }}</label>
+      <input id="name" name="name" type="text" required maxlength="120" autocomplete="off" value="{{ form.name }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="field">
+      <label for="phone">{{ _("Numéro de téléphone (facultatif)") }}</label>
+      <input id="phone" name="phone" type="tel" inputmode="tel" maxlength="64" autocomplete="off" value="{{ form.phone }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <button class="btn btn-primary" type="submit">{{ _("Créer le client et rattacher") }}</button>
+  </form>
+</section>
+{% endblock %}

@@ -349,6 +349,20 @@ DATABASE_URL="$MIGRATION_DATABASE_URL" APP_DB_ROLE=bruge_app python -m alembic d
 - The « Questions de prix » page was removed without a migration: `tickets.price_status` (and its
   CHECK) stay in the schema, written as `awaiting_price` by the import, and nothing reads them. A
   rollback to the release before is therefore safe.
+- **A rollback to a release older than the database.** `preDeployCommand` runs `init-db` again
+  on a rollback, and the older release does not know the newer migration. `init-db` now sees
+  that the database's revision is a four-digit number above its own head, prints « warning: the
+  database is at revision N, newer than this release », changes nothing, sends an alert
+  (« init-db skipped the upgrade », when `SENTRY_DSN` is set) and exits 0, so the rollback
+  deploys. The newer tables stay; they are expand-only, so the older code ignores them (from
+  0021 on a test refuses a NOT NULL column without a default added to an existing table). It
+  first checks that the database is really ours: every table this release knows (the core ones
+  and those of its own head) must be there, otherwise it fails (exit 1, « not a newer database
+  of this application »: check `DATABASE_URL`). Any other unknown revision (not four digits, or
+  below the head) still fails the deploy.
+  **This only protects a rollback TO this release or a later one**: a release from before it
+  still fails with "Can't locate revision"; for those, `alembic downgrade` first as above.
+  Proof: `tests/test_cli_init_db_ahead.py`.
 - Proof: `tests/test_rollback_invariant.py` shows an unbound session seeing 0 rows after 0003,
   and working again after `downgrade 0002`, in both deployment modes.
 
@@ -413,6 +427,49 @@ same policies. They must either bind one agency at a time (`bind_tenant`/`rebind
 agency, in a loop over agencies found with the slug lookup or the owner CLI), or run as the
 maintenance role above. A data migration that "works" as the owner without binding silently
 changes zero rows. Test it on a copy with at least two agencies.
+
+### The deploy day of phase G1 (clients, migration 0021)
+
+Migration 0021 only creates the six client tables; it reads no sale, so it takes the same short
+time whatever the number of sales. Every sale stored before is then **work to do**: the pages
+« Clients » settle up to 500 of them per view, and a new or edited sale is settled right after it
+is saved.
+
+- [ ] **Before the deploy**, for each agency: « Coordonnées de l'agence » holds its phones and its
+      Bankily, Masrvi and Sedad numbers. These never identify a client; if they are missing, the
+      first sale typed with the agency's own number creates a client that holds it, and every
+      later sale with that number is suggested to that client.
+
+To settle the backlog of an agency at once, after the deploy is live:
+
+```bash
+python -m app link-clients --agency <slug>
+```
+
+In Render Shell, with the normal `DATABASE_URL` (the app role: the command binds the agency, so
+row-level security applies as on the pages). One agency per run; run it for each agency.
+
+- It works in batches of 100 sales, each its own short transaction under the agency's clients
+  lock, with a short pause between batches. The agents can keep selling while it runs: a save never
+  waits for it, and a sale being edited at that moment is simply left for the next run or page.
+- It is **safe to run again**, as often as needed: a sale already settled is not looked at, and
+  the second run prints `"sales_settled": 0`. Run it a second time to check, and again if
+  `to_settle_now` is not 0 (sales that were being edited, or saved meanwhile).
+- It prints counts only (batches, sales settled, waiting before and after, links per status,
+  active clients), never a name or a phone. A sale is linked only when nothing contradicts it;
+  the others wait in « Ventes sans client » for the accountant, the likeliest first.
+- A failure exits 1 and, when `SENTRY_DSN` is set, sends an alert (`job: link-clients`). What was
+  committed before stays; run it again.
+- [ ] On the deploy day, for each agency: run it, record the printed counts in Results, run it
+      again and check `"sales_settled": 0`; open « Ventes sans client » and check the count matches
+      the waiting statuses printed (everything but `linked` and `not_direct`).
+
+**Rolling back from this release.** 0021 is expand-only: the release before ignores the six tables
+and keeps working. `init-db` of that older release would fail on the unknown revision (it predates
+the « newer database » check), so for that one rollback run `alembic downgrade 0020` first as in
+section 5, which **destroys every client and every attachment made by hand**: take a backup first.
+A rollback to a release that has the check (this one or later) is an ordinary redeploy: `init-db`
+leaves the database alone and sends an alert « init-db skipped the upgrade ».
 
 - [ ] **Restore drill** (once before go-live, then after every change to the backup setup):
       restore the latest managed backup into a scratch database; check `alembic_version`, that

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Modifier un client") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/clients/{{ client.id }}">{{ _("Retour au client") }}</a></p>
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="edit-title">
+  <h2 class="card-title" id="edit-title">{{ _("Client %(code)s", code=client.code) }}</h2>
+  <p class="help">{{ _("Les ventes gardent le nom et le numéro saisis sur elles, et restent à ce client.") }}</p>
+  <form class="form" method="post" action="/clients/{{ client.id }}/edit">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="name">{{ _("Nom") }}</label>
+      <input id="name" name="name" type="text" required maxlength="120" autocomplete="off" value="{{ form.name }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="field">
+      <label for="phone">{{ _("Numéro de téléphone (facultatif)") }}</label>
+      <input id="phone" name="phone" type="tel" inputmode="tel" maxlength="64" autocomplete="off" value="{{ form.phone }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit">{{ _("Enregistrer") }}</button>
+      <a class="btn" href="/clients/{{ client.id }}">{{ _("Annuler") }}</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

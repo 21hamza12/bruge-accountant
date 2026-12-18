@@ -80,6 +80,13 @@ PARTNER_STATEMENT_DOWNLOADED = "partner_statement_downloaded"  # ids and dates o
 SALES_REPORT_DOWNLOADED = "sales_report_downloaded"  # the two dates only
 PARTNER_OPENING_ENTERED = "partner_opening_entered"  # ids and the amount only
 PARTNER_REFUND_PROPOSED = "partner_refund_proposed"  # an Amadeus RFND line (F4): ids, amount
+# Clients (phase G1): ids, codes and the names of the fields changed, never a name or a phone.
+CLIENT_CREATED = "client_created"
+CLIENT_EDITED = "client_edited"
+CLIENT_MERGED = "client_merged"
+CLIENT_SALE_ATTACHED = "client_sale_attached"
+CLIENT_SALE_DETACHED = "client_sale_detached"  # « Remettre à vérifier »
+CLIENT_NAME_FORGOTTEN = "client_name_forgotten"  # « Oublier » a remembered name
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

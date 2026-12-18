@@ -123,3 +123,63 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
 - The application has one (light) theme; the page uses its colour tokens only. Each bar of the
   chart (31 days at most) is also said in words (`aria-label`), and the « Par jour » table holds
   the same amounts.
+
+## 5. H4 as built
+
+**« Conseil de la semaine »** (`/weekly-advice`), reached from « Bilan des ventes ». Manager only
+(`weekly_advice.may_see`: `can_see_sales_report` and `can_see_profit`): everybody else gets the 403
+page, a `permission_denied` audit event and no link. Code: `app/weekly_advice.py` (payload, prompt,
+answer, storage), `app/web/routes/weekly_advice.py`, `app/web/templates/weekly_advice/show.html`;
+migration **0025** (`weekly_advice`; numbered after the 0024 of the client opening balances, written
+at the same time on another branch: its `down_revision` is `0023` until both are merged).
+
+- **The week:** the last complete Monday-to-Sunday week before today (the application's date, as
+  « Bilan des ventes »), and the week before it. Both are read with `sales_report.build_report`
+  (the same figures as H1, decisions 13, 30 and 31), so the model sees what the manager sees.
+- **What is sent, by whitelist** (`AdvicePayload`, typed dataclasses built from named fields;
+  nothing is removed from a richer object). One JSON object:
+  - `semaine` and `semaine_precedente`, each: `debut`, `fin` (ISO dates), `provisoire` (a day not
+    closed, as H1), `jours_non_clotures` (ISO dates), `ventes_a_corriger` (count, decision 31),
+    `totaux`, `par_jour` (the seven days, Monday first: `jour` = `lundi` … `dimanche`, `date`,
+    `totaux`), `par_compagnie` (`compagnie` = the airline code `[A-Z0-9]{2,3}`, or the fixed
+    labels `plusieurs_compagnies`, `compagnie_non_indiquee`, `autres_compagnies` beyond the 12
+    largest; `totaux`), `ventes_directes`, `partenaires` (every partner in one total, no name and
+    no id), `origine_inconnue` (refunds of tickets in no sale).
+  - `totaux` everywhere: `ventes`, `billets`, `chiffre_affaires`, `cout`, `commission`, `profit`,
+    `marge_pourcent` (one decimal, or null), `remboursements` (count), `montant_rembourse`;
+    amounts rounded to the unit.
+  - `evolution`: `chiffre_affaires_pourcent`, `profit_pourcent`, `ventes_pourcent`,
+    `cout_pourcent` (null when the week before is not above zero).
+  - Never: a client, passenger, agent or partner name, a sign, a ticket number, a PNR, an id, any
+    free text of the database. A test fills an agency with distinctive names, ticket numbers and
+    PNR and checks none reaches the request, and that every string sent is a date, a weekday, a
+    fixed label or an airline code.
+- **The call:** the chat's client and model (`AI_CHAT_MODEL`, Haiku 5.5 by default; no fallback
+  model), `max_tokens` 1 024 (`chat_client.MAX_OUTPUT_TOKENS`), effort low, **no tool** (the real
+  client then sends neither `tools` nor `tool_choice`). French system prompt: 3 to 5 short lines,
+  only the figures received, never a price or a fare, say « provisoire » when a week is.
+- **Budget:** through `app.ai.calls.Caller` with the chat's purpose (`ai_usage.purpose = 'chat'`,
+  so no CHECK change), estimate and share (`AI_CHAT_BUDGET_SHARE`, 80 %); the agency's AI switch
+  is checked first. Over budget (a `refused_budget` row), AI off, no client, an error, a timeout
+  (counted at the estimate), a refused, cut or empty answer: the page says so plainly and nothing
+  is stored. The log line `weekly advice not stored` holds the kind and the agency id only.
+- **The answer is untrusted:** NFC, no `Cc`/`Cf` character, no Markdown marker, angle bracket,
+  brace or URL, no bullet; at most 8 lines of 400 characters and 2 000 in all; stored as plain
+  lines and shown escaped, one paragraph a line. It is **kept only** when every number it states
+  is one of the payload's (a date's day, month or year and counts up to 7 aside, never as a
+  percentage) and no line pairs « prix », « tarif » or « factur… » with a number or a verb of
+  change (decision 14). Otherwise: « La réponse de l'IA n'a pas été retenue … », nothing stored
+  (the call is still counted in the budget).
+- **When:** on demand only, `POST /weekly-advice` (CSRF, `WEEKLY_ADVICE_USER`: 10 an hour for each
+  user). One advice per agency and week: asking again shows the stored one with no call;
+  « Régénérer » (`regenerate=1`) asks once more (`attempt` 2), then « déjà régénéré une fois ».
+  No scheduler: the application has none (no background job runs the advice).
+- **Storage:** `weekly_advice` (append-only): `agency_id`, `week_start`, `attempt` (1 or 2,
+  unique per agency and week), `text`, `provisional`, `model`, `created_by_user_id`,
+  `created_at`. FORCE RLS, `tenant_read` and `tenant_insert` only, triggers refusing UPDATE and
+  DELETE on both databases, grants `SELECT, INSERT`. Two requests at the same moment: the second
+  insert breaks the unique key and the stored advice is shown (that call is paid).
+- **Shown:** « Conseil généré par l'IA à partir des totaux de la semaine. À vérifier avant toute
+  décision. », the week, the time it was generated and « Provisoire » when a day was not closed.
+- **Not verified:** no real AI call was made; the prompt and the guard were tested against the
+  project's fake client only. The real client's request without tools is tested on a stubbed SDK.

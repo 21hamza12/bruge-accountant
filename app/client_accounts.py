@@ -574,7 +574,9 @@ class Payment:
 class Opening:
     """An opening balance (G6, decision 32): what the client owed before the application, one
     total. It counts (``client_ledger.OpeningItem``, dated ``as_of``) once it needs no approval
-    or the manager approved it, until the manager cancels it."""
+    or the manager approved it, until the manager cancels it. It **starts to count**
+    (``counts_from``) when the manager entered it, or when the manager approved the
+    accountant's: a payment recorded until then never pays it."""
 
     row: ClientOpeningBalance
     owner: int  # the active client it stands for (merges followed)
@@ -607,8 +609,26 @@ class Opening:
             return None
         return max(self.row.as_of, _utc_day(self.cancellation.created_at))
 
+    @property
+    def counts_from(self) -> datetime | None:
+        """The moment it started to count (UTC): its entry when it needed no approval, else the
+        manager's approval. None while it does not count."""
+        if not self.counted:
+            return None
+        if self.decision is None:
+            return self.row.created_at
+        return self.decision.created_at
+
+    @property
+    def counted_on(self) -> date | None:
+        """The day (UTC) it started to count, never before ``as_of`` (« Situation de client »
+        dates it there, as a refund: a period already printed never changes). None while it
+        does not count."""
+        moment = self.counts_from
+        return None if moment is None else max(self.row.as_of, _utc_day(moment))
+
     def item(self) -> OpeningItem:
-        return OpeningItem(self.row.id, self.row.as_of, self.row.amount)
+        return OpeningItem(self.row.id, self.row.as_of, self.row.amount, self.counts_from)
 
 
 @dataclass
@@ -1059,7 +1079,8 @@ def _counter_refunds(db: Session, agency_id: int, sale_ids: Any) -> list[Counter
 
 def _payment_items(payments: Iterable[Payment]) -> list[PaymentItem]:
     return [
-        PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted) for p in payments
+        PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted, p.row.created_at)
+        for p in payments
     ]
 
 

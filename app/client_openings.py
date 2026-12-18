@@ -21,9 +21,12 @@ payment, an opening balance stays on the client it was entered on and counts on 
 the one-per-client rule only stops a new entry; it never drops money already counted.
 
 **Money.** A counted opening balance is a debt line of the account dated ``as_of``
-(``client_ledger.OpeningItem``): it raises the balance and payments pay it like the oldest debt
-(payments go to the oldest lines first; on the same day it comes before the sales). It has no
-cost and no profit and is never in the sales reports: it is not a sale.
+(``client_ledger.OpeningItem``): it raises the balance. It **starts to count** at its entry
+when the manager typed it, at the manager's approval otherwise (``Opening.counts_from``): a
+payment recorded until then (its ``created_at``, not the day typed) never pays it and keeps the
+spread it had, so a sale shown paid stays paid. Payments recorded after pay it like the oldest
+debt (payments go to the oldest lines first; on the same day it comes before the sales). It
+has no cost and no profit and is never in the sales reports: it is not a sale.
 
 **Double clicks.** The form's ``request_key`` is stored on the row; the same form posted again
 returns the row already stored; the key reused with other values is refused

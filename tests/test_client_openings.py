@@ -75,10 +75,10 @@ def account(w: Office, client_id: int) -> ca.ClientAccount:
     return ca.get_account(w.db, w.accountant, client_id)
 
 
-def pay(w: Office, client_id: int, amount: str) -> None:
+def pay(w: Office, client_id: int, amount: str, *, at: Any = NOW) -> None:
     ca.record_payment(
         w.db, w.accountant, client_id, amount=amount, method="cash",
-        received_by_user_id=w.accountant.id, request_key=key(), now=NOW,
+        received_by_user_id=w.accountant.id, request_key=key(), now=at,
     )  # fmt: skip
     w.db.commit()
 
@@ -274,7 +274,7 @@ def test_another_agencys_opening_is_not_found(office: Office) -> None:
 def test_payments_settle_the_opening_balance_first(office: Office) -> None:
     client = a_client(office)
     opening = enter(office, client, "45000", who=office.manager).row
-    pay(office, client, "50000")
+    pay(office, client, "50000", at=NOW + timedelta(minutes=1))  # recorded after it counted
     acc = account(office, client)
     line = acc.totals.line(KIND_OPENING, opening.id)
     assert line is not None and line.remaining == 0 and line.paid == D("45000")
@@ -330,10 +330,10 @@ def test_it_is_in_the_account_list(office: Office) -> None:
     enter(office, client, "3000", who=office.manager)
     found = ca.account_list(office.db, office.accountant)
     row = next(r for r in found.rows if r.client.id == client)
-    # the payment recorded before goes to the oldest debt, the opening balance, first: what
-    # is left unpaid is the sale's
-    assert row.balance == D("3000.00") and row.oldest_unpaid == NOW.date()
-    assert account(office, client).opening_owed == 0
+    # the payment recorded before the opening balance counted keeps paying the sale: what is
+    # left unpaid is the opening balance
+    assert row.balance == D("3000.00") and row.oldest_unpaid == date(2026, 1, 1)
+    assert account(office, client).opening_owed == D("3000")
 
 
 def test_the_chat_balance_and_statement_include_it(office: Office) -> None:

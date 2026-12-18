@@ -915,8 +915,12 @@ an optional note. No invoice number, no ticket.
   client kept. A mistake is cancelled by the manager with a reason (a second row), never
   edited; then another may be entered.
 - **Money.** A counted opening balance is a debt line of the account dated `as_of`
-  (`OpeningItem`): payments go to the oldest debt first, so to it first. No cost, no profit,
-  never in « Bilan des ventes » nor in revenue: it is not a sale.
+  (`OpeningItem`). It **starts to count** when the manager enters it, or when the manager
+  approves the accountant's (`Opening.counts_from`): a payment recorded before that moment
+  (`client_payments.created_at`, never the `paid_on` typed) never pays it and keeps the spread
+  it had, so a sale or an invoice shown paid stays paid and is never reminded again; payments
+  recorded after go to the oldest debt first, so to it first. No cost, no profit, never in
+  « Bilan des ventes » nor in revenue: it is not a sale.
 
 ## 11. G6 as built (18 Dec 2026)
 
@@ -972,10 +976,23 @@ note escaped, CSRF, a double submit, 403 for an agent, 404 for another agency's 
 opening balance and for another client's), and `tests/test_rls.py` (insert for another agency
 refused, grants, the exact policies).
 
-**For the owner to decide.** (1) A payment recorded before an opening balance is entered moves
-to it (it is the oldest debt), so a sale already shown as paid can show as owing again: is
-oldest-first right, or should the opening balance be paid only by payments the accountant
-ticks for it? (2) Should an accountant's opening balance count from its own date (now) or from
+**The fix round (19 Dec).** (1) An opening balance never takes a payment recorded before it
+started to count (`client_ledger`: `OpeningItem.counts_from`, the entry's `created_at` when the
+manager typed it, else the approval's `created_at`; `PaymentItem.recorded_at`, the payment's
+`created_at`; a payment recorded at the same instant or before is barred). Such a payment
+spreads over the other lines as before (one cursor per set of opening balances a payment may
+not pay), and what it has left stays a credit beside the opening balance (the one case where a
+credit and a debt stand side by side; `refundable_credit` subtracts what the opening balances
+still owe). Payments recorded after, even with a past `paid_on`, pay it first; ticked sales
+are still paid first. An account with no opening balance computes exactly as before:
+`tests/test_client_opening_spread.py` keeps the G5 spread as a reference and compares it on
+600 random accounts, with an opening balance counted after every payment changing no sale's
+allocation.
+
+**For the owner to decide.** (1) A payment recorded before an opening balance counted keeps
+paying the sales, and its leftover credit stays beside the opening balance (the balance nets
+them; nothing is given back while the opening balance is owed): is that right, or should such
+a credit pay the opening balance? (2) Should an accountant's opening balance count from its own date (now) or from
 the day the manager approves it, so that statements printed before the approval never change?
 (3) A client who owed money before but has no sale in the application has no account: clients
 are only created from sales today. Should the accountant be able to create a client by hand on

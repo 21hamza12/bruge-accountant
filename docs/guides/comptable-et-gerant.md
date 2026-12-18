@@ -422,7 +422,14 @@ liste de ses factures impayées.
   le solde sur le client gardé ; si deux clients avaient chacun un solde avant d'être fusionnés,
   les deux comptent sur le client gardé.
 - **Ce qu'il change.** Le solde d'ouverture est une dette du client à sa date : le solde du
-  compte l'inclut, et les paiements vont d'abord à lui (la dette la plus ancienne), puis aux
+  compte l'inclut. Il compte à partir du moment où il est saisi par le gérant, ou approuvé par
+  le gérant s'il a été saisi par la comptable. **Les paiements déjà enregistrés avant ce moment
+  ne changent pas** : ils restent sur les ventes qu'ils payaient, une facture « Payée » le reste
+  (elle ne redevient ni due, ni échue, ni dans une relance). Ce qui restait en crédit au client
+  reste un crédit à côté du solde d'ouverture : le solde du compte fait la différence, et ce
+  crédit ne peut pas être rendu tant que le solde d'ouverture n'est pas payé. Les paiements
+  enregistrés **après** vont d'abord à lui (la dette la plus ancienne), puis aux ventes, même
+  si on leur donne une date passée ; un paiement pour lequel on coche des ventes paie ces
   ventes. Il apparaît en première ligne de la « Situation de client » (« Solde d'ouverture au
   … ») ; une période qui commence après sa date le reprend dans « Solde au début ». Dans
   « Factures impayées », il est à part (« Soldes d'ouverture (hors factures) ») : ce n'est pas

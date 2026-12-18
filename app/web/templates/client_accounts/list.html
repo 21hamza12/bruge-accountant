@@ -40,7 +40,7 @@
           <td class="num">{% if row.balance > 0 %}{{ _("Doit %(amount)s", amount=row.balance | money_fr) }}{% elif row.balance < 0 %}{{ _("Crédit %(amount)s", amount=row.credit | money_fr) }}{% else %}{{ _("Soldé") }}{% endif %}</td>
           <td>{% if row.oldest_unpaid %}{{ row.oldest_unpaid | date_fr }}{% else %}-{% endif %}</td>
           <td class="num">{% if row.oldest_unpaid %}{{ ngettext("%(num)d jour", "%(num)d jours", row.age(today)) }}{% else %}-{% endif %}</td>
-          <td>{% if row.to_correct %}<span class="pill pill-amber">{{ ngettext("%(num)d prix à corriger", "%(num)d prix à corriger", row.to_correct) }}</span> {% endif %}{% if row.waiting %}<span class="pill pill-neutral">{{ ngettext("%(num)d en attente du gérant", "%(num)d en attente du gérant", row.waiting) }}</span>{% endif %}</td>
+          <td>{% if row.to_correct %}<span class="pill pill-amber">{{ ngettext("%(num)d prix à corriger", "%(num)d prix à corriger", row.to_correct) }}</span> {% endif %}{% if row.doubts %}<span class="pill pill-amber">{{ ngettext("%(num)d vente payée au comptoir à vérifier", "%(num)d ventes payées au comptoir à vérifier", row.doubts) }}</span> {% endif %}{% if row.waiting %}<span class="pill pill-neutral">{{ ngettext("%(num)d en attente du gérant", "%(num)d en attente du gérant", row.waiting) }}</span>{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>

@@ -92,13 +92,15 @@ GRANTS = {
     "client_aliases": "SELECT, INSERT, UPDATE",
     "sale_client_events": "SELECT, INSERT",
     "client_alias_events": "SELECT, INSERT",
-    # Phase G2 (migration 0022). Payments, refunds, cancellations and decisions are append-only;
-    # a ticked sale is only withdrawn (an UPDATE a trigger limits). Nothing is ever deleted.
+    # Phase G2 (migration 0022). Payments, refunds, cancellations, decisions and the answers on a
+    # sale's counter history are append-only; a ticked sale is only withdrawn (an UPDATE a
+    # trigger limits). Nothing is ever deleted.
     "client_payments": "SELECT, INSERT",
     "client_payment_choices": "SELECT, INSERT, UPDATE",
     "client_refunds": "SELECT, INSERT",
     "client_payment_cancellations": "SELECT, INSERT",
     "client_account_decisions": "SELECT, INSERT",
+    "client_counter_answers": "SELECT, INSERT",
 }
 # The tables migration 0003 grants on, frozen. 0003 passes this to ``apply_grants`` instead of
 # relying on GRANTS, which later phases extend: a fresh ``alembic upgrade head`` runs 0003 before

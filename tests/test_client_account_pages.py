@@ -178,6 +178,7 @@ def test_an_agent_gets_a_403_everywhere_and_another_agency_a_404(env: Env) -> No
         f"/client-accounts/{eps}/payments",
         f"/client-accounts/{eps}/refunds",
         "/client-accounts/refunds/1/decision",
+        f"/client-accounts/{eps}/sales/1/counter-answer",
     ]
     with env.staff_a() as c:
         token = csrf_for(c)
@@ -262,3 +263,56 @@ def test_the_pages_warn_before_money_is_given_back_twice_or_moves(env: Env) -> N
         assert payment is not None
         cancel = text(m.get(payment.group(1)))
         assert f"le client devra 7{NARROW_NBSP}000 MRU" in cancel
+
+
+def test_a_sale_paid_at_the_counter_then_put_on_credit_is_answered_on_the_account(
+    env: Env,
+) -> None:
+    [sale, voided] = store(
+        env,
+        sale_data("Lambda Un", P1, pb="1000", payment_method="cash"),
+        sale_data("Lambda Un", P1, pb="700", payment_method="cash"),
+    )
+    with accountant(env) as c:
+        c.get("/clients")
+        lam = client_named(env, "Lambda Un")
+        _edit(env, sale, sale_data("Lambda Un", P1, pb="1000"))  # now « Crédit »
+        listing = text(c.get("/client-accounts"))
+        assert "1 vente payée au comptoir à vérifier" in listing
+        page = c.get(f"/client-accounts/{lam}")
+        account = text(page)
+        assert "Ventes payées au comptoir à vérifier" in account
+        assert "payée au comptoir : à vérifier (provisoire)" in account
+        assert f"Le client doit 1{NARROW_NBSP}000" in account
+        seen = re.search(r'name="seen" value="([^"]+)"', page.text)
+        assert seen is not None
+        answer = {
+            "csrf_token": csrf_for(c, f"/client-accounts/{lam}"),
+            "request_key": hidden(page.text, "request_key"), "seen": seen.group(1),
+            "answer": "received",
+        }  # fmt: skip
+        path = f"/client-accounts/{lam}/sales/{sale}/counter-answer"
+        done = c.post(path, data=answer, follow_redirects=False)
+        assert done.status_code == 303 and done.headers["location"].endswith("fait=reponse")
+        account = text(c.get(f"/client-accounts/{lam}"))
+        assert "Compte soldé" in account and "l'argent a été reçu au comptoir" in account
+        stale = {
+            **answer,
+            "request_key": hidden(c.get(f"/client-accounts/{lam}").text, "request_key"),
+        }
+        stale["answer"] = "owed"
+        stale["seen"] = "credit:1:0:1"
+        refused = c.post(path, data=stale)
+        assert refused.status_code == 409 and "a changé" in text(refused)
+        with owner_session(env.db.owner_url) as s:
+            rebind_tenant(s, env.seeded.agency_a)
+            user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
+            sales.void_sale(s, user, voided, "annulée pour le test", now=T0)
+            s.commit()
+        account = text(c.get(f"/client-accounts/{lam}"))
+        assert "Ventes annulées payées au comptoir" in account
+        assert f"/client-accounts/{lam}/refunds/new?vente={voided}" in account
+        form = c.get(f"/client-accounts/{lam}/refunds/new?vente={voided}")
+        assert f'<option value="{voided}" selected>' in form.text
+    events = audit_events(env.db.owner_url, env.seeded.agency_a, "client_counter_answered")
+    assert len(events) == 1

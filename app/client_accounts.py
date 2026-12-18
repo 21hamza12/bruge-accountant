@@ -26,13 +26,23 @@ a ticked sale keeps its client (``client_links.may_change_client``) until the ti
 (« Retirer ce choix »). A payment is never edited or deleted: a mistake is cancelled.
 
 **Money given back** either gives back the client's credit (at most the credit left once the
-other refunds still waiting are counted; nothing while a sale waits for its price; a credit
-that comes from a paid credit sale that moved, ``ClientAccount.moved``, only by the manager,
-confirming it) or, for a sale paid at the counter, is the cash given back for it
-(``at_counter``: no balance moves; with what was given back or waits on that sale, at most the
-highest P.B it had while paid at the counter minus its current P.B, ``client_ledger
-.counter_room``). Every condition is checked when it is asked and again when the manager
+other refunds still waiting are counted, less what a sale waiting for its price could still
+take; a credit that comes from a paid credit sale that moved, ``ClientAccount.moved``, only by
+the manager, confirming it, and what was given back so stops asking) or, for a sale paid at the
+counter, is the cash given back for it (``at_counter``: no balance moves; with what was given
+back or waits on that sale, at most what it said was received at the counter minus what it
+still keeps, ``client_ledger.counter_room``). A sale **voided**, or whose tickets are all
+cancelled, keeps nothing: its cash may go back, on the client it belonged to (« Ventes annulées
+payées au comptoir »). Every condition is checked when it is asked and again when the manager
 approves (``_check_refund``).
+
+**A sale whose counter history contradicts itself** (``client_ledger.counter_doubt``: on
+« Crédit » now but paid at the counter before; or its P.B raised after cash was given back) is
+shown with its amounts, counts what it says now, is ``provisional`` and never turns what was
+given back into a debt by itself. The accountant or the manager answers on the account
+(``answer_counter``: « the cash was received » or « it is owed »), recorded in
+``client_counter_answers`` (append-only, audited ``client_counter_answered``); the last answer
+holds while the figures it was given on hold, and a later one replaces it.
 
 **Locks.** Every write first takes ``client_links.lock_clients`` (the agency's exclusive
 advisory lock, always the first lock of its transaction, waited for like G1's pages do), so two
@@ -47,7 +57,7 @@ twice returns the row already written; a key used for other values is refused
 
 **Audit** (ids, numbers, amounts, dates; never a name, a phone or a reason):
 ``client_payment_recorded``, ``client_payment_choice_withdrawn``, ``client_refund_entered``,
-``client_payment_cancellation_entered``, ``client_account_decided``.
+``client_payment_cancellation_entered``, ``client_account_decided``, ``client_counter_answered``.
 
 **Queries.** « Comptes clients » reads the whole agency in a fixed number of queries (the sales
 on credit or given back on, the payments, their ticks, cancellations and refunds, then the
@@ -72,10 +82,13 @@ from sqlalchemy.orm import Session, aliased
 
 from app import audit, client_links, money, permissions, reasons
 from app.client_ledger import (
+    ANSWERS,
     KIND_REFUND,
     KIND_SALE,
     AccountTotals,
     Allocation,
+    CounterAnswer,
+    CounterDoubt,
     Line,
     PaymentItem,
     RefundItem,
@@ -103,8 +116,10 @@ from app.models import (
     MAX_REQUEST_KEY,
     PARTNER_PAYMENT_METHODS,
     SALE_ACTIVE,
+    SALE_VOIDED,
     Client,
     ClientAccountDecision,
+    ClientCounterAnswer,
     ClientPayment,
     ClientPaymentCancellation,
     ClientPaymentChoice,
@@ -176,27 +191,25 @@ OVER_CREDIT_NOW = (
     "approuvé. Rejetez-le, puis saisissez le bon montant."
 )
 COUNTER_SALE_ON_CREDIT = (
-    "Cette vente est à crédit : rien n'a été payé au comptoir. Rendez plutôt le crédit du "
-    "compte (sans choisir de vente)."
+    "Cette vente est à crédit : elle dit que rien n'a été payé au comptoir. Si elle a été payée "
+    "au comptoir avant, répondez d'abord sur le compte (« Ventes payées au comptoir à "
+    "vérifier ») ; sinon rendez le crédit du compte (sans choisir de vente)."
 )
 COUNTER_SALE_UNKNOWN = (
     "Cette vente n'est plus sur le compte de ce client (annulée, passée en vente partenaire ou "
     "rattachée à un autre client) : rien ne peut être rendu au comptoir pour elle ici."
 )
 OVER_COUNTER = (
-    "Le montant dépasse ce qui peut encore être rendu pour cette vente : {room} MRU. C'est le "
-    "plus haut P.B payé au comptoir ({received} MRU), moins son P.B actuel ({pb} MRU), moins "
-    "ce qui a déjà été rendu ou attend le gérant ({given} MRU). Si des billets sont annulés, "
-    "corrigez d'abord le P.B de la vente."
+    "Le montant dépasse ce qui peut encore être rendu pour cette vente : {room} MRU. C'est ce "
+    "qu'elle a dit avoir reçu au comptoir ({received} MRU, son plus haut P.B payé au comptoir), "
+    "moins ce qu'elle garde ({kept} MRU : son P.B actuel, rien si elle est annulée ou si tous "
+    "ses billets sont annulés), moins ce qui a déjà été rendu ou attend le gérant ({given} MRU). "
+    "Si des billets sont annulés, corrigez d'abord le P.B de la vente."
 )
 PRICE_WAITS = (
-    "Corrigez d'abord le prix de la vente du {day} ({tickets}) : elle contient un billet "
-    "annulé. Tant que son prix n'est pas corrigé, l'application ne sait pas ce qu'elle doit, "
-    "et l'argent payé dessus n'est pas un crédit que l'on peut rendre."
-)
-COUNTER_PRICE_WAITS = (
-    "Corrigez d'abord le prix de cette vente ({tickets}) : elle contient un billet annulé, "
-    "retirez-le et corrigez le P.B ; la différence pourra ensuite être rendue."
+    "Corrigez d'abord le prix de la vente du {sales} : elle contient un billet annulé. Tant "
+    "que son prix n'est pas corrigé, {held} MRU du crédit peuvent encore lui revenir : on peut "
+    "rendre au plus {room} MRU aujourd'hui."
 )
 MOVED_CREDIT = (
     "Une partie de ce crédit vient d'une vente à crédit déjà payée qui n'est plus à crédit "
@@ -215,6 +228,12 @@ ALREADY_DECIDED = "Cette demande a déjà été traitée."
 NO_DECISION_NEEDED = "Cette demande compte déjà : elle n'attend aucune décision."
 BAD_DECISION = "Choisissez d'approuver ou de rejeter."
 CHOICE_NOT_FOUND = "Ce choix n'existe plus : rechargez la page."
+BAD_ANSWER = "Choisissez une des deux réponses."
+NO_DOUBT = "Cette vente n'a plus rien à vérifier : rechargez la page."
+DOUBT_CHANGED = (
+    "La vente a changé depuis l'affichage de la page : rechargez-la et répondez de nouveau."
+)
+SAME_ANSWER = "Cette réponse est déjà enregistrée pour cette vente."
 DB_REFUSED = (
     "Enregistrement refusé : la saisie ne respecte pas une règle du compte. Rechargez la page "
     "et vérifiez la saisie."
@@ -392,6 +411,9 @@ class SaleRow:
     waiting: str | None  # WAIT_FORMER, WAIT_SUGGESTED, or None
     # the highest P.B of its versions that were direct and not on « Crédit »
     counter_received: Decimal = ZERO
+    all_cancelled: bool = False  # every ticket of it is cancelled
+    voided: bool = False
+    answer: ClientCounterAnswer | None = None  # the last answer on its counter history
 
     @property
     def provisional(self) -> bool:
@@ -399,9 +421,14 @@ class SaleRow:
         return self.waiting is not None
 
     def item(self) -> SaleItem:
+        said = self.answer
         return SaleItem(
             self.sale_id, self.day, self.pb, self.on_credit, self.to_correct,
-            self.counter_received, self.provisional,
+            self.counter_received, self.provisional, all_cancelled=self.all_cancelled,
+            voided=self.voided,
+            answer=None if said is None else CounterAnswer(
+                said.answer, said.doubt, said.received, said.given_back, said.pb
+            ),
         )  # fmt: skip
 
 
@@ -455,6 +482,7 @@ class _Loaded:
     sales: list[SaleRow] = field(default_factory=list)
     payments: list[Payment] = field(default_factory=list)
     refunds: list[Refund] = field(default_factory=list)
+    voided: list[SaleRow] = field(default_factory=list)  # paid at the counter, then voided
 
 
 _Linked = aliased(Client)
@@ -464,6 +492,10 @@ _Suggested = aliased(Client)
 
 def _is_to_correct(tickets: Iterable[Any]) -> bool:
     return any(t.trnc.strip().upper() == TRNC_CANX for t in tickets)
+
+
+def _is_all_cancelled(tickets: Sequence[Any]) -> bool:
+    return bool(tickets) and all(t.trnc.strip().upper() == TRNC_CANX for t in tickets)
 
 
 def _owner(link: SaleClient | None, linked: Any, former: Any, suggested: Any) -> tuple[Any, ...]:
@@ -498,7 +530,7 @@ def _received_at_counter() -> Any:
     )
 
 
-def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
+def _sales(db: Session, agency_id: int, wanted: Any, *, voided: bool = False) -> list[SaleRow]:
     query = (
         select(
             Sale.id,
@@ -544,7 +576,7 @@ def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
         )
         .where(
             Sale.agency_id == agency_id,
-            Sale.status == SALE_ACTIVE,
+            Sale.status == (SALE_VOIDED if voided else SALE_ACTIVE),
             SaleVersion.ag_kind == AG_DIRECT,
             wanted,
         )
@@ -568,15 +600,31 @@ def _sales(db: Session, agency_id: int, wanted: Any) -> list[SaleRow]:
                 linked=is_linked,
                 waiting=waiting,
                 counter_received=Decimal(received or 0),
+                all_cancelled=_is_all_cancelled(tickets),
+                voided=voided,
             )
         )
     return found
 
 
+def _with_answers(db: Session, agency_id: int, rows: Sequence[SaleRow]) -> list[SaleRow]:
+    """``rows`` with the last answer given on each sale's counter history (one query: the
+    answers are few, one per sale whose history contradicted itself)."""
+    last: dict[int, ClientCounterAnswer] = {}
+    for answer in db.scalars(
+        select(ClientCounterAnswer)
+        .where(ClientCounterAnswer.agency_id == agency_id)
+        .order_by(ClientCounterAnswer.id)
+    ):
+        last[answer.sale_id] = answer
+    return [replace(r, answer=last.get(r.sale_id)) for r in rows]
+
+
 def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     """Everything of the accounts of ``members`` (a SQL selection of client ids: one group), or
     of the whole agency (``None``: then only the sales that can move a balance are read: those
-    on credit, and those money was given back on). Five queries either way."""
+    on credit, and those money was given back on). Six queries; one more for a group (its
+    voided sales paid at the counter)."""
     loaded = _Loaded()
     refunded = select(ClientRefund.sale_id).where(
         ClientRefund.agency_id == agency_id, ClientRefund.sale_id.is_not(None)
@@ -597,7 +645,13 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
                 SaleClient.suggested_client_id.in_(members),
             ),
         )
-    loaded.sales = _sales(db, agency_id, wanted)
+    loaded.sales = _with_answers(db, agency_id, _sales(db, agency_id, wanted))
+    if members is not None:
+        loaded.voided = [
+            s
+            for s in _sales(db, agency_id, wanted, voided=True)
+            if not s.on_credit and s.counter_received > 0
+        ]
     payer = aliased(Client)
     whose = [ClientPayment.agency_id == agency_id]
     if members is not None:
@@ -734,14 +788,28 @@ class ClientAccount:
     payments: tuple[Payment, ...]  # oldest first
     refunds: tuple[Refund, ...]
     moved: tuple[MovedCredit, ...] = ()
+    voided_sales: tuple[SaleRow, ...] = ()  # voided, paid at the counter before
 
     @property
     def moved_credit(self) -> Decimal:
         """The part of the credit that comes from a paid credit sale that moved: shown, and
-        given back only once the manager confirms it."""
+        given back only once the manager confirms it (what was given back so asks no more)."""
         if self.totals.credit <= 0:
             return ZERO
-        return min(self.totals.credit, sum((m.amount for m in self.moved), ZERO))
+        moved = sum((m.amount for m in self.moved), ZERO)
+        confirmed = sum(
+            (
+                r.row.amount
+                for r in self.refunds
+                if r.state == STATE_COUNTED
+                and not r.row.at_counter
+                and (
+                    r.row.confirmed_moved or (r.decision is not None and r.decision.confirmed_moved)
+                )
+            ),
+            ZERO,
+        )
+        return min(self.totals.credit, max(ZERO, moved - confirmed))
 
     def moved_on(self, payment_id: int) -> list[tuple[MovedCredit, Decimal]]:
         if self.moved_credit <= 0:
@@ -766,6 +834,38 @@ class ClientAccount:
     def sale(self, sale_id: int) -> SaleRow | None:
         return next((s for s in self.sales if s.sale_id == sale_id), None)
 
+    def voided_sale(self, sale_id: int) -> SaleRow | None:
+        return next((s for s in self.voided_sales if s.sale_id == sale_id), None)
+
+    @property
+    def voided(self) -> tuple[SaleRow, ...]:
+        """« Ventes annulées payées au comptoir »: the voided sales of the account that were
+        paid at the counter, while something could still be given back on them or was."""
+        return tuple(
+            s for s in self.voided_sales if self.counter_room(s) > 0 or self.given_back(s.sale_id)
+        )
+
+    def given_back(self, sale_id: int) -> Decimal:
+        """Given back at the counter on a sale, counted, on this account."""
+        return sum(
+            (
+                r.row.amount
+                for r in self.refunds
+                if r.row.at_counter and r.row.sale_id == sale_id and r.state == STATE_COUNTED
+            ),
+            ZERO,
+        )
+
+    @property
+    def counter_doubts(self) -> tuple[tuple[SaleRow, CounterDoubt], ...]:
+        """The sales whose counter history contradicts itself, answered or not."""
+        out = []
+        for s in self.sales:
+            line = self.line(s.sale_id)
+            if line is not None and line.counter_doubt is not None:
+                out.append((s, line.counter_doubt))
+        return tuple(out)
+
     @property
     def pending_refunds(self) -> Decimal:
         """Money given back from the credit that waits for the manager."""
@@ -789,8 +889,10 @@ class ClientAccount:
 
     @property
     def counter_sales(self) -> tuple[SaleRow, ...]:
-        """The sales paid at the counter: money may be given back for one of them."""
-        return tuple(s for s in self.sales if not s.on_credit)
+        """The sales money may be given back for at the counter: paid there (also a voided one
+        that was), or on « Crédit » with room left once a person said its cash was received."""
+        active = (s for s in self.sales if not s.on_credit or self.counter_room(s) > 0)
+        return (*active, *self.voided)
 
     def counter_room(self, sale: SaleRow) -> Decimal:
         """What may still be given back at the counter for ``sale``, as the form shows it (the
@@ -803,7 +905,7 @@ class ClientAccount:
             ),
             ZERO,
         )
-        return counter_room(sale.item(), given)
+        return counter_room(sale.item(), given, self.given_back(sale.sale_id))
 
     @property
     def waiting_count(self) -> int:
@@ -919,6 +1021,7 @@ def _account(db: Session, agency_id: int, client: Client) -> ClientAccount:
         payments=tuple(loaded.payments),
         refunds=tuple(loaded.refunds),
         moved=_moved(db, agency_id, members, sales, loaded.payments, loaded.refunds),
+        voided_sales=tuple(s for s in loaded.voided if s.owner == client.id),
     )
 
 
@@ -956,6 +1059,7 @@ class AccountRow:
     oldest_unpaid: date | None
     to_correct: int
     waiting: int  # refunds and cancellations waiting for the manager
+    doubts: int = 0  # sales whose counter history waits for a person's answer
 
     def age(self, today: date) -> int | None:
         return None if self.oldest_unpaid is None else (today - self.oldest_unpaid).days
@@ -1021,13 +1125,13 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
         refunds[r.owner].append(r)
     owners = {o for o in sales if o is not None} | set(payments) | set(refunds)
     computed: dict[int, tuple[AccountTotals, int, int]] = {}
-    for owner in owners:
+    for owner in owners:  # (totals, sales to correct, requests waiting)
         totals = _compute(sales.get(owner, []), payments.get(owner, []), refunds.get(owner, []))
         waiting = sum(1 for r in refunds.get(owner, []) if r.state == STATE_PENDING) + sum(
             1 for p in payments.get(owner, []) for c in p.cancellations if c.state == STATE_PENDING
         )
         fix = len(totals.to_correct)
-        if totals.balance != 0 or fix or waiting:
+        if totals.balance != 0 or fix or waiting or totals.doubts:
             computed[owner] = (totals, fix, waiting)
     matching = _matching_roots(agency_id, query)
     if matching is not None:
@@ -1059,7 +1163,7 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
         else {}
     )
     rows = [
-        AccountRow(clients[k], t.balance, t.credit, t.oldest_unpaid, fix, waiting)
+        AccountRow(clients[k], t.balance, t.credit, t.oldest_unpaid, fix, waiting, len(t.doubts))
         for k, (t, fix, waiting) in shown
         if k in clients
     ]
@@ -1534,37 +1638,41 @@ def _check_refund(
     """Every condition of money given back, when it is asked and again when it is approved
     (``besides``: the refund being approved, ``waiting_besides`` its own amount)."""
     if sale_id is not None:
-        sale = acc.sale(sale_id)
+        sale = acc.sale(sale_id) or acc.voided_sale(sale_id)
         if sale is None:
             raise AccountConflict(COUNTER_SALE_UNKNOWN)
-        if sale.on_credit:
-            raise AccountConflict(COUNTER_SALE_ON_CREDIT)
-        if sale.to_correct:
-            raise AccountConflict(COUNTER_PRICE_WAITS.format(tickets=_tickets_text(sale)))
         given = _given_back(db, agency_id, sale_id, besides=besides)
-        room = counter_room(sale.item(), given)
+        item = sale.item()
+        room = counter_room(item, given, acc.given_back(sale_id))
+        if sale.on_credit and room <= 0:
+            raise AccountConflict(COUNTER_SALE_ON_CREDIT)
         if value > room:
             raise AccountConflict(
                 OVER_COUNTER.format(
-                    room=money_fr(room), received=money_fr(sale.item().received_at_counter),
-                    pb=money_fr(sale.pb), given=money_fr(given),
+                    room=money_fr(room), received=money_fr(item.received_at_counter),
+                    kept=money_fr(item.keeps), given=money_fr(given),
                 )
             )  # fmt: skip
         return
-    for line in acc.totals.to_correct:
-        waits = acc.sale(line.item_id)
-        raise AccountConflict(
-            PRICE_WAITS.format(
-                day=date_fr(line.day),
-                tickets=_tickets_text(waits) if waits else f"n° {line.item_id}",
-            )
-        )
     if acc.moved_credit > 0 and not (manager and confirmed):
         raise AccountConflict(MOVED_CREDIT.format(sales="; ".join(m.label for m in acc.moved)))
     room = refundable_credit(acc.totals, acc.pending_refunds - waiting_besides)
-    if value > room:
-        template = OVER_CREDIT_NOW if besides is not None else OVER_CREDIT
-        raise AccountConflict(template.format(credit=money_fr(room)))
+    if value <= room:
+        return
+    if acc.totals.held_for_prices > 0:
+        waits = []
+        for line in acc.totals.to_correct:
+            waiting = acc.sale(line.item_id)
+            what = _tickets_text(waiting) if waiting else f"n° {line.item_id}"
+            waits.append(f"{date_fr(line.day)} ({what})")
+        raise AccountConflict(
+            PRICE_WAITS.format(
+                sales=" ; ".join(waits), held=money_fr(acc.totals.held_for_prices),
+                room=money_fr(room),
+            )
+        )  # fmt: skip
+    template = OVER_CREDIT_NOW if besides is not None else OVER_CREDIT
+    raise AccountConflict(template.format(credit=money_fr(room)))
 
 
 def request_refund(
@@ -1627,7 +1735,8 @@ def request_refund(
     row = ClientRefund(
         agency_id=agency_id, client_id=client.id, refunded_on=day, amount=value, method=method,
         reference=ref, reason=clean, sale_id=sale_id, at_counter=at_counter,
-        needs_approval=waits, created_by_user_id=actor.id, request_key=key, created_at=moment,
+        needs_approval=waits, confirmed_moved=confirmed, created_by_user_id=actor.id,
+        request_key=key, created_at=moment,
     )  # fmt: skip
     _insert(db, [row])
     _audit(
@@ -1795,9 +1904,11 @@ def decide(
     except reasons.ReasonError as exc:
         raise ClientAccountError(str(exc)) from None
     released: list[int] = []
+    confirmed = False
     if decision == DECISION_APPROVE and isinstance(item, ClientRefund):
         root = client_links.root_of(_client(db, agency_id, item.client_id))
         acc = _account(db, agency_id, _client(db, agency_id, root))
+        confirmed = bool(confirm_moved and not item.at_counter and acc.moved_credit > 0)
         # Its own amount waits too: what is left once the OTHER waiting refunds are counted.
         _check_refund(
             db, agency_id, acc, item.amount, item.sale_id, manager=True,
@@ -1806,7 +1917,8 @@ def decide(
         )  # fmt: skip
     row = ClientAccountDecision(
         agency_id=agency_id, refund_id=refund_id, cancellation_id=cancellation_id,
-        decision=decision, decided_by_user_id=actor.id, note=clean, created_at=moment,
+        decision=decision, decided_by_user_id=actor.id, note=clean, confirmed_moved=confirmed,
+        created_at=moment,
     )  # fmt: skip
     _insert(db, [row])
     if decision == DECISION_APPROVE and isinstance(item, ClientPaymentCancellation):
@@ -1816,7 +1928,70 @@ def decide(
     _audit(
         db, audit.CLIENT_ACCOUNT_DECIDED, actor, moment, ip, refund_id=refund_id,
         cancellation_id=cancellation_id, decision=decision, released_sale_ids=released,
-        confirmed_moved_credit=bool(confirm_moved and refund_id is not None),
+        confirmed_moved_credit=confirmed,
+    )  # fmt: skip
+    return Written(row, True)
+
+
+def answer_counter(
+    db: Session,
+    actor: User,
+    client_id: int,
+    sale_id: int,
+    *,
+    answer: str,
+    seen: str,
+    request_key: str,
+    now: datetime | None = None,
+    ip: str | None = None,
+) -> Written:
+    """« Ventes payées au comptoir à vérifier »: the accountant or the manager says what really
+    happened on a sale whose counter history contradicts itself (``client_ledger
+    .counter_doubt``): ``ANSWER_RECEIVED`` or ``ANSWER_OWED``, on the doubt the page showed
+    (``seen``: refused if it changed). Counts at once; a later answer replaces it."""
+    moment = now or utc_now()
+    _require(db, actor, "answer_client_counter", moment, ip)
+    key = check_request_key(request_key)
+    if answer not in ANSWERS:
+        raise ClientAccountError(BAD_ANSWER)
+    agency_id = actor.agency_id
+
+    def existing() -> Written | None:
+        row = _by_key(db, ClientCounterAnswer, agency_id, key)
+        if row is None:
+            return None
+        if (row.sale_id, row.answer) != (sale_id, answer):
+            raise StaleRequestKey(KEY_USED_ELSEWHERE)
+        return Written(row, False)
+
+    found = existing()
+    if found is not None:
+        return found
+    client_links.lock_clients(db, agency_id)
+    found = existing()
+    if found is not None:
+        return found
+    client = _active_client(db, agency_id, client_id)
+    acc = _account(db, agency_id, client)
+    sale, line = acc.sale(sale_id), acc.line(sale_id)
+    doubt = None if line is None else line.counter_doubt
+    if sale is None or doubt is None:
+        raise AccountConflict(NO_DOUBT)
+    if doubt.seen != seen:
+        raise AccountConflict(DOUBT_CHANGED)
+    if doubt.answer == answer:
+        raise AccountConflict(SAME_ANSWER)
+    row = ClientCounterAnswer(
+        agency_id=agency_id, client_id=client.id, sale_id=sale_id, version_no=sale.version_no,
+        doubt=doubt.kind, answer=answer, received=doubt.received, given_back=doubt.given,
+        pb=doubt.pb, answered_by_user_id=actor.id, request_key=key, created_at=moment,
+    )  # fmt: skip
+    _insert(db, [row])
+    _audit(
+        db, audit.CLIENT_COUNTER_ANSWERED, actor, moment, ip, client_id=client.id,
+        sale_id=sale_id, answer_id=row.id, version_no=sale.version_no, doubt=doubt.kind,
+        answer=answer, received=str(doubt.received), given_back=str(doubt.given),
+        pb=str(doubt.pb), replaces=doubt.answer,
     )  # fmt: skip
     return Written(row, True)
 

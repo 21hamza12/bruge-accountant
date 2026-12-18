@@ -1,6 +1,7 @@
 """The client account pages (phase G, slice G2): « Comptes clients », « Dettes sans nom », one
 client's account, « Enregistrer un paiement », « Rembourser », « Annuler ce paiement »,
-« Retirer ce choix » and « À approuver ».
+« Retirer ce choix », « À approuver », and the answer on a sale paid at the counter whose
+history contradicts itself (« Ventes payées au comptoir à vérifier »).
 
 They sit beside G1's « Clients » pages (same menu entry, links both ways): a client's own page
 keeps its sales and its names; its account says what it owes. Manager and accountant only
@@ -41,7 +42,7 @@ from app.web import sale_forms
 from app.web.csrf import csrf_protect
 from app.web.deps import AuthContext, client_ip, require_permission
 from app.web.pages import page
-from app.web.params import ClientId, DbId, parse_db_id
+from app.web.params import MAX_DB_ID, ClientId, DbId, parse_db_id
 from app.web.sale_pages import Db, Now, Posted, throttle
 from app.web.shell import ACTIVE_CLIENTS, shell_context
 
@@ -61,6 +62,7 @@ DONE = {
     "annule": "Paiement annulé.",
     "retire": "Choix retiré : le paiement va maintenant aux ventes impayées les plus anciennes.",
     "decide": "Décision enregistrée.",
+    "reponse": "Réponse enregistrée : le compte en tient compte.",
 }
 Done = Annotated[str | None, Query(alias="fait", max_length=16)]
 
@@ -232,6 +234,7 @@ def _account_page(
     ids = {p.row.received_by_user_id for p in acc.payments}
     ids |= {c.row.created_by_user_id for p in acc.payments for c in p.cancellations}
     ids |= {r.row.created_by_user_id for r in acc.refunds}
+    ids |= {s.answer.answered_by_user_id for s, _d in acc.counter_doubts if s.answer is not None}
     return page(
         "client_accounts/account.html",
         status_code=status_code,
@@ -331,10 +334,18 @@ def payment_add(
     return _go(client_id, "paiement" if written.created else "deja")
 
 
+SaleChoice = Annotated[int | None, Query(alias="vente", ge=1, le=MAX_DB_ID)]
+
+
 @router.get("/{client_id}/refunds/new")
-def refund_new(client_id: ClientId, request: Request, db: Db, clock: Now, auth: Auth) -> Response:
+def refund_new(
+    client_id: ClientId, request: Request, db: Db, clock: Now, auth: Auth, sale: SaleChoice = None
+) -> Response:
     _read(db, request, auth, clock)
-    return _form_page("client_accounts/refund_form.html", db, auth, clock, client_id, None)
+    form = None
+    if sale is not None:
+        form = {"request_key": new_key(), "sale": str(sale)}
+    return _form_page("client_accounts/refund_form.html", db, auth, clock, client_id, form)
 
 
 @router.post("/{client_id}/refunds")
@@ -467,3 +478,32 @@ def withdraw(
         status, message = _status(db, exc)
         return _account_page(db, auth, clock, client_id, error=message, status_code=status)
     return _go(client_id, "retire")
+
+
+@router.post("/{client_id}/sales/{sale_id}/counter-answer")
+def counter_answer(
+    client_id: ClientId,
+    sale_id: DbId,
+    request: Request,
+    db: Db,
+    clock: Now,
+    auth: Auth,
+    posted: Posted,
+) -> Response:
+    """« L'argent a été reçu » / « Rien n'a été reçu » on a sale whose counter history
+    contradicts itself: counts at once, recorded and audited; a later answer replaces it."""
+    _write(db, request, auth, clock)
+    acc = _account_or_404(db, auth, client_id)
+    if isinstance(acc, Response):
+        return acc
+    try:
+        written = ca.answer_counter(
+            db, auth.user, client_id, sale_id, answer=_text(posted, "answer"),
+            seen=_text(posted, "seen"), request_key=_text(posted, "request_key"), now=clock(),
+            ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except (ClientAccountError, DBAPIError) as exc:
+        status, message = _status(db, exc)
+        return _account_page(db, auth, clock, client_id, error=message, status_code=status)
+    return _go(client_id, "reponse" if written.created else "deja")

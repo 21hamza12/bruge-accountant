@@ -2136,6 +2136,9 @@ CHOICE_PAYMENT_CANCELLED = "payment_cancelled"  # its payment's cancellation cou
 CHOICE_REASONS = (CHOICE_UNDONE, CHOICE_PAYMENT_CANCELLED)
 CLIENT_DECISIONS = (DECISION_APPROVE, DECISION_REJECT)
 CLIENT_DATE_FLOOR = PARTNER_DATE_FLOOR
+# A sale whose counter history contradicts itself (``client_ledger.DOUBTS``, ``ANSWERS``).
+COUNTER_DOUBTS = ("credit", "raised")
+COUNTER_ANSWERS = ("received", "owed")
 
 
 class ClientPayment(Base):
@@ -2325,6 +2328,8 @@ class ClientRefund(Base):
     sale_id: Mapped[int | None] = mapped_column(BigIntType)
     at_counter: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     needs_approval: Mapped[bool] = mapped_column(Boolean)
+    # the manager confirmed giving back a credit that came from a paid credit sale that moved
+    confirmed_moved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_by_user_id: Mapped[int] = mapped_column(BigIntType)
     request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
     created_at: Mapped[datetime] = mapped_column(
@@ -2428,6 +2433,72 @@ class ClientAccountDecision(Base):
     decision: Mapped[str] = mapped_column(String(8))
     decided_by_user_id: Mapped[int] = mapped_column(BigIntType)
     note: Mapped[str | None] = mapped_column(Text)
+    # approving a refund, the manager confirmed a credit that came from a sale that moved
+    confirmed_moved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
+
+
+class ClientCounterAnswer(Base):
+    """Append-only: a person's answer on a sale whose counter history contradicts itself
+    (``client_ledger.counter_doubt``): « the cash was received » or « nothing was received / it
+    is really owed », with the figures it was given on (it holds only while the sale shows
+    exactly these). The last answer on a sale replaces the earlier ones; none is a payment and
+    none has an ``RG`` number."""
+
+    __tablename__ = "client_counter_answers"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_counter_answers_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sale_clients.agency_id", "sale_clients.sale_id"],
+            name="fk_client_counter_answers_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "answered_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_counter_answers_agency_answered_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in_list("doubt", COUNTER_DOUBTS), name="doubt"),
+        CheckConstraint(_in_list("answer", COUNTER_ANSWERS), name="answer"),
+        CheckConstraint("version_no >= 1", name="version_positive"),
+        CheckConstraint(
+            "received >= 0 AND given_back >= 0 AND pb >= 0", name="amounts_not_negative"
+        ),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        Index("ix_client_counter_answers_agency_sale", "agency_id", "sale_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    client_id: Mapped[int] = mapped_column(BigIntType)  # the account it was answered on
+    sale_id: Mapped[int] = mapped_column(BigIntType)
+    version_no: Mapped[int] = mapped_column(Integer)  # the sale's version then (for the record)
+    doubt: Mapped[str] = mapped_column(String(8))
+    answer: Mapped[str] = mapped_column(String(8))
+    received: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    given_back: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    pb: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    answered_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_counter_answers_request_key",
+    ClientCounterAnswer.agency_id,
+    ClientCounterAnswer.request_key,
+    unique=True,
+    sqlite_where=ClientCounterAnswer.request_key.is_not(None),
+    postgresql_where=ClientCounterAnswer.request_key.is_not(None),
+)

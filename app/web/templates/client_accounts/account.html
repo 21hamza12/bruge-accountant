@@ -32,10 +32,54 @@
   </ul>
 </section>
 {% endif %}
+{% if acc.counter_doubts %}
+<section class="card" aria-labelledby="doubt-title">
+  <h2 class="card-title" id="doubt-title">{{ _("Ventes payées au comptoir à vérifier") }} ({{ t.doubts | length }})</h2>
+  <p class="help">{{ _("L'historique de ces ventes se contredit : l'application ne sait pas quel argent a vraiment été reçu au comptoir. Tant que personne n'a répondu, elle compte la vente comme elle est maintenant, ne compte pas comme dû ce qui a été rendu, et la vente est provisoire : elle ne figurera pas dans une relance. Votre réponse est enregistrée à votre nom ; une nouvelle réponse remplace la précédente.") }}</p>
+  <ul class="list-plain">
+  {% for sale, doubt in acc.counter_doubts %}
+    <li class="card">
+      <p><a href="/sales/{{ sale.sale_id }}">{{ _("Vente du %(day)s", day=sale.day | date_fr) }}</a> — {{ tickets(sale) }}
+      {% if doubt.answer is none %}<span class="pill pill-amber">{{ _("À vérifier") }}</span>{% endif %}</p>
+      {% if doubt.kind == "credit" %}
+      <p>{{ _("Elle est maintenant à crédit (P.B %(pb)s MRU), mais une version précédente disait qu'elle était payée au comptoir : %(received)s MRU reçus au comptoir selon la vente, %(given)s MRU rendus au comptoir depuis.", pb=doubt.pb | money_fr, received=doubt.received | money_fr, given=doubt.given | money_fr) }}</p>
+      {% else %}
+      <p>{{ _("Son P.B est remonté à %(pb)s MRU, payé au comptoir, après que %(given)s MRU ont été rendus au comptoir ; la vente a reçu au plus %(received)s MRU au comptoir. Soit le client a payé la différence au comptoir, soit il doit %(excess)s MRU.", pb=doubt.pb | money_fr, given=doubt.given | money_fr, received=doubt.received | money_fr, excess=doubt.excess | money_fr) }}</p>
+      {% endif %}
+      {% if doubt.answer and sale.answer %}<p class="muted">{{ _("Réponse de %(who)s le %(day)s :", who=names.get(sale.answer.answered_by_user_id, "-"), day=sale.answer.created_at.date() | date_fr) }} {% if doubt.answer == "received" %}{% if doubt.kind == "credit" %}{{ _("l'argent a été reçu au comptoir") }}{% else %}{{ _("le nouveau prix a été payé au comptoir") }}{% endif %}{% else %}{% if doubt.kind == "credit" %}{{ _("rien n'a été reçu au comptoir") }}{% else %}{{ _("la différence est due") }}{% endif %}{% endif %}.</p>{% endif %}
+      <div class="actions">
+      {% for said in ("received", "owed") %}{% if doubt.answer != said %}
+        <form class="inline-form" method="post" action="/client-accounts/{{ acc.client.id }}/sales/{{ sale.sale_id }}/counter-answer">
+          {% include "_csrf.html" %}
+          <input type="hidden" name="request_key" value="{{ key }}">
+          <input type="hidden" name="seen" value="{{ doubt.seen }}">
+          <input type="hidden" name="answer" value="{{ said }}">
+          <button class="btn" type="submit">{% if said == "received" %}{% if doubt.kind == "credit" %}{{ _("L'argent a été reçu au comptoir") }}{% else %}{{ _("Le nouveau prix a été payé au comptoir") }}{% endif %}{% else %}{% if doubt.kind == "credit" %}{{ _("Rien n'a été reçu au comptoir") }}{% else %}{{ _("La différence est due") }}{% endif %}{% endif %}<span class="visually-hidden"> {{ _("vente du %(day)s", day=sale.day | date_fr) }}</span></button>
+          <span class="muted">{{ _("reste dû sur la vente : %(amount)s MRU", amount=(doubt.owed_if_received if said == "received" else doubt.owed_if_not) | money_fr) }}</span>
+        </form>
+      {% endif %}{% endfor %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if acc.voided %}
+<section class="card" aria-labelledby="voided-title">
+  <h2 class="card-title" id="voided-title">{{ _("Ventes annulées payées au comptoir") }}</h2>
+  <p class="help">{{ _("Une vente annulée ne garde rien : ce qu'elle a dit avoir reçu au comptoir peut être rendu au client. Rendre cet argent ne change pas le solde.") }}</p>
+  <ul class="list-plain">
+  {% for sale in acc.voided %}{% set room = acc.counter_room(sale) %}
+    <li><a href="/sales/{{ sale.sale_id }}">{{ _("Vente du %(day)s", day=sale.day | date_fr) }}</a> — {{ tickets(sale) }} {{ _("reçu au comptoir : %(received)s MRU, déjà rendu : %(given)s MRU, peut encore être rendu : %(room)s MRU.", received=sale.item().received_at_counter | money_fr, given=acc.given_back(sale.sale_id) | money_fr, room=room | money_fr) }}{% if room > 0 %} <a href="/client-accounts/{{ acc.client.id }}/refunds/new?vente={{ sale.sale_id }}">{{ _("Rembourser") }}<span class="visually-hidden"> {{ _("vente du %(day)s", day=sale.day | date_fr) }}</span></a>{% endif %}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% if t.to_correct %}
 <section class="card" aria-labelledby="fix-title">
   <h2 class="card-title" id="fix-title">{{ _("Prix à corriger") }}</h2>
-  <p class="help">{{ _("Ces ventes contiennent un billet annulé : leur P.B couvre tous les billets, l'application ne peut pas savoir ce qui reste dû. Elles ne comptent pas dans le solde (ni leur prix, ni ce qui a été payé au comptoir) tant que le prix n'est pas corrigé : modifiez la vente, retirez le billet annulé et corrigez le P.B.") }}</p>
+  <p class="help">{{ _("Ces ventes contiennent un billet annulé : leur P.B couvre tous les billets, l'application ne peut pas savoir ce qui reste dû. Elles ne comptent pas dans le solde (ni leur prix, ni ce qui a été payé au comptoir) tant que le prix n'est pas corrigé : modifiez la vente, retirez le billet annulé et corrigez le P.B. Si tous ses billets sont annulés, l'argent payé au comptoir peut être rendu.") }}</p>
+  {% if t.held_for_prices %}<p class="help">{{ _("%(amount)s MRU du crédit restent bloqués tant que ces prix ne sont pas corrigés : ils peuvent encore revenir à ces ventes.", amount=t.held_for_prices | money_fr) }}</p>{% endif %}
   <ul class="list-plain">
   {% for line in t.to_correct %}{% set sale = acc.sale(line.item_id) %}
     <li><a href="/sales/{{ line.item_id }}">{{ line.day | date_fr }}</a> — {{ tickets(sale) }} {{ _("P.B saisi : %(pb)s MRU", pb=line.price | money_fr) }}</li>
@@ -57,7 +101,7 @@
           <td>{{ payments.get(sale.payment_method, sale.payment_method) }}</td>
           <td class="num">{{ sale.pb | money_fr }}</td>
           {% if line.counted %}
-          <td class="num">{{ (line.at_sale + line.paid) | money_fr }}{% if line.refunded_at_counter %} <span class="muted">{{ _("(rendu au comptoir : %(amount)s)", amount=line.refunded_at_counter | money_fr) }}</span>{% endif %}{% if line.counter_excess %} <span class="pill pill-red">{{ _("rendu au-delà du dû : %(amount)s à payer", amount=line.counter_excess | money_fr) }}</span>{% endif %}</td>
+          <td class="num">{{ (line.at_sale + line.paid) | money_fr }}{% if line.refunded_at_counter %} <span class="muted">{{ _("(rendu au comptoir : %(amount)s)", amount=line.refunded_at_counter | money_fr) }}</span>{% endif %}{% if line.counter_excess %} <span class="pill pill-red">{{ _("rendu au-delà du dû : %(amount)s à payer", amount=line.counter_excess | money_fr) }}</span>{% endif %}{% if line.counter_doubt and line.counter_doubt.answer is none %} <span class="pill pill-amber">{{ _("payée au comptoir : à vérifier (provisoire)") }}</span>{% endif %}</td>
           <td class="num">{{ line.remaining | money_fr }}</td>
           {% else %}
           <td colspan="2"><span class="pill pill-amber">{{ _("Prix à corriger : ne compte pas") }}</span></td>

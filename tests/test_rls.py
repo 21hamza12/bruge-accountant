@@ -32,6 +32,7 @@ from app.models import (
     ClientAccountDecision,
     ClientAlias,
     ClientAliasEvent,
+    ClientCounterAnswer,
     ClientMerge,
     ClientPayment,
     ClientPaymentCancellation,
@@ -468,6 +469,18 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "client_account_decisions": ClientAccountDecision(
             agency_id=b.agency_id, refund_id=1, decision="approve", decided_by_user_id=b.user_id
         ),
+        "client_counter_answers": ClientCounterAnswer(
+            agency_id=b.agency_id,
+            client_id=b.client_id,
+            sale_id=b.sale_id,
+            version_no=1,
+            doubt="credit",
+            answer="received",
+            received=Decimal("1.00"),
+            given_back=Decimal("0.00"),
+            pb=Decimal("1.00"),
+            answered_by_user_id=b.user_id,
+        ),
         "uploads": Upload(
             agency_id=b.agency_id,
             filename="x.xlsx",
@@ -520,6 +533,7 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "client_refunds",
         "client_payment_cancellations",
         "client_account_decisions",
+        "client_counter_answers",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -807,6 +821,7 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("client_refunds", {"SELECT", "INSERT"}),
         ("client_payment_cancellations", {"SELECT", "INSERT"}),
         ("client_account_decisions", {"SELECT", "INSERT"}),
+        ("client_counter_answers", {"SELECT", "INSERT"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:
@@ -1715,6 +1730,8 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("client_payment_cancellations", "tenant_insert", "INSERT"),
         ("client_account_decisions", "tenant_read", "SELECT"),
         ("client_account_decisions", "tenant_insert", "INSERT"),
+        ("client_counter_answers", "tenant_read", "SELECT"),
+        ("client_counter_answers", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_read", "SELECT"),
         ("partner_periods", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_update", "UPDATE"),

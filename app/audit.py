@@ -93,6 +93,7 @@ CLIENT_CHOICE_WITHDRAWN = "client_payment_choice_withdrawn"
 CLIENT_REFUND_ENTERED = "client_refund_entered"
 CLIENT_CANCELLATION_ENTERED = "client_payment_cancellation_entered"
 CLIENT_ACCOUNT_DECIDED = "client_account_decided"
+CLIENT_COUNTER_ANSWERED = "client_counter_answered"  # a sale's counter doubt settled
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

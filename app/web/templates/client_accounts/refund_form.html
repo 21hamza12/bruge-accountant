@@ -6,9 +6,9 @@
 <section class="card" aria-labelledby="refund-title">
   <h2 class="card-title" id="refund-title">{{ _("Argent rendu à %(name)s", name=acc.client.name) }}</h2>
   <p class="help">{{ _("Crédit du client que l'on peut rendre : %(amount)s MRU.", amount=acc.available_credit | money_fr) }} {% if manager %}{{ _("Votre remboursement compte tout de suite.") }}{% else %}{{ _("Le remboursement comptera une fois approuvé par le gérant.") }}{% endif %}</p>
-  {% if acc.totals.to_correct %}
+  {% if acc.totals.held_for_prices %}
   <div class="error-box" role="note">
-    <p>{{ _("Aucun crédit ne peut être rendu tant que le prix de ces ventes n'est pas corrigé : elles contiennent un billet annulé, l'application ne sait pas encore ce qu'elles doivent, et l'argent payé dessus n'est pas un vrai crédit.") }}</p>
+    <p>{{ _("%(amount)s MRU du crédit ne peuvent pas être rendus tant que le prix de ces ventes n'est pas corrigé : elles contiennent un billet annulé, l'application ne sait pas encore ce qu'elles doivent, et cet argent peut encore leur revenir.", amount=acc.totals.held_for_prices | money_fr) }}</p>
     <ul>{% for line in acc.totals.to_correct %}<li><a href="/sales/{{ line.item_id }}">{{ _("Vente du %(day)s", day=line.day | date_fr) }}</a></li>{% endfor %}</ul>
   </div>
   {% endif %}
@@ -26,9 +26,9 @@
       <label for="sale">{{ _("Rendu pour") }}</label>
       <select id="sale" name="sale">
         <option value="">{{ _("Le crédit du compte") }}</option>
-        {% for sale in acc.counter_sales %}<option value="{{ sale.sale_id }}"{% if form.sale == sale.sale_id | string %} selected{% endif %}>{{ _("Vente payée au comptoir du %(day)s (P.B %(pb)s, peut encore être rendu : %(room)s)", day=sale.day | date_fr, pb=sale.pb | money_fr, room=acc.counter_room(sale) | money_fr) }}</option>{% endfor %}
+        {% for sale in acc.counter_sales %}<option value="{{ sale.sale_id }}"{% if form.sale == sale.sale_id | string %} selected{% endif %}>{% if sale.voided %}{{ _("Vente annulée du %(day)s, payée au comptoir (peut encore être rendu : %(room)s)", day=sale.day | date_fr, room=acc.counter_room(sale) | money_fr) }}{% else %}{{ _("Vente payée au comptoir du %(day)s (P.B %(pb)s, peut encore être rendu : %(room)s)", day=sale.day | date_fr, pb=sale.pb | money_fr, room=acc.counter_room(sale) | money_fr) }}{% endif %}</option>{% endfor %}
       </select>
-      <p class="help">{{ _("Pour une vente payée au comptoir, on rend au plus le plus haut P.B payé au comptoir moins le P.B actuel : corrigez d'abord le P.B de la vente (billets annulés), puis rendez la différence. L'argent rendu ne change alors pas le solde.") }}</p>
+      <p class="help">{{ _("Pour une vente payée au comptoir, on rend au plus le plus haut P.B payé au comptoir moins le P.B actuel : corrigez d'abord le P.B de la vente (billets annulés), puis rendez la différence. Une vente annulée, ou dont tous les billets sont annulés, ne garde rien : tout ce qu'elle a reçu au comptoir peut être rendu. L'argent rendu ne change pas le solde.") }}</p>
     </div>
     <div class="field">
       <label for="amount">{{ _("Montant (MRU)") }}</label>

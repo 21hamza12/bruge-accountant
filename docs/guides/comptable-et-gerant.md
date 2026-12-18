@@ -365,7 +365,11 @@ Comptable et gérant ; les agents ne voient rien.
   remboursement ou une annulation de paiement qui attendait le gérant est daté du **jour de sa
   validation** ; un remboursement saisi par le gérant avec une date passée est daté du **jour
   où il a été saisi** (comme une annulation de paiement), pour ne pas changer une période déjà
-  imprimée. La page du compte, elle, le compte à la date saisie. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
+  imprimée. La page du compte, elle, le compte à la date saisie. Attention : cela ne vaut que
+  pour une période qui se termine **avant** le jour de la saisie. Une situation qui contient ce
+  jour-là (par exemple une période jusqu'à aujourd'hui, imprimée le matin) peut se réimprimer
+  autrement plus tard le même jour, avec le remboursement en plus et un autre solde de fin ;
+  imprimez de nouveau la situation après avoir saisi un remboursement avec une date passée. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
   aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les
   périodes d'avant (la page, l'A4 et l'Excel le disent). Une situation compte au plus
   **2 000 lignes** : au-delà, choisissez une période plus courte (sans dates, la page commence

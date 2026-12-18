@@ -693,7 +693,7 @@ a payment first) says « reste plus élevé que sur la facture » on the page, t
 Excel file; the totals keep today's figure. Such a row also says « prix modifié » only when the
 invoice's own comparison with its sales (`InvoiceView.differences`) says a P.B changed
 (`UnpaidRow.price_changed`): the documents read the lines and sales of those invoices alone
-(four queries when there is one, none otherwise); the home page and the chat show no flag and
+(three queries when there is one, none otherwise; « four » until G5); the home page and the chat show no flag and
 skip it (`unpaid_invoices(details=False)`). A row whose provisional lines were left out says
 how many.
 

@@ -14,6 +14,7 @@
     <a class="btn" href="/client-accounts/unnamed">{{ _("Dettes sans nom") }} ({{ found.unnamed.sales | length }})</a>
     <a class="btn" href="/client-accounts/waiting">{{ _("À approuver") }} ({{ approvals }})</a>
     <a class="btn" href="/client-invoices">{{ _("Factures") }}</a>
+    <a class="btn" href="/client-reports/unpaid">{{ _("Factures impayées") }}</a>
   </div>
   <form class="form" method="post" action="/client-accounts/search" role="search">
     {% include "_csrf.html" %}

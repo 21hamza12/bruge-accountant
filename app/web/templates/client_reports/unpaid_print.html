@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+{% from "client_reports/_parts.html" import unpaid_table, apart_table %}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ _("Factures impayées au %(day)s", day=found.today | date_fr) }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="doc-body">
+<p class="doc-tools no-print"><a href="/client-reports/unpaid">{{ _("Retour aux factures impayées") }}</a> · {{ _("Pour imprimer ou enregistrer en PDF : menu du navigateur « Imprimer » (Ctrl+P), format A4.") }}</p>
+<main class="doc">
+  <header class="doc-head">
+    <div class="doc-agency">
+      <p class="doc-agency-name" dir="auto">{{ block.name }}</p>
+      {% if block.name_ar %}<p class="doc-agency-name doc-ar" lang="ar" dir="rtl">{{ block.name_ar }}</p>{% endif %}
+    </div>
+    <div class="doc-title">
+      <h1 id="doc-title">{{ _("FACTURES IMPAYÉES") }}</h1>
+      <dl class="doc-kv">
+        <dt>{{ _("Au") }}</dt><dd>{{ found.today | date_fr }}</dd>
+        <dt>{{ _("Factures") }}</dt><dd class="num">{{ found.rows | length }}</dd>
+        <dt>{{ _("Échues") }}</dt><dd class="num">{{ found.overdue }}</dd>
+      </dl>
+    </div>
+  </header>
+  <p class="doc-note">{{ _("Montants en MRU. « Reste aujourd'hui » : ce que le compte du client doit encore sur les ventes de la facture, ce qui a été payé depuis déduit.") }}</p>
+  {% if found.groups %}
+  {{ unpaid_table(found, "doc-title") }}
+  <dl class="doc-totals">
+    <dt class="doc-due">{{ _("Reste dû aujourd'hui") }}</dt><dd class="num doc-due">{{ found.remaining | money_fr }} MRU</dd>
+  </dl>
+  {% else %}
+  <p class="doc-note">{{ _("Aucune facture impayée.") }}</p>
+  {% endif %}
+  {% if found.apart %}
+  <section class="doc-apart" aria-labelledby="doc-apart-title">
+    <h2 id="doc-apart-title">{{ _("À annuler par un avoir (hors totaux, ne pas relancer)") }}</h2>
+    {{ apart_table(found, labels, "doc-apart-title") }}
+  </section>
+  {% endif %}
+</main>
+</body>
+</html>

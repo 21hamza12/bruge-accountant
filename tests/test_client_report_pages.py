@@ -5,15 +5,21 @@ or style, fixed numbers of statements. Every name is invented."""
 
 from __future__ import annotations
 
+import html
+import io
 import re
 
+import openpyxl
+
+from app.formatting import NARROW_NBSP
 from app.sales import TicketInput
-from tests.client_support import P1, P3, sale_data
+from tests.client_support import P1, P2, P3, sale_data
 from tests.page_support import Env
 from tests.test_client_account_pages import accountant, client_named, form_of, me, text
 from tests.test_client_invoice_pages import _change, create
 from tests.test_client_pages import env, hidden, store  # noqa: F401
-from tests.web_support import csrf_for
+from tests.test_query_counts import statements
+from tests.web_support import audit_events, csrf_for
 
 __all__ = ["env"]
 
@@ -69,3 +75,141 @@ def test_a_ticket_already_invoiced_warns_on_the_new_invoice_page(env: Env) -> No
         data["confirm_duplicate"] = "1"
         done = c.post(f"/client-invoices/clients/{gamma}", data=data, follow_redirects=False)
         assert done.status_code == 303 and done.headers["location"].endswith("fait=facture")
+
+
+# --- part 2: « Factures impayées » ----------------------------------------------------------------
+
+
+def _workbook(body: bytes) -> list[list[object]]:
+    sheet = openpyxl.load_workbook(io.BytesIO(body)).active
+    assert sheet is not None
+    return [[c.value for c in row] for row in sheet.iter_rows()]
+
+
+def _bare(body: str, *, printed: bool = False) -> None:
+    """No inline style, no cost, no profit; a printable page has no script at all."""
+    assert 'style="' not in body and "<style" not in body
+    assert "<script" not in body or not printed
+    assert "21368" not in body and f"21{NARROW_NBSP}368" not in body  # the cost
+    assert "Profit" not in body and "Marge" not in body
+
+
+def test_the_unpaid_invoices_are_shown_printed_and_exported(env: Env) -> None:
+    store(env, sale_data("=HYPERLINK(1)", P1, pb="10000"), sale_data("محمد سالم", P2, pb="5000"))
+    with accountant(env) as c:
+        c.get("/clients")
+        formula, arabic = client_named(env, "=HYPERLINK(1)"), client_named(env, "محمد سالم")
+        create(c, formula)
+        create(c, arabic)
+        listing = c.get("/client-invoices")
+        assert "/client-reports/unpaid" in listing.text
+        shown = c.get("/client-reports/unpaid")
+        assert shown.status_code == 200 and shown.headers["cache-control"] == "no-store"
+        page = text(shown)
+        assert "Factures impayées" in page and f"15{NARROW_NBSP}000" in page
+        assert 'dir="auto">محمد سالم' in shown.text
+        _bare(shown.text)
+        printed = c.get("/client-reports/unpaid/print")
+        assert printed.status_code == 200 and printed.headers["cache-control"] == "no-store"
+        assert '<link rel="stylesheet" href="/static/app.css">' in printed.text
+        assert "FACTURES IMPAYÉES" in text(printed) and 'dir="auto">محمد سالم' in printed.text
+        _bare(printed.text, printed=True)
+        sheet = c.get("/client-reports/unpaid.xlsx")
+        assert sheet.status_code == 200 and sheet.headers["cache-control"] == "no-store"
+        assert re.fullmatch(
+            r'attachment; filename="factures-impayees-\d{4}-\d{2}-\d{2}\.xlsx"',
+            sheet.headers["content-disposition"],
+        )
+        cells = [v for row in _workbook(sheet.content) for v in row if v is not None]
+        assert "'=HYPERLINK(1)" in cells and "=HYPERLINK(1)" not in cells
+        assert "محمد سالم" in cells and 21368 not in cells
+        for link in re.findall(r'href="([^"]+)"', shown.text + printed.text):
+            assert "HYPERLINK" not in link and P1 not in link and "محمد" not in link
+    [event] = audit_events(env.db.owner_url, env.seeded.agency_a, "client_report_downloaded")
+    assert event.details == {"report": "unpaid", "day": event.details["day"]}
+
+
+# --- part 2: « Situation de client » --------------------------------------------------------------
+
+
+def test_the_situation_closes_on_the_accounts_balance(env: Env) -> None:
+    store(env, sale_data("Delta Un", P1, pb="10000"), sale_data("Delta Un", P1, pb="3000"))
+    with accountant(env) as c:
+        c.get("/clients")
+        delta = client_named(env, "Delta Un")
+        form = form_of(c, f"/client-accounts/{delta}/payments/new")
+        who = me(c.get(f"/client-accounts/{delta}/payments/new").text)
+        data = {**form, "amount": "4500", "method": "cash", "received_by": who}
+        c.post(f"/client-accounts/{delta}/payments", data=data)
+        account = text(c.get(f"/client-accounts/{delta}"))
+        assert f"Le client doit 8{NARROW_NBSP}500" in account
+        assert f"/client-reports/clients/{delta}/situation" in account
+        shown = c.get(f"/client-reports/clients/{delta}/situation")
+        assert shown.status_code == 200 and shown.headers["cache-control"] == "no-store"
+        page = text(shown)
+        assert f"Le client doit 8{NARROW_NBSP}500 MRU" in page and "Paiement reçu" in page
+        _bare(shown.text)
+        query = re.search(r"situation/print\?(du=[0-9-]+&amp;au=[0-9-]+)", shown.text)
+        assert query is not None
+        printed = c.get(f"/client-reports/clients/{delta}/situation/print?" + html.unescape(
+            query.group(1)
+        ))
+        assert printed.status_code == 200 and "SITUATION DE CLIENT" in text(printed)
+        assert 'dir="auto">Delta Un' in printed.text and "8\u202f500" in printed.text
+        _bare(printed.text, printed=True)
+        sheet = c.get(f"/client-reports/clients/{delta}/situation.xlsx")
+        assert sheet.status_code == 200
+        assert re.fullmatch(
+            r'attachment; filename="situation-CU\d{4}-\d+-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.xlsx"',
+            sheet.headers["content-disposition"],
+        )
+        rows = _workbook(sheet.content)
+        closing = next(r for r in rows if r[1] == "Solde à la fin de la période")
+        assert closing[6] == 8500
+        bad = c.get(f"/client-reports/clients/{delta}/situation?du=2026-13-01")
+        assert bad.status_code == 400 and "dates valides" in text(bad)
+        upside = c.get(f"/client-reports/clients/{delta}/situation?du=2026-10-10&au=2026-10-01")
+        assert upside.status_code == 400 and "avant de commencer" in text(upside)
+
+
+def test_an_agent_gets_a_403_and_another_agency_a_404(env: Env) -> None:
+    store(env, sale_data("Tau Un", P1))
+    with env.manager_a() as m:
+        m.get("/clients")
+        tau = client_named(env, "Tau Un")
+        create(m, tau)
+        assert m.get("/client-reports/unpaid").status_code == 200
+    paths = [
+        "/client-reports/unpaid",
+        "/client-reports/unpaid/print",
+        "/client-reports/unpaid.xlsx",
+        f"/client-reports/clients/{tau}/situation",
+        f"/client-reports/clients/{tau}/situation/print",
+        f"/client-reports/clients/{tau}/situation.xlsx",
+    ]
+    with env.staff_a() as s:
+        assert "/client-reports" not in s.get("/").text
+        assert [s.get(p).status_code for p in paths] == [403] * len(paths)
+    with env.manager_b() as b:
+        assert [b.get(p).status_code for p in paths[3:]] == [404] * 3
+        assert "Tau Un" not in text(b.get("/client-reports/unpaid"))
+
+
+def test_the_documents_send_a_constant_number_of_statements(env: Env) -> None:
+    store(env, sale_data("Phi Un", P1, pb="1000"), sale_data("Chi Un", P2, pb="2000"))
+    with env.manager_a() as c:
+        c.get("/clients")
+        phi = client_named(env, "Phi Un")
+        create(c, phi)
+        paths = [
+            "/client-reports/unpaid",
+            "/client-reports/unpaid/print",
+            f"/client-reports/clients/{phi}/situation",
+        ]
+        few = {p: len(statements(env, c, p)) for p in paths}
+        store(env, *(sale_data("Phi Un", P1, pb="500") for _ in range(3)))
+        store(env, *(sale_data(f"Nom {n}", pb="700") for n in range(3)))
+        c.get("/clients")
+        for name in ["Phi Un", "Chi Un", "Nom 0", "Nom 1"]:
+            create(c, client_named(env, name))
+        assert {p: len(statements(env, c, p)) for p in paths} == few

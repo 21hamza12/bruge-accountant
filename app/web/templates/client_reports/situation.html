@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "client_reports/_parts.html" import situation_table, balance_words, invoices_list %}
+{% block title %}{{ _("Situation de client") }}{% endblock %}
+{% block heading %}{{ found.client.name }}{% endblock %}
+{% block content %}
+{% set s = found.situation %}
+<p><a class="card-link card-link-back" href="/client-accounts/{{ found.client.id }}">{{ _("Retour au compte") }}</a></p>
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="situation-title">
+  <h2 class="card-title" id="situation-title">{{ _("Situation de %(name)s", name=found.client.name) }} (<span class="num">{{ found.client.code }}</span>)</h2>
+  <p class="help">{{ _("Chaque vente, paiement, remboursement et annulation de la période, avec le solde après chaque ligne. Le solde est celui du compte du client à la même date : aujourd'hui, celui de la page du compte.") }}</p>
+  <form class="form" method="get" action="/client-reports/clients/{{ found.client.id }}/situation">
+    <div class="field">
+      <label for="du">{{ _("Du") }}</label>
+      <input id="du" name="du" type="date" value="{{ s.start.isoformat() }}" max="{{ today.isoformat() }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="field">
+      <label for="au">{{ _("Au") }}</label>
+      <input id="au" name="au" type="date" value="{{ s.end.isoformat() }}" max="{{ today.isoformat() }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" type="submit">{{ _("Afficher la période") }}</button>
+      <a class="btn" href="/client-reports/clients/{{ found.client.id }}/situation/print?{{ query }}">{{ _("Version à imprimer (A4)") }}</a>
+      <a class="btn" href="/client-reports/clients/{{ found.client.id }}/situation.xlsx?{{ query }}">{{ _("Télécharger (Excel)") }}</a>
+    </div>
+  </form>
+  <dl class="kv">
+    <dt>{{ _("Période") }}</dt><dd>{{ _("du %(start)s au %(end)s", start=s.start | date_fr, end=s.end | date_fr) }}</dd>
+    <dt>{{ _("Solde au début") }}</dt><dd class="num">{{ balance_words(s.opening) }}</dd>
+    <dt>{{ _("Solde à la fin") }}</dt><dd class="num"><strong>{{ balance_words(s.closing) }}</strong></dd>
+  </dl>
+  {{ situation_table(found, lines, "situation-title", link=true) }}
+  {% if found.to_correct %}<p class="help">{{ ngettext("%(num)d vente contient un billet annulé : elle ne compte pas tant que son prix n'est pas corrigé (voir le compte).", "%(num)d ventes contiennent un billet annulé : elles ne comptent pas tant que leur prix n'est pas corrigé (voir le compte).", found.to_correct | length) }}</p>{% endif %}
+</section>
+{% if found.invoices %}
+<section class="card" aria-labelledby="situation-invoices-title">
+  <h2 class="card-title" id="situation-invoices-title">{{ _("Factures en cours") }}</h2>
+  {{ invoices_list(found, labels, today, link=true) }}
+</section>
+{% endif %}
+{% endblock %}

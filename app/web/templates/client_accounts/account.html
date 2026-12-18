@@ -23,6 +23,7 @@
     <a class="btn btn-primary" href="/client-accounts/{{ acc.client.id }}/payments/new">{{ _("Enregistrer un paiement") }}</a>
     <a class="btn" href="/client-accounts/{{ acc.client.id }}/refunds/new">{{ _("Rembourser") }}</a>
     <a class="btn" href="/client-invoices/clients/{{ acc.client.id }}/new">{{ _("Créer une facture") }}</a>
+    <a class="btn" href="/client-reports/clients/{{ acc.client.id }}/situation">{{ _("Situation de client") }}</a>
   </div>
 </section>
 {% if invoices %}

@@ -98,6 +98,8 @@ CLIENT_INVOICE_ISSUED = "client_invoice_issued"
 CLIENT_CREDIT_NOTE_REQUESTED = "client_credit_note_requested"
 CLIENT_CREDIT_NOTE_DECIDED = "client_credit_note_decided"
 CLIENT_CREDIT_NOTE_ISSUED = "client_credit_note_issued"
+# Client documents (phase G4): which one, the client's id and the dates, never a name.
+CLIENT_REPORT_DOWNLOADED = "client_report_downloaded"
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

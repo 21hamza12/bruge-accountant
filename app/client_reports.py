@@ -38,7 +38,21 @@ from app import client_accounts as ca
 from app import client_invoices as ci
 from app.client_accounts import STATE_COUNTED, ClientAccountError
 from app.client_ledger import KIND_SALE, AccountTotals, PaymentItem
-from app.client_situation import Entries, PaymentEntry, SaleEntry, Situation, first_day, situation
+from app.client_situation import (
+    MOVE_AT_COUNTER,
+    MOVE_CANCELLATION,
+    MOVE_COUNTER_DEBT,
+    MOVE_PAYMENT,
+    MOVE_REFUND,
+    MOVE_SALE,
+    Entries,
+    Movement,
+    PaymentEntry,
+    SaleEntry,
+    Situation,
+    first_day,
+    situation,
+)
 from app.clock import utc_now
 from app.formatting import date_fr
 from app.models import CLIENT_DATE_FLOOR, Client, ClientInvoice, User
@@ -273,8 +287,59 @@ def period_text(s: Situation) -> str:
     return f"du {date_fr(s.start)} au {date_fr(s.end)}"
 
 
+MOVE_LABELS = {
+    MOVE_SALE: "Vente",
+    MOVE_AT_COUNTER: "Payé au comptoir le jour de la vente",
+    MOVE_COUNTER_DEBT: "Rendu au comptoir au-delà de ce que la vente permet",
+    MOVE_REFUND: "Remboursement (crédit rendu au client)",
+    MOVE_PAYMENT: "Paiement reçu",
+    MOVE_CANCELLATION: "Annulation du paiement",
+}
+NOTE_PROVISIONAL = "provisoire : vente en attente de vérification"
+NOTE_SAID_PAID = "Dite payée au comptoir : enregistrez le paiement reçu"
+
+
+@dataclass(frozen=True)
+class StatementLine:
+    """One line of « Situation de client » as the page, the print and the Excel show it. The
+    ``reference`` of a payment is its number, its method and what the person typed."""
+
+    move: Movement
+    label: str
+    reference: str
+    tickets: tuple[tuple[str, str], ...]  # (ticket number, passenger) of a sale's line
+    sale_id: int | None
+    notes: tuple[str, ...]
+
+
+def statement_lines(found: SituationPage) -> list[StatementLine]:
+    out: list[StatementLine] = []
+    for m in found.situation.movements:
+        notes = (*((NOTE_PROVISIONAL,) if m.provisional else ()),
+                 *((NOTE_SAID_PAID,) if m.said_paid else ()))  # fmt: skip
+        reference = ""
+        tickets: tuple[tuple[str, str], ...] = ()
+        sale_id: int | None = None
+        if m.kind in (MOVE_SALE, MOVE_AT_COUNTER, MOVE_COUNTER_DEBT):
+            sale = found.sale(m.ref)
+            tickets = () if sale is None else sale.tickets
+            sale_id = m.ref
+        elif m.kind in (MOVE_PAYMENT, MOVE_CANCELLATION):
+            p = found.payments.get(m.ref)
+            if p is not None:
+                method = ca.METHOD_LABELS.get(p.row.method, p.row.method)
+                reference = " · ".join(x for x in (p.row.number, method, p.row.reference) if x)
+        elif m.kind == MOVE_REFUND:
+            r = found.refunds.get(m.ref)
+            if r is not None:
+                reference = ca.METHOD_LABELS.get(r.row.method, r.row.method)
+        out.append(StatementLine(m, MOVE_LABELS[m.kind], reference, tickets, sale_id, notes))
+    return out
+
+
 __all__ = [
     "SituationPage",
+    "StatementLine",
     "UnpaidGroup",
     "UnpaidList",
     "UnpaidRow",
@@ -282,5 +347,6 @@ __all__ = [
     "entries_of",
     "period",
     "period_text",
+    "statement_lines",
     "unpaid_invoices",
 ]

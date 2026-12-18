@@ -251,6 +251,9 @@ def test_the_reminder_reads_a_fixed_number_of_statements(office: Office) -> None
         ]
         for s in more:
             invoice(office, cid, s)
+        # as before the first count: one uncounted read, so the statements a new transaction
+        # opens with on Postgres (the tenant bound again after the commit) are not counted
+        rem.prepare_reminder(office.db, office.accountant, cid, today=TODAY)
         seen.clear()
         rem.prepare_reminder(office.db, office.accountant, cid, today=TODAY)
         assert len(seen) == few

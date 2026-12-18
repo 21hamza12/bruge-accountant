@@ -2310,6 +2310,7 @@ class ClientRefund(Base):
         CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
         CheckConstraint("NOT at_counter OR sale_id IS NOT NULL", name="counter_names_a_sale"),
         CheckConstraint("NOT beyond_limit OR at_counter", name="beyond_limit_at_counter"),
+        CheckConstraint("NOT (beyond_limit AND needs_approval)", name="beyond_limit_by_manager"),
         CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
         CheckConstraint(f"refunded_on >= '{CLIENT_DATE_FLOOR}'", name="refunded_on_floor"),
         Index("ix_client_refunds_agency_client", "agency_id", "client_id"),
@@ -2423,6 +2424,12 @@ class ClientAccountDecision(Base):
         ),
         CheckConstraint("(refund_id IS NULL) <> (cancellation_id IS NULL)", name="one_item"),
         CheckConstraint(_in_list("decision", CLIENT_DECISIONS), name="decision"),
+        CheckConstraint(
+            f"note IS NULL OR length(trim(note)) >= {MIN_REASON_LENGTH}", name="note_length"
+        ),
+        CheckConstraint(
+            f"decision <> '{DECISION_REJECT}' OR note IS NOT NULL", name="reject_has_note"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigIntType, primary_key=True)

@@ -16,7 +16,7 @@
   {% if acc.counter_sales %}
   <div class="card" role="note" aria-labelledby="history-title">
     <h3 class="card-title" id="history-title">{{ _("Historique des prix des ventes payées au comptoir") }}</h3>
-    <p class="help">{{ _("Vérifiez qu'un prix plus haut n'était pas une faute de frappe corrigée ensuite : l'argent rendu doit avoir vraiment été reçu.") }}</p>
+    <p class="help">{{ _("Seul le prix resté en fin de journée compte : un prix corrigé le même jour est une faute de frappe, la caisse n'a pas été comptée dessus. Vérifiez aussi qu'un prix plus haut d'un autre jour n'était pas une faute : l'argent rendu doit avoir vraiment été reçu.") }}</p>
     <ul class="list-plain">
     {% for sale in acc.counter_sales %}<li><a href="/sales/{{ sale.sale_id }}">{{ _("Vente du %(day)s", day=sale.day | date_fr) }}</a>{% if sale.voided %} ({{ _("annulée") }}){% endif %}{{ price_history(sale.history, payments) }}</li>{% endfor %}
     </ul>
@@ -31,7 +31,7 @@
         <option value="">{{ _("Le crédit du compte") }}</option>
         {% for sale in acc.counter_sales %}<option value="{{ sale.sale_id }}"{% if form.sale == sale.sale_id | string %} selected{% endif %}>{% if sale.voided %}{{ _("Vente annulée du %(day)s, payée au comptoir (peut encore être rendu : %(room)s)", day=sale.day | date_fr, room=acc.counter_room(sale) | money_fr) }}{% else %}{{ _("Vente payée au comptoir du %(day)s (P.B %(pb)s, peut encore être rendu : %(room)s)", day=sale.day | date_fr, pb=sale.pb | money_fr, room=acc.counter_room(sale) | money_fr) }}{% endif %}</option>{% endfor %}
       </select>
-      <p class="help">{{ _("Pour une vente payée au comptoir, on rend au plus son plus haut P.B moins son P.B actuel : corrigez d'abord le P.B de la vente (billets annulés), puis rendez la différence. Une vente annulée, ou dont tous les billets sont annulés, ne garde rien. L'argent rendu ne change pas le solde. Une vente qui a été à crédit n'est pas dans cette liste : rendez le crédit du compte.") }}</p>
+      <p class="help">{{ _("Pour une vente payée au comptoir, on rend au plus son plus haut P.B moins son P.B actuel : corrigez d'abord le P.B de la vente (billets annulés), puis rendez la différence. Une vente annulée, ou dont tous les billets sont annulés, ne garde rien. L'argent rendu ne change pas le solde. Une vente qui a été à crédit n'est pas dans cette liste : rendez le crédit du compte. Si la vente change ensuite et ne justifie plus l'argent rendu, le client le doit.") }}</p>
     </div>
     <div class="field">
       <label for="amount">{{ _("Montant (MRU)") }}</label>

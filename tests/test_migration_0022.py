@@ -238,7 +238,7 @@ def test_the_payment_checks(office: Office, bad: dict[str, Any]) -> None:
 
 
 def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
-    _sale, client = _linked(office)
+    sale_id, client = _linked(office)
     pay = _payment(office, client)
     office.db.add(pay)
     office.db.commit()
@@ -278,6 +278,9 @@ def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
         {"refund_id": None},  # one item exactly
         {"refund_id": refund.id, "cancellation_id": cancel.id},
         {"cancellation_id": cancel.id, "decision": "confirm"},
+        {"cancellation_id": cancel.id, "decision": "reject"},  # a rejection says why
+        {"cancellation_id": cancel.id, "decision": "reject", "note": "  non "},
+        {"cancellation_id": cancel.id, "note": "ok"},
     ):
         office.db.add(
             ClientAccountDecision(
@@ -307,6 +310,16 @@ def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
         )
     )  # fmt: skip
     with pytest.raises(IntegrityError):  # beyond the limit only at the counter
+        office.db.commit()
+    office.db.rollback()
+    office.db.add(
+        ClientRefund(
+            agency_id=office.agency_id, client_id=client, refunded_on=NOW.date(), amount=10,
+            method="cash", reason="au-delà", needs_approval=True, beyond_limit=True,
+            at_counter=True, sale_id=sale_id, created_by_user_id=office.accountant.id,
+        )
+    )  # fmt: skip
+    with pytest.raises(IntegrityError):  # beyond the limit only by the manager, at once
         office.db.commit()
     office.db.rollback()
 

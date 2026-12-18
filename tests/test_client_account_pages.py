@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import re
+from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -216,11 +217,11 @@ def test_the_search_is_a_post_and_the_list_sends_a_constant_number_of_statements
             assert "Nom" not in link and "Zeta" not in link
 
 
-def _edit(env: Env, sale_id: int, data: SaleInput) -> None:
+def _edit(env: Env, sale_id: int, data: SaleInput, at: datetime = T0) -> None:
     with owner_session(env.db.owner_url) as s:
         rebind_tenant(s, env.seeded.agency_a)
         user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
-        sales.edit_sale(s, user, sale_id, data, "corrigé pour le test", now=T0)
+        sales.edit_sale(s, user, sale_id, data, "corrigé pour le test", now=at)
         s.commit()
 
 
@@ -274,7 +275,10 @@ def test_the_refund_form_and_the_approvals_show_the_price_history(env: Env) -> N
     with accountant(env) as c:
         c.get("/clients")
         lam = client_named(env, "Lambda Un")
-        _edit(env, sale, sale_data("Lambda Un", P1, pb="600", payment_method="cash"))
+        # the next day: 650, corrected to 600 the same day (a typo: it does not count)
+        next_day = T0 + timedelta(days=1)
+        _edit(env, sale, sale_data("Lambda Un", P1, pb="650", payment_method="cash"), next_day)
+        _edit(env, sale, sale_data("Lambda Un", P1, pb="600", payment_method="cash"), next_day)
         with owner_session(env.db.owner_url) as s:
             rebind_tenant(s, env.seeded.agency_a)
             user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
@@ -288,6 +292,10 @@ def test_the_refund_form_and_the_approvals_show_the_price_history(env: Env) -> N
         shown = text(form)
         assert "Historique des prix" in shown
         assert f"P.B 1{NARROW_NBSP}000 MRU, Espèces" in shown and "P.B 600 MRU, Espèces" in shown
+        marked = '<span class="pill pill-neutral">corrigé le même jour : ne compte pas</span>'
+        assert f"P.B 650 MRU, Espèces {marked}" in shown
+        assert shown.count("corrigé le même jour : ne compte pas") == 1
+        assert "peut encore être rendu : 400" in shown
         assert 'name="beyond_limit"' not in form.text  # the manager's alone
         back = {
             **form_of(c, f"/client-accounts/{lam}/refunds/new"),

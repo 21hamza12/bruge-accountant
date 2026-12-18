@@ -32,7 +32,7 @@ def office(db_url: str) -> Any:
     migrate(db_url)
     engine = make_engine(db_url)
     with make_session_factory(engine)() as s:
-        yield Office(s)
+        yield Office(s, apart=True)  # each edit a day later: every price stood at a day's end
     engine.dispose()
 
 

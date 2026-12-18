@@ -17,10 +17,12 @@ on this database (it never reads them).
   accountant entered it.
 * ``client_payment_cancellations``: append-only; a payment recorded by mistake, with a reason.
 * ``client_account_decisions``: append-only; the manager's one decision on a refund or a
-  cancellation (exactly one of the two, unique per item).
+  cancellation (exactly one of the two, unique per item); a rejection has a note (5 characters
+  at least, like every note). That the decider is not the author of the item is checked by
+  the service only: a CHECK cannot read the other table, and a trigger is not worth it.
 
-``beyond_limit`` (on a refund at the counter): the manager confirmed going beyond the sale's
-counter limit, up to the sum of its price rises.
+``beyond_limit`` (on a refund at the counter, never one that waits for approval): the manager
+confirmed going beyond the sale's counter limit, up to the sum of its price rises.
 
 No row of these tables is ever deleted, and the append-only ones are never updated: triggers on
 both databases (plpgsql functions pin their ``search_path``), on top of the missing UPDATE and
@@ -285,6 +287,7 @@ def _create_refunds() -> None:
         _check(t, "reason_length", f"length(trim(reason)) >= {MIN_REASON}"),
         _check(t, "counter_names_a_sale", "NOT at_counter OR sale_id IS NOT NULL"),
         _check(t, "beyond_limit_at_counter", "NOT beyond_limit OR at_counter"),
+        _check(t, "beyond_limit_by_manager", "NOT (beyond_limit AND needs_approval)"),
         _key_check(t),
         _agency_fk(t),
         _fk("fk_client_refunds_agency_client", "client_id", "clients"),
@@ -333,6 +336,8 @@ def _create_decisions() -> None:
         _stamp("created_at"),
         _check(t, "one_item", "(refund_id IS NULL) <> (cancellation_id IS NULL)"),
         _check(t, "decision", f"decision IN ({DECISION_VALUES})"),
+        _check(t, "note_length", f"note IS NULL OR length(trim(note)) >= {MIN_REASON}"),
+        _check(t, "reject_has_note", "decision <> 'reject' OR note IS NOT NULL"),
         _agency_fk(t),
         _fk("fk_client_account_decisions_agency_refund", "refund_id", REFUNDS),
         _fk("fk_client_account_decisions_agency_cancellation", "cancellation_id", CANCELLATIONS),

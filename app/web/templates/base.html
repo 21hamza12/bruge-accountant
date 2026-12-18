@@ -65,6 +65,11 @@
         <a class="nav-link" href="/days"{% if shell.active == "days" %} aria-current="page"{% endif %}>
           <span class="nav-label">{{ icon("stats") }}{{ _("Journées") }}</span>
         </a>
+        {% if shell.can_see_sales_report %}
+        <a class="nav-link" href="/sales-report"{% if shell.active == "sales_report" %} aria-current="page"{% endif %}>
+          <span class="nav-label">{{ icon("trend") }}{{ _("Bilan des ventes") }}</span>
+        </a>
+        {% endif %}
         <a class="nav-link" href="/uploads"{% if shell.active == "uploads" %} aria-current="page"{% endif %}>
           <span class="nav-label">{{ icon("upload") }}{{ _("Rapports") }}</span>
         </a>

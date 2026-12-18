@@ -187,7 +187,7 @@ client). Ce que doit un client n'est jamais saisi : l'application le calcule à 
 ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
 
 - **Comptes clients** : les clients qui doivent quelque chose, qui ont un crédit, une vente à
-  corriger ou une demande en attente. Le plus ancien impayé d'abord, avec son âge en jours.
+  corriger, une vente payée au comptoir à vérifier ou une demande en attente. Le plus ancien impayé d'abord, avec son âge en jours.
   Recherche par nom, téléphone ou code.
 - **Le compte d'un client** : ses ventes (P.B, payé, reste dû), ses paiements (numéro
   `RG<aamm>-<numéro>`, et sur quelles ventes chacun est allé), ses remboursements et le solde.
@@ -206,16 +206,38 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   ira aux autres ventes de l'ancien ou restera en crédit chez lui).
 - **Rembourser** : un motif est obligatoire. Deux cas :
   - **le crédit du client** : au plus le crédit, moins les remboursements qui attendent le
-    gérant. Rien tant qu'une de ses ventes a un **prix à corriger** (corrigez-le d'abord : le
-    message dit laquelle). Si une partie du crédit vient d'une vente à crédit déjà payée puis
-    passée en espèces, annulée ou passée en vente partenaire, le compte l'affiche sur le
-    paiement concerné : vérifiez que l'argent est vraiment à rendre ; seul le gérant peut alors
-    le rendre, en cochant la confirmation.
-  - **une vente payée au comptoir** : corrigez d'abord son P.B (billets annulés), puis rendez la
-    différence. On rend au plus le plus haut P.B payé au comptoir moins le P.B actuel, moins ce
-    qui a déjà été rendu ou attend le gérant ; le formulaire affiche ce qui reste. Cela ne change
-    pas le solde. Si le P.B remonte ensuite, ou si la vente passe à « Crédit », ce qui a été
-    rendu en trop redevient dû par le client. Rien pour une vente à crédit, annulée ou passée en vente partenaire.
+    gérant. Si une de ses ventes a un **prix à corriger**, la part du crédit que cette vente
+    pourrait encore prendre (au plus son P.B) reste bloquée jusqu'à la correction ; le reste
+    peut être rendu (le message dit laquelle et combien). Si une partie du crédit vient d'une
+    vente à crédit déjà payée puis passée en espèces, annulée ou passée en vente partenaire, le
+    compte l'affiche sur le paiement concerné : vérifiez que l'argent est vraiment à rendre ;
+    seul le gérant peut alors le rendre, en cochant la confirmation. Ce qu'il a rendu ainsi ne
+    redemande plus de confirmation.
+  - **une vente payée au comptoir** : on rend au plus ce que la vente a dit avoir reçu au
+    comptoir (son plus haut P.B payé au comptoir), moins ce qu'elle garde, moins ce qui a déjà
+    été rendu ou attend le gérant ; le formulaire affiche ce qui reste. Cela ne change pas le
+    solde. Ce qu'elle garde : son P.B actuel (corrigez donc d'abord le P.B quand un billet est
+    annulé, puis rendez la différence) ; **rien** si tous ses billets sont annulés ou si elle a
+    été **annulée** : tout peut alors être rendu. Une vente annulée payée au comptoir reste
+    visible sur le compte, dans **Ventes annulées payées au comptoir**, tant qu'il reste quelque
+    chose à rendre ou que quelque chose a été rendu. Rien pour une vente à crédit (sauf si vous
+    avez répondu que son argent a été reçu au comptoir) ni pour une vente passée en vente
+    partenaire.
+- **Ventes payées au comptoir à vérifier** : l'application ne sait pas quel argent a vraiment
+  été reçu au comptoir ; elle sait seulement ce que la vente disait à chaque moment. Quand
+  l'historique d'une vente se contredit, elle l'affiche sur le compte (et « Comptes clients »
+  le signale), avec les montants, sans inventer de dette : la vente compte comme elle est
+  maintenant, ce qui a été rendu n'est pas dû, et elle est provisoire (pas de relance). Deux
+  cas :
+  - une vente **passée à « Crédit »** alors qu'elle avait été payée au comptoir : répondez
+    **L'argent a été reçu au comptoir** (il compte comme payé sur la vente, moins ce qui a été
+    rendu) ou **Rien n'a été reçu au comptoir** (le P.B est dû, et ce qui a été rendu aussi) ;
+  - une vente payée au comptoir dont le **P.B est remonté** après un remboursement au
+    comptoir : **Le nouveau prix a été payé au comptoir** (rien de plus n'est dû) ou **La
+    différence est due**.
+  Chaque bouton dit ce qui resterait dû. La comptable ou le gérant répond ; la réponse est
+  enregistrée à son nom et compte tout de suite. Une nouvelle réponse remplace la précédente.
+  Si la vente change encore (autre P.B, autre remboursement), la question revient.
 - **Annuler ce paiement** : pour un paiement enregistré par erreur, avec un motif. Le paiement
   n'est ni modifié ni effacé ; il est marqué annulé. Si son argent a déjà été rendu au client, la
   page dit combien le client devra une fois l'annulation comptée.
@@ -228,4 +250,5 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   sans téléphone). Rattachez-les au bon client et leur dette passe sur son compte.
 - **Prix à corriger** : une vente directe qui contient un billet annulé ne compte pas dans le
   solde tant que son P.B n'est pas corrigé (modifiez la vente, retirez le billet annulé), qu'elle
-  soit à crédit ou payée au comptoir ; « Comptes clients » la compte aussi.
+  soit à crédit ou payée au comptoir ; « Comptes clients » la compte aussi. Si tous ses billets
+  sont annulés, l'argent payé au comptoir peut être rendu sans attendre (puis annulez la vente).

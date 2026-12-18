@@ -16,7 +16,10 @@
 on the price that stood at the end of the day. So the limit and the manager's cap below read
 the sale's direct versions reduced to the last one of each day (``standing``,
 ``SaleItem.till``); a version corrected the same day is a typo and does not count (the price
-history on the forms marks it). Whether a sale is a credit sale reads every version.
+history on the forms marks it). A cancellation is not a typo: a version voided or holding a
+cancelled ticket never lowers what its day received (it only says what the sale keeps now), so
+the price of a day is that of its last version still a live sale; a day with none adds
+nothing. Whether a sale is a credit sale reads every version.
 
 **What is owed** (positive = the client owes the agency): every counted sale at its P.B; an
 **opening line** (G5: the old software's unpaid invoices on the switch-over day), owed like the
@@ -101,8 +104,9 @@ class SaleItem:
     voided: bool = False  # for ``counter_room`` only: a voided sale is on no account
     # (P.B, on « Crédit ») of each earlier version while it was direct, oldest first
     before: tuple[tuple[Decimal, bool], ...] = ()
-    # the P.B of the earlier direct versions that stood at the end of their day (``standing``),
-    # oldest first; None: every earlier version of ``before`` (each saved on its own day)
+    # the P.B of the earlier direct versions that stood at the end of their day (``standing``:
+    # the last one of the day still a live sale), oldest first; None: every earlier version of
+    # ``before`` (each saved on its own day, each a live sale)
     till_before: tuple[Decimal, ...] | None = None
     # the cash given back at the counter on it, counted (not waiting, not rejected), whatever
     # client it was entered on
@@ -113,11 +117,16 @@ class SaleItem:
         return (*self.before, (self.pb, self.on_credit))
 
     @property
+    def live(self) -> bool:
+        """Its current version is still a live sale: not voided, no cancelled ticket."""
+        return not self.voided and not self.to_correct
+
+    @property
     def till(self) -> tuple[Decimal, ...]:
-        """The P.B the till was counted on, oldest first: the last direct version of each day,
-        the current one last."""
+        """The P.B the till was counted on, oldest first: the last direct version of each day
+        still a live sale, the current one last if it is one (it is the last of its day)."""
         earlier = [pb for pb, _c in self.before] if self.till_before is None else self.till_before
-        return (*earlier, self.pb)
+        return (*earlier, self.pb) if self.live else tuple(earlier)
 
     @property
     def credit_sale(self) -> bool:
@@ -135,16 +144,14 @@ class SaleItem:
 
     @property
     def highest(self) -> Decimal:
-        """The highest P.B of the till."""
-        return max(self.till)
+        """The highest P.B of the till (nothing if no version was ever a live sale)."""
+        return max(self.till, default=ZERO)
 
     @property
     def rises(self) -> Decimal:
         """The first P.B of the till plus every later increase: the most it can ever have been
         paid at the counter."""
-        prices = self.till
-        ups = (max(ZERO, b - a) for a, b in zip(prices, prices[1:], strict=False))
-        return prices[0] + sum(ups, ZERO)
+        return _rises(self.till)
 
     @property
     def keeps(self) -> Decimal:
@@ -175,8 +182,10 @@ class SaleItem:
             return ZERO
         if self.credit_sale:
             return self.pb + self.counter_given
-        # corrected to a P.B of at most this one, it allows at least ``rises - pb``
-        return max(ZERO, self.counter_given - (self.rises - self.pb))
+        # corrected to a P.B of at most this one, at worst the same day as the last price of
+        # its till (which it then replaces), it allows at least this much
+        least = max(ZERO, _rises((*self.till[:-1], self.pb)) - self.pb)
+        return max(ZERO, self.counter_given - least)
 
 
 @dataclass(frozen=True)
@@ -326,10 +335,19 @@ def _check_sale(sale: SaleItem) -> None:
         raise ValueError("what was given back at the counter cannot be negative")
 
 
-def standing(days: Sequence[date]) -> tuple[bool, ...]:
-    """For versions saved on ``days`` (oldest first): True for the last one of each day, the
-    price that stood when the till was counted; False for one corrected the same day."""
-    return tuple(i + 1 == len(days) or days[i + 1] != d for i, d in enumerate(days))
+def _rises(prices: Sequence[Decimal]) -> Decimal:
+    ups = (max(ZERO, b - a) for a, b in zip(prices, prices[1:], strict=False))
+    return (prices[0] if prices else ZERO) + sum(ups, ZERO)
+
+
+def standing(days: Sequence[date], gone: Sequence[bool] | None = None) -> tuple[bool, ...]:
+    """For versions saved on ``days`` (oldest first): True for the last one of each day that is
+    not ``gone`` (voided, or holding a cancelled ticket; none when ``gone`` is None), the price
+    that stood when the till was counted. False for one corrected the same day (a typo), and for
+    every version gone: a cancellation never lowers what its day received."""
+    skip = [False] * len(days) if gone is None else list(gone)
+    last = {d: i for i, (d, out) in enumerate(zip(days, skip, strict=True)) if not out}
+    return tuple(last.get(d) == i for i, d in enumerate(days))
 
 
 def counter_room(sale: SaleItem, given_back: Decimal, *, beyond: bool = False) -> Decimal:

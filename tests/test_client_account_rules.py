@@ -862,3 +862,99 @@ def test_q7_the_price_that_stood_at_the_end_of_each_day_counts(office: Office) -
     refused(office, "cette vente : 400 MRU", cid, "401", who=office.manager, sale_id=a)
     refund(office, cid, "400", who=office.manager, sale_id=a)
     assert account(office, cid).balance == D("300.00")
+
+
+# --- 13. a cancellation is not a typo: it never lowers what a day received ---------------------
+
+
+def test_q8_a_ticket_cancelled_at_pb_0_the_same_day_gives_its_cash_back(office: Office) -> None:
+    """The common honest case: 1 000 cash, the ticket cancelled and the P.B set to 0 the same
+    day. The day received 1 000 (the last version still a live sale): 1 000 may go back, once."""
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash", tickets=(ticket(51),))
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("0", tickets=(ticket(51, "CANX"),)), same_day=True)
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and acc.counter_room(sale) == D(1000)
+    assert [(v.pb, v.counts, v.corrected, v.cancelled) for v in sale.history] == [
+        (D(1000), True, False, False), (D(0), False, False, True),
+    ]  # fmt: skip
+    refused(office, "cette vente : 1.000 MRU", cid, "1001", who=office.manager, sale_id=a)
+    refund(office, cid, "1000", who=office.manager, sale_id=a)
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and acc.counter_room(sale) == 0 and acc.given_back(a) == D(1000)
+    assert acc.balance == 0 and sale.item().counter_owed == 0
+    refused(office, "cette vente : 0 MRU", cid, "1", who=office.manager, sale_id=a)
+
+
+def test_q9_a_cash_sale_voided_the_same_day_gives_its_cash_back(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    sales.void_sale(office.db, office.manager, a, "annulée pour le test", now=NOW)
+    office.db.commit()
+    acc = account(office, cid)
+    voided = acc.voided_sale(a)
+    assert voided is not None and acc.counter_room(voided) == D(1000)
+    assert [(v.counts, v.voided) for v in voided.history] == [(True, False), (False, True)]
+    refund(office, cid, "1000", who=office.manager, sale_id=a)
+    assert account(office, cid).balance == 0
+
+
+def test_q10_one_ticket_of_two_cancelled_and_the_price_halved_the_same_day(
+    office: Office,
+) -> None:
+    a = office.swept(
+        "Alpha Client", P1, pb="1000", payment_method="cash", tickets=(ticket(52), ticket(53))
+    )
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("500", tickets=(ticket(52), ticket(53, "CANX"))), same_day=True)
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and acc.counter_room(sale) == D(500)
+    refused(office, "cette vente : 500 MRU", cid, "501", who=office.manager, sale_id=a)
+
+
+def test_q11_a_typo_corrected_then_the_ticket_cancelled_the_next_day(office: Office) -> None:
+    """100 000 typed, corrected to 1 000 the same day, the ticket cancelled at P.B 0 the next
+    day: the till counted 1 000, so 1 000 may go back, not 100 000, even for the manager."""
+    office.swept("Alpha Client", P1, pb="300")
+    a = office.swept("Alpha Client", P1, pb="100000", payment_method="cash", tickets=(ticket(54),))
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("1000", tickets=(ticket(54),)), same_day=True)
+    office.edit(a, cash("0", tickets=(ticket(54, "CANX"),)))
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and acc.counter_room(sale) == D(1000)
+    assert sale.item().rises == D(1000)
+    refused(
+        office, "Même en le confirmant", cid, "1001", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    refund(office, cid, "1000", who=office.manager, sale_id=a)
+    assert account(office, cid).balance == D("300.00")
+
+
+def test_q12_a_typo_corrected_then_cancelled_all_the_same_day(office: Office) -> None:
+    """100 000 typed, corrected to 1 000, then the ticket cancelled at P.B 0, all the same day:
+    the last live price of the day is 1 000; the typo is still marked, the cancellation is not
+    taken for one."""
+    office.swept("Alpha Client", P1, pb="300")
+    a = office.swept("Alpha Client", P1, pb="100000", payment_method="cash", tickets=(ticket(55),))
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("1000", tickets=(ticket(55),)), same_day=True)
+    office.edit(a, cash("0", tickets=(ticket(55, "CANX"),)), same_day=True)
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and acc.counter_room(sale) == D(1000)
+    assert [(v.pb, v.counts, v.corrected) for v in sale.history] == [
+        (D(100000), False, True), (D(1000), True, False), (D(0), False, False),
+    ]  # fmt: skip
+    refused(
+        office, "Même en le confirmant", cid, "1001", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip

@@ -16,7 +16,7 @@
   {% if acc.counter_sales %}
   <div class="card" role="note" aria-labelledby="history-title">
     <h3 class="card-title" id="history-title">{{ _("Historique des prix des ventes payées au comptoir") }}</h3>
-    <p class="help">{{ _("Seul le prix resté en fin de journée compte : un prix corrigé le même jour est une faute de frappe, la caisse n'a pas été comptée dessus. Vérifiez aussi qu'un prix plus haut d'un autre jour n'était pas une faute : l'argent rendu doit avoir vraiment été reçu.") }}</p>
+    <p class="help">{{ _("Seul le prix resté en fin de journée compte : un prix corrigé le même jour est une faute de frappe, la caisse n'a pas été comptée dessus. Une annulation n'est pas une faute de frappe : un billet annulé ou une vente annulée ne réduit jamais ce que la journée a reçu, c'est le dernier prix de la journée avant l'annulation qui compte. Vérifiez aussi qu'un prix plus haut d'un autre jour n'était pas une faute : l'argent rendu doit avoir vraiment été reçu.") }}</p>
     <ul class="list-plain">
     {% for sale in acc.counter_sales %}<li><a href="/sales/{{ sale.sale_id }}">{{ _("Vente du %(day)s", day=sale.day | date_fr) }}</a>{% if sale.voided %} ({{ _("annulée") }}){% endif %}{{ price_history(sale.history, payments) }}</li>{% endfor %}
     </ul>

@@ -32,7 +32,8 @@ back for it (``at_counter``): with what was given back or waits on that sale on 
 at most its highest P.B minus what it still keeps (``client_ledger.counter_room``); the manager
 alone may go beyond, ticking a confirmation (stored ``beyond_limit``), up to the sum of its
 price rises. Both read only the price that stood at the end of each day (``Version.counts``:
-a price corrected the same day never reached the till). Within what the sale allows, cash
+a price corrected the same day never reached the till; a version voided or holding a cancelled
+ticket never lowers what its day received). Within what the sale allows, cash
 given back moves no balance; **beyond it, it is owed** on the sale's line by its current
 client (``client_ledger.SaleItem.counter_owed``: a ticket restored, a price corrected the same
 day, a sale put on « Crédit » after the cash went back), read per sale whatever client it was
@@ -388,12 +389,21 @@ class Version:
     pb: Decimal
     payment_method: str
     direct: bool
-    # it stood at the end of its day (``client_ledger.standing``); False: changed again the
-    # same day, the till was never counted on it (the limit and the cap leave it out)
+    voided: bool = False  # the version a void writes
+    cancelled: bool = False  # it holds a cancelled ticket
+    # it stood at the end of its day (``client_ledger.standing``: the last of the day neither
+    # voided nor holding a cancelled ticket); False: changed again the same day, the till was
+    # never counted on it, or a cancellation (the limit and the cap leave it out)
     counts: bool = True
-    # it does not count and says something else than the version that stood that day (P.B,
-    # method or kind): the forms mark it « corrigé le même jour : ne compte pas »
+    # not a cancellation, it does not count and says something else than the version that
+    # stood that day (P.B, method or kind): the forms mark it « corrigé le même jour : ne
+    # compte pas »
     corrected: bool = False
+
+    @property
+    def gone(self) -> bool:
+        """A cancellation: it never lowers what its day received (the forms mark it)."""
+        return self.voided or self.cancelled
 
 
 @dataclass(frozen=True)
@@ -537,24 +547,32 @@ def _histories(db: Session, agency_id: int, sale_ids: Any) -> dict[int, tuple[Ve
     """Every version of the sales ``sale_ids`` (a SQL selection), oldest first, each marked
     whether it stood at the end of its day. One query."""
     out: dict[int, list[Version]] = defaultdict(list)
-    for sale_id, number, saved, pb, method, kind in db.execute(
+    for sale_id, number, saved, pb, method, kind, voided, tickets in db.execute(
         select(
             SaleVersion.sale_id, SaleVersion.version_no, SaleVersion.created_at, SaleVersion.pb,
-            SaleVersion.payment_method, SaleVersion.ag_kind,
+            SaleVersion.payment_method, SaleVersion.ag_kind, SaleVersion.voided,
+            SaleVersion.tickets,
         )
         .where(SaleVersion.agency_id == agency_id, SaleVersion.sale_id.in_(sale_ids))
         .order_by(SaleVersion.sale_id, SaleVersion.version_no)
     ):  # fmt: skip
         day = saved.astimezone(UTC).date() if saved.tzinfo is not None else saved.date()
-        out[int(sale_id)].append(Version(number, day, pb, method, kind == AG_DIRECT))
+        cancelled = _is_to_correct(lines_from_json(tickets))
+        out[int(sale_id)].append(
+            Version(number, day, pb, method, kind == AG_DIRECT, bool(voided), cancelled)
+        )
     marked: dict[int, tuple[Version, ...]] = {}
     for sale_id, found in out.items():
-        stood = standing([v.day for v in found])
+        stood = standing([v.day for v in found], [v.gone for v in found])
         last_of = {v.day: v for v, last in zip(found, stood, strict=True) if last}
+        # a version not gone always has one that stood on its day: the last not gone
         marked[sale_id] = tuple(
-            replace(v, counts=last, corrected=not last and _says(v) != _says(last_of[v.day]))
+            replace(
+                v, counts=last,
+                corrected=not last and not v.gone and _says(v) != _says(last_of[v.day]),
+            )
             for v, last in zip(found, stood, strict=True)
-        )
+        )  # fmt: skip
     return marked
 
 

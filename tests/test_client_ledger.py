@@ -157,6 +157,9 @@ def test_only_the_price_that_stood_at_the_end_of_a_day_counts_for_the_till() -> 
     first, second = date(2026, 12, 1), date(2026, 12, 2)
     assert standing([first, first, second, second, second]) == (False, True, False, False, True)
     assert standing([]) == () and standing([first]) == (True,)
+    # a cancellation (voided, or a cancelled ticket) never lowers what its day received
+    assert standing([first, first, second], [False, True, True]) == (True, False, False)
+    assert standing([first, first, first], [False, True, False]) == (False, False, True)
     # 100 000 typed and corrected to 1 000 the same day: the till was counted on 1 000
     typo = SaleItem(C, day(1), D(1000), False, before=((D(100000), False),), till_before=())
     assert typo.till == (D(1000),) and counter_room(typo, D(0), beyond=True) == 0
@@ -204,9 +207,16 @@ def test_what_may_be_given_back_at_the_counter() -> None:
     # its price waits with a live ticket left: it keeps its current P.B
     waits = replace(corrected, to_correct=True)
     assert counter_room(waits, D(0)) == D(4000)
-    # every ticket cancelled, or the sale voided: it keeps nothing
-    assert counter_room(replace(cash, to_correct=True, all_cancelled=True), D(0)) == D(7000)
-    assert counter_room(replace(cash, voided=True), D(2000)) == D(5000)
+    # every ticket cancelled, or the sale voided (a version of its own): it keeps nothing
+    again = history(C, ("7000", False), ("7000", False))
+    assert counter_room(replace(again, to_correct=True, all_cancelled=True), D(0)) == D(7000)
+    assert counter_room(replace(again, voided=True), D(2000)) == D(5000)
+    # a cancellation lowers nothing: cancelled at P.B 0, voided at P.B 0, 7 000 may go back
+    for gone in ({"to_correct": True, "all_cancelled": True}, {"voided": True}):
+        at_zero = replace(history(C, ("7000", False), ("0", False)), **gone)  # type: ignore[arg-type]
+        assert at_zero.till == (D(7000),) and counter_room(at_zero, D(0)) == D(7000)
+    # never a live sale: nothing was received
+    assert counter_room(replace(cash, to_correct=True, all_cancelled=True), D(0)) == 0
     # a credit sale, whatever its method now: nothing at the counter, even for the manager
     for credit in (
         history(C, ("7000", True)),
@@ -482,16 +492,22 @@ def test_property_a_choice_changes_where_money_goes_never_how_much(seed: int) ->
     assert chosen.remaining_total == oldest.remaining_total
 
 
+def _worst(s: SaleItem) -> SaleItem:
+    return replace(s, to_correct=False, all_cancelled=False, till_before=s.till[:-1])
+
+
 @pytest.mark.parametrize("seed", range(300))
 def test_property_a_price_waiting_holds_only_what_its_pb_could_take(seed: int) -> None:
     rng = random.Random(40_000 + seed)  # noqa: S311 - test data, not security
     sales, payments, refunds, openings = _random_account(rng)
     acc = compute_account(sales, payments, refunds, openings=openings)
+    # a counter sale: what it would allow at worst, corrected at its P.B the same day as the
+    # last price of its till (which it then replaces)
     waits = sum(
         (
             s.pb + s.counter_given
             if s.credit_sale
-            else max(D(0), s.counter_given - (s.rises - s.pb))
+            else max(D(0), s.counter_given - _worst(s).allowed)
             for s in sales
             if not s.counted
         ),
@@ -501,11 +517,14 @@ def test_property_a_price_waiting_holds_only_what_its_pb_could_take(seed: int) -
     # whatever price each sale waiting is corrected to (at most its P.B), the credit left is
     # never less than what may be given back now
     fixed = [
-        replace(s, to_correct=False, pb=(s.pb * D(rng.randint(0, 100)) / 100).quantize(D("0.01")))
+        replace(
+            s, to_correct=False, pb=(s.pb * D(rng.randint(0, 100)) / 100).quantize(D("0.01")),
+            till_before=s.till[:-1] if rng.random() < 0.5 else s.till,  # the same day, or not
+        )
         if s.to_correct
         else s
         for s in sales
-    ]
+    ]  # fmt: skip
     after = compute_account(fixed, payments, refunds, openings=openings)
     assert after.credit >= refundable_credit(acc, D(0))
 
@@ -521,6 +540,7 @@ class _Sale:
     sale_id: int
     versions: list[tuple[Decimal, bool]]
     days: list[int]  # the day each version was saved
+    gone: list[bool]  # each version voided or holding a cancelled ticket
     to_correct: bool = False
     all_cancelled: bool = False
     voided: bool = False
@@ -529,13 +549,18 @@ class _Sale:
 
     def item(self) -> SaleItem:
         *before, (pb, on_credit) = self.versions
-        stood = standing([day(n) for n in self.days])[:-1]
+        stood = standing([day(n) for n in self.days], self.gone)[:-1]
         return SaleItem(
             self.sale_id, day(1), pb, on_credit, to_correct=self.to_correct,
             all_cancelled=self.all_cancelled, voided=self.voided, before=tuple(before),
             till_before=tuple(p for (p, _c), last in zip(before, stood, strict=True) if last),
             counter_given=self.given,
         )  # fmt: skip
+
+    def edit(self, rng: random.Random, pb: Decimal, on_credit: bool, n: int) -> None:
+        self.versions.append((pb, on_credit))
+        self.days.append(self.days[-1] if rng.random() < 0.3 else n)  # sometimes the same day
+        self.gone.append(self.voided or self.to_correct)
 
 
 @dataclass
@@ -619,18 +644,21 @@ def _step(w: _World, n: int) -> None:
     live = [s for s in w.sales.values() if not s.voided]
     what = rng.random()
     if what < 0.15 or not w.sales:
-        w.sales[n] = _Sale(n, [(rng.choice(PRICES), rng.random() < 0.4)], [n])
+        w.sales[n] = _Sale(n, [(rng.choice(PRICES), rng.random() < 0.4)], [n], [False])
     elif what < 0.40 and live:
         s = rng.choice(live)
         on_credit = s.versions[-1][1] if rng.random() < 0.8 else not s.versions[-1][1]
-        s.versions.append((rng.choice(PRICES), on_credit))
-        s.days.append(s.days[-1] if rng.random() < 0.3 else n)  # sometimes the same day
+        s.edit(rng, rng.choice(PRICES), on_credit, n)
     elif what < 0.45 and live:
-        s = rng.choice(live)
+        s = rng.choice(live)  # a ticket cancelled or restored: a version, its P.B sometimes 0
         s.to_correct = not s.to_correct
         s.all_cancelled = s.to_correct and rng.random() < 0.5
+        pb = D(0) if s.all_cancelled and rng.random() < 0.5 else s.versions[-1][0]
+        s.edit(rng, pb, s.versions[-1][1], n)
     elif what < 0.50 and live:
-        rng.choice(live).voided = True
+        s = rng.choice(live)
+        s.voided = True
+        s.edit(rng, s.versions[-1][0], s.versions[-1][1], n)
     elif what < 0.62:
         amount = rng.choice(PRICES[1:])
         chosen = (rng.choice(live).sale_id,) if live and rng.random() < 0.3 else ()
@@ -664,9 +692,10 @@ def _step(w: _World, n: int) -> None:
 def test_property_no_more_money_leaves_than_payments_and_what_counter_sales_lost(
     seed: int,
 ) -> None:
-    """Random histories of versions (price and method changes, cancelled tickets, voids),
-    payments and their cancellations, refunds asked by the accountant or the manager (the
-    manager sometimes beyond the limit), approvals and rejections, each refund accepted only by
+    """Random histories of versions (price and method changes, cancelled tickets, voids, each
+    a version, sometimes the same day, a cancellation sometimes at P.B 0), payments and their
+    cancellations, refunds asked by the accountant or the manager (the manager sometimes
+    beyond the limit), approvals and rejections, each refund accepted only by
     the rules (``counter_room``, ``refundable_credit``, checked again on approval). The moment
     money leaves, all of it was the client's; at the end, everything given back never exceeds
     the payments recorded plus what the counter sales lost in price; a credit sale is never

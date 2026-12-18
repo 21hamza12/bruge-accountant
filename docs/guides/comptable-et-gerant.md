@@ -227,7 +227,12 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
     la différence) ; **rien** si tous ses billets sont annulés ou si elle a été **annulée** :
     tout peut alors être rendu. Seul compte le prix resté **en fin de journée** : un prix
     corrigé le même jour est une faute de frappe, la caisse n'a pas été comptée dessus (100 000
-    saisi puis corrigé à 1 000 le même jour : rien ne peut être rendu). Une vente annulée payée
+    saisi puis corrigé à 1 000 le même jour : rien ne peut être rendu). Une annulation n'est
+    pas une faute de frappe : un billet annulé ou une vente annulée ne réduit jamais ce que la
+    journée a reçu (1 000 en espèces, le billet annulé et le P.B mis à 0 le même jour : 1 000
+    peut être rendu). Gardez donc le billet annulé sur la vente jusqu'au remboursement : un
+    billet supprimé et un P.B baissé le même jour ressemblent à une faute de frappe, et la
+    somme ne pourrait plus être rendue. Une vente annulée payée
     au comptoir reste visible sur le compte,
     dans **Ventes annulées payées au comptoir**, tant qu'il reste quelque chose à rendre ou que
     quelque chose a été rendu. **Rien au comptoir pour une vente à crédit** (rendez le crédit du

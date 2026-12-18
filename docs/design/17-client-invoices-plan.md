@@ -66,7 +66,12 @@ would seem to owe nothing.
 - **Only the price that stood at the end of a day counts** for the limit and the manager's cap
   (review 4): the till is counted on it. A price corrected the same day is a typo and never
   justifies cash (100 000 typed, corrected to 1 000 the same day: nothing goes back); the price
-  history marks it « corrigé le même jour : ne compte pas ».
+  history marks it « corrigé le même jour : ne compte pas ». A cancellation is not a typo: the
+  price of a day is that of its last version still a live sale (active, no cancelled ticket),
+  so a version voided or holding a cancelled ticket never lowers what its day received (1 000
+  cash, the ticket cancelled at P.B 0 the same day: 1 000 goes back); it only says what the
+  sale keeps now. A day with no such version adds nothing. The history marks those versions
+  « billet annulé » or « vente annulée » : « ne réduit pas ce que la journée a reçu ».
 - **Cash given back beyond what the sale allows is owed** (review 4, one rule, the arithmetic of
   the limit): for each sale, the counted cash given back on it at the counter (on any client)
   minus what the sale allows now is owed by its current client, on the sale's line. A counter
@@ -392,14 +397,22 @@ and only the price that stood at the end of a day counts for the limit.
     recorded on the client it belonged to.
   - **never at the counter on a credit sale**, whatever its method now: its money is only ever
     the recorded payments, so it can only come back from the credit.
-  - **The till: the last version of each day** (`client_ledger.standing`, `SaleItem.till`,
-    `Version.counts`). The limit and the cap read the sale's direct versions reduced to the
-    last one of each day (the UTC day the version was saved, as the app computes days
-    elsewhere): a price changed again the same day never reached the till. Whether a sale is a
-    credit sale still reads every version. The price history on the refund form and « À
-    approuver » keeps every version and marks « corrigé le même jour : ne compte pas » those
-    that do not count and say something else than the one that stood that day
-    (`Version.corrected`: an unchanged version, such as the one a void writes, is not marked).
+  - **The till: the last version of each day still a live sale** (`client_ledger.standing`,
+    `SaleItem.till`, `SaleItem.live`, `Version.counts`). The limit, the cap, the counter debt
+    and the credit held for a price waiting read the sale's direct versions reduced to the last
+    one of each day (the UTC day the version was saved, as the app computes days elsewhere)
+    that is neither voided nor holding a cancelled ticket (`Version.gone`): a price changed
+    again the same day never reached the till, and a cancellation never lowers what its day
+    received; the current version is in the till only if it is live, and a day whose versions
+    are all cancellations adds nothing (a sale never live received nothing). A partner version
+    is not a cancellation: it still ends its day as a correction does (as before). A waiting
+    counter sale holds credit as if corrected at its P.B the same day as the last price of its
+    till (`SaleItem.could_take`). Whether a sale is a credit sale still reads every version.
+    The price history on the refund form and « À approuver » keeps every version and marks
+    « corrigé le même jour : ne compte pas » those that do not count, are not a cancellation,
+    and say something else than the one that stood that day (`Version.corrected`); a
+    cancellation is marked « vente annulée » or « billet annulé » : « ne réduit pas ce que la
+    journée a reçu ».
   - **Cash given back beyond what the sale allows now is owed** (`SaleItem.counter_owed`,
     `Line.counter_owed`, in the line's « Reste dû »): `max(0, given - allowed)`, `given` the
     counted cash given back at the counter on the sale on any client (`SaleRow.counter_given`,

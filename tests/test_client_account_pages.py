@@ -295,6 +295,10 @@ def test_the_refund_form_and_the_approvals_show_the_price_history(env: Env) -> N
         marked = '<span class="pill pill-neutral">corrigé le même jour : ne compte pas</span>'
         assert f"P.B 650 MRU, Espèces {marked}" in shown
         assert shown.count("corrigé le même jour : ne compte pas") == 1
+        # the version the void wrote is a cancellation, not a typo: the 700 of that day stands
+        void = "vente annulée : ne réduit pas ce que la journée a reçu"
+        assert f'P.B 700 MRU, Espèces <span class="pill pill-neutral">{void}</span>' in shown
+        assert shown.count(void) == 1
         assert "peut encore être rendu : 400" in shown
         assert 'name="beyond_limit"' not in form.text  # the manager's alone
         back = {

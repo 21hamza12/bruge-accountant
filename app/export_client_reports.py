@@ -22,6 +22,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.client_reports import (
+    RECOMPUTED_NOTE,
+    TO_CHECK,
     SituationPage,
     UnpaidList,
     UnpaidRow,
@@ -160,7 +162,8 @@ def build_unpaid_xlsx(found: UnpaidList, *, agency_name: str, currency: str) -> 
 
 def build_situation_xlsx(found: SituationPage, *, agency_name: str, currency: str) -> bytes:
     """« Situation de client »: the balance before, every line with the running balance, the
-    balance after, then the client's live invoices."""
+    balance after, then the client's live invoices. A document the client may receive: a
+    provisional sale shows « vente à vérifier », not its tickets (``statement_lines``)."""
     wb, ws = _new("Situation")
     s = found.situation
     client = found.client
@@ -168,19 +171,22 @@ def build_situation_xlsx(found: SituationPage, *, agency_name: str, currency: st
     _text(ws, 2, 1, SITUATION_TITLE, bold=True)
     _text(ws, 3, 1, f"{client.name} ({client.code})")
     _text(ws, 4, 1, f"Période {period_text(s)} · montants en {currency}")
+    _text(ws, 5, 1, RECOMPUTED_NOTE)
     _head(ws, 6, SITUATION_COLUMNS)
     ws.freeze_panes = "A7"
     _text(ws, 7, 2, "Solde au début de la période", bold=True)
     _money(ws, 7, 7, s.opening, bold=True)
     row = 7
-    for line in statement_lines(found):
+    for line in statement_lines(found, for_client=True):
         row += 1
         m = line.move
         _date(ws, row, 1, m.day)
         _text(ws, row, 2, line.label)
         if line.reference:
             _text(ws, row, 3, line.reference)
-        if line.tickets:
+        if line.to_check:
+            _text(ws, row, 4, TO_CHECK)
+        elif line.tickets:
             _text(ws, row, 4, ", ".join(f"{d} {p}".strip() for d, p in line.tickets))
         if m.debit:
             _money(ws, row, 5, m.debit)

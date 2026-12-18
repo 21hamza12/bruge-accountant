@@ -10,7 +10,9 @@ import io
 import re
 
 import openpyxl
+import pytest
 
+from app import client_reports as cr
 from app.formatting import NARROW_NBSP
 from app.sales import TicketInput
 from tests.client_support import P1, P2, P3, sale_data
@@ -170,6 +172,31 @@ def test_the_situation_closes_on_the_accounts_balance(env: Env) -> None:
         assert bad.status_code == 400 and "dates valides" in text(bad)
         upside = c.get(f"/client-reports/clients/{delta}/situation?du=2026-10-10&au=2026-10-01")
         assert upside.status_code == 400 and "avant de commencer" in text(upside)
+
+
+def test_a_period_before_the_floor_or_too_long_is_a_400_everywhere(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store(env, sale_data("Kappa Un", P1, pb="1000"), sale_data("Kappa Un", P1, pb="2000"))
+    with accountant(env) as c:
+        c.get("/clients")
+        kappa = client_named(env, "Kappa Un")
+        base = f"/client-reports/clients/{kappa}/situation"
+        today = c.get(base).text
+        assert "recalculées à partir des ventes telles qu" in html.unescape(today)
+        for query in ("au=2019-12-31", "du=2019-01-01&au=2019-06-01", "au=0001-01-01"):
+            for path in (base, f"{base}/print", f"{base}.xlsx"):
+                got = c.get(f"{path}?{query}")
+                assert got.status_code == 400, (path, query)
+                assert "avant de commencer" in text(got)
+        monkeypatch.setattr(cr, "MAX_LINES", 1)
+        for path in (base, f"{base}/print", f"{base}.xlsx"):
+            got = c.get(f"{path}?du=2020-01-01")
+            assert got.status_code == 400 and "période plus courte" in text(got), path
+            assert "Ce compte a plus de 2" in text(got)  # the default period, narrowed
+        printed = c.get(f"{base}/print")
+        assert printed.status_code == 200
+        assert "recalculées à partir des ventes telles qu" in html.unescape(printed.text)
 
 
 def test_an_agent_gets_a_403_and_another_agency_a_404(env: Env) -> None:

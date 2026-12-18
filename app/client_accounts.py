@@ -450,8 +450,8 @@ class SaleRow:
     # group's) it was entered on
     counter_days: tuple[date, ...] = ()
     counter_clients: tuple[int, ...] = ()
-    # the same refunds as (day, amount), in date order (G4: « Situation de client » dates the
-    # counter debt they open)
+    # the same refunds as (the day each counted, amount), in date order (G4: « Situation de
+    # client » dates the counter debt they open on the manager's approval when one was needed)
     counter_refunds: tuple[tuple[date, Decimal], ...] = ()
     # it has a client, and its current version names another name or phone than the one its
     # link was settled for: kept by a live invoice or a ticked payment (the sweep leaves a
@@ -513,6 +513,26 @@ class Refund:
     @property
     def state(self) -> str:
         return _state(self.row.needs_approval, self.decision)
+
+    @property
+    def counted_on(self) -> date | None:
+        """The day it counted (G4): the manager's approval when it needed one, else its own day;
+        None while it does not count."""
+        if self.state != STATE_COUNTED:
+            return None
+        return counted_day(self.row.refunded_on, self.decision)
+
+
+def counted_day(day: date, decision: ClientAccountDecision | None) -> date:
+    """The day money given back counted: its own ``day``, or the day of the manager's decision
+    when it needed one (in UTC, as a cancellation's), never before its own day."""
+    if decision is None:
+        return day
+    return max(day, _utc_day(decision.created_at))
+
+
+def _utc_day(moment: datetime) -> date:
+    return moment.astimezone(UTC).date() if moment.tzinfo is not None else moment.date()
 
 
 def _state(needs_approval: bool, decision: ClientAccountDecision | None) -> str:
@@ -838,10 +858,11 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     # entered on: the whole agency's refunds are read already, a group's need one query more.
     if members is None:
         counter = [
-            (r.row.sale_id, r.row.amount, r.state, r.row.refunded_on, r.owner)
+            (r.row.sale_id, r.row.amount, r.state, r.row.refunded_on, r.owner,
+             counted_day(r.row.refunded_on, r.decision))
             for r in loaded.refunds
             if r.row.at_counter
-        ]
+        ]  # fmt: skip
     else:
         ids = {s.sale_id for s in (*loaded.sales, *loaded.voided)}
         counter = _counter_refunds(db, agency_id, ids)
@@ -850,18 +871,20 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     return loaded
 
 
-CounterRefund = tuple[int | None, Decimal, str, date, int]  # sale, amount, state, day, client
+# sale, amount, state, day, client, the day it counted (the manager's approval when needed)
+CounterRefund = tuple[int | None, Decimal, str, date, int, date]
 
 
 def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> list[SaleRow]:
     """``sales`` with the cash given back at the counter on each (``(sale id, amount, state,
-    day, client)`` of every counter refund on them, whatever client it was entered on)."""
+    day, client, day counted)`` of every counter refund on them, whatever client it was
+    entered on)."""
     given: dict[int, Decimal] = defaultdict(lambda: ZERO)
     asked: dict[int, Decimal] = defaultdict(lambda: ZERO)
     days: dict[int, list[date]] = defaultdict(list)
     whose: dict[int, list[int]] = defaultdict(list)
     amounts: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
-    for sale_id, amount, state, day, client in refunds:
+    for sale_id, amount, state, day, client, counted_on in refunds:
         if sale_id is None or state == STATE_REJECTED:
             continue
         asked[sale_id] += amount
@@ -869,7 +892,7 @@ def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> lis
             given[sale_id] += amount
             days[sale_id].append(day)
             whose[sale_id].append(client)
-            amounts[sale_id].append((day, amount))
+            amounts[sale_id].append((counted_on, amount))
     return [
         replace(
             s, counter_given=given[s.sale_id], counter_asked=asked[s.sale_id],
@@ -884,8 +907,9 @@ def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> lis
 
 
 def _counter_refunds(db: Session, agency_id: int, sale_ids: Collection[int]) -> list[CounterRefund]:
-    """``(sale id, amount, state, day, client)`` of every counter refund on ``sale_ids``, on
-    any client of the agency (the client's group). One query (none without a sale)."""
+    """``(sale id, amount, state, day, client, day counted)`` of every counter refund on
+    ``sale_ids``, on any client of the agency (the client's group). One query (none without a
+    sale)."""
     if not sale_ids:
         return []
     taker = aliased(Client)
@@ -893,6 +917,7 @@ def _counter_refunds(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
         select(
             ClientRefund.sale_id, ClientRefund.amount, ClientRefund.needs_approval,
             ClientAccountDecision.decision, ClientRefund.refunded_on, root_id(taker),
+            ClientAccountDecision.created_at,
         )
         .join(
             taker,
@@ -912,12 +937,13 @@ def _counter_refunds(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
         )
     )  # fmt: skip
     out: list[CounterRefund] = []
-    for sale_id, amount, needs_approval, decision, day, client in rows:
+    for sale_id, amount, needs_approval, decision, day, client, decided_at in rows:
         if not needs_approval or decision == DECISION_APPROVE:
             state = STATE_COUNTED
         else:
             state = STATE_PENDING if decision is None else STATE_REJECTED
-        out.append((sale_id, amount, state, day, int(client)))
+        counted_on = day if decided_at is None else max(day, _utc_day(decided_at))
+        out.append((sale_id, amount, state, day, int(client), counted_on))
     return out
 
 

@@ -203,7 +203,7 @@ def situation_print(
         "client_reports/situation_print.html",
         headers=NO_STORE,
         found=found,
-        lines=cr.statement_lines(found),
+        lines=cr.statement_lines(found, for_client=True),
         labels=ci.STATUS_LABELS,
         query=_query(found),
         block=ci._agency_block(db, auth.user.agency_id),

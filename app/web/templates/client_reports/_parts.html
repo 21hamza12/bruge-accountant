@@ -72,7 +72,7 @@
       <tr>
         <td>{{ m.day | date_fr }}</td>
         <td>{% if link and line.sale_id %}<a href="/sales/{{ line.sale_id }}">{{ _(line.label) }}</a>{% else %}{{ _(line.label) }}{% endif %}{% if line.reference %} <span class="muted" dir="auto">{{ line.reference }}</span>{% endif %}{% for note in line.notes %} <span class="pill pill-amber">{{ _(note) }}</span>{% endfor %}</td>
-        <td>{% for doc, pax in line.tickets %}<span class="num">{{ doc }}</span> <span dir="auto">{{ pax }}</span>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+        <td>{% if line.to_check %}{{ _("vente à vérifier") }}{% else %}{% for doc, pax in line.tickets %}<span class="num">{{ doc }}</span> <span dir="auto">{{ pax }}</span>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
         <td class="num">{% if m.debit %}{{ m.debit | money_fr }}{% endif %}</td>
         <td class="num">{% if m.credit %}{{ m.credit | money_fr }}{% endif %}</td>
         <td class="num">{{ m.balance | money_fr }}</td>

@@ -4,26 +4,32 @@ figures; every name is invented."""
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import html
+import io
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import openpyxl
 import pytest
 
 from app import client_accounts as ca
 from app import client_alerts, clients, sales
 from app import client_invoices as ci
 from app import client_reports as cr
+from app import export_client_reports as export
 from app.client_accounts import AccountForbidden, ClientAccountError
 from app.client_ledger import KIND_SALE, AccountTotals, Line
 from app.client_situation import (
     MOVE_CANCELLATION,
     MOVE_PAYMENT,
     MOVE_REFUND,
+    MOVE_SALE,
     balance_at,
     situation,
 )
 from app.models import ClientInvoice
+from app.web.templating import render
 from tests.client_support import NOW, P1, P2, TODAY, Office, sale_data
 from tests.test_client_invoices import credit, invoice, key, office, pay, ticket
 
@@ -125,6 +131,111 @@ def test_a_period_in_the_future_or_upside_down_is_refused(office: Office) -> Non
         cr.client_situation(
             office.db, office.accountant, cid, start=dec(10), end=dec(9), today=TODAY
         )
+
+
+def at(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 9, 0, tzinfo=UTC)
+
+
+def test_a_refund_approved_later_is_dated_on_the_approval(office: Office) -> None:
+    """The accountant gives 500 back from the credit on 5 Dec, the manager approves on 12 Dec:
+    the statement of 1 to 10 Dec is the same printed before and after; the line is of 12 Dec.
+    Cash given back at the counter is dated the same way."""
+    s1 = sell_on(office, dec(1), "Alpha Client", P1, "1000", 41)
+    cash = sell_on(office, dec(1), "Alpha Client", P1, "3000", 42, payment_method="cash")
+    cid = _owner(office, s1)
+    paid_on(office, cid, "3000", dec(2))
+    office.edit(cash, credit("2800", ticket(42), payment_method="cash"))  # 200 may go back
+    asked = ca.request_refund(
+        office.db, office.accountant, cid, amount="500", method="cash", reason="trop payé ici",
+        request_key=key(), refunded_on=dec(5).isoformat(), now=at(dec(5)),
+    )  # fmt: skip
+    counter = ca.request_refund(
+        office.db, office.accountant, cid, amount="200", method="cash", reason="rendu au client",
+        request_key=key(), refunded_on=dec(5).isoformat(), sale_id=cash, now=at(dec(5)),
+    )  # fmt: skip
+    office.db.commit()
+    closed = {"start": dec(1), "end": dec(10)}
+    before = cr.client_situation(office.db, office.accountant, cid, **closed, today=dec(10))
+    for item in (asked, counter):
+        ca.decide(
+            office.db, office.manager, decision="approve", refund_id=item.row.id, now=at(dec(12))
+        )
+    office.db.commit()
+    after = cr.client_situation(office.db, office.accountant, cid, **closed, today=TODAY)
+    assert before.situation == after.situation and after.situation.closing == D(-2000)
+    acc = ca.get_account(office.db, office.accountant, cid)
+    assert acc.sale(cash).counter_refunds == ((dec(12), D(200)),)  # type: ignore[union-attr]
+    whole = cr.client_situation(office.db, office.accountant, cid, today=TODAY).situation
+    [refund] = [m for m in whole.movements if m.kind == MOVE_REFUND]
+    assert refund.day == dec(12) and whole.closing == acc.balance == D(-1500)
+    entries = cr.entries_of(acc)
+    assert balance_at(entries, dec(11)) == D(-2000) and balance_at(entries, dec(12)) == D(-1500)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(None, date(2019, 12, 31)), (date(2019, 1, 1), date(2019, 6, 1)), (None, date(1, 1, 1))],
+)
+def test_a_period_before_the_floor_is_the_french_refusal(
+    office: Office, start: date | None, end: date
+) -> None:
+    sale = office.swept("Alpha Client", P1)
+    cid = office.client_of(sale).id  # type: ignore[union-attr]
+    with pytest.raises(ClientAccountError, match="avant de commencer"):
+        cr.client_situation(office.db, office.accountant, cid, start=start, end=end, today=TODAY)
+
+
+def test_a_statement_is_capped_and_the_default_period_narrowed(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At most ``MAX_LINES`` lines (2 000): a period asked with more is refused in French; the
+    default period then starts late enough to hold them, and says so."""
+    assert cr.MAX_LINES == 2000
+    monkeypatch.setattr(cr, "MAX_LINES", 3)
+    sold = [sell_on(office, dec(n), "Alpha Client", P1, "1000", 50 + n) for n in range(1, 6)]
+    cid = _owner(office, sold[0])
+    with pytest.raises(ClientAccountError, match="période plus courte"):
+        cr.client_situation(office.db, office.accountant, cid, start=dec(1), today=TODAY)
+    found = cr.client_situation(office.db, office.accountant, cid, today=TODAY)
+    s = found.situation
+    assert found.narrowed and (s.start, len(s.movements)) == (dec(3), 3)
+    assert s.opening == D(2000) and s.closing == D(5000)
+    assert not cr.client_situation(
+        office.db, office.accountant, cid, start=dec(4), today=TODAY
+    ).narrowed
+
+
+def test_a_provisional_sale_shows_no_ticket_on_what_the_client_receives(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(61, pax="SYNTH/ONE"),))
+    b = office.swept("Alpha Client", P1, pb="5000", tickets=(ticket(62, pax="SYNTH/TWO"),))
+    cid = _owner(office, a)
+    seen = office.link(b).sale_version
+    clients.detach_sale(office.db, office.manager, b, seen_version=seen, seen_client=cid, now=NOW)
+    office.db.commit()
+    found = cr.client_situation(office.db, office.accountant, cid, today=TODAY)
+    assert found.situation.closing == D(15000)
+    screen = {x.sale_id: x for x in cr.statement_lines(found) if x.move.kind == MOVE_SALE}
+    assert screen[b].tickets and cr.NOTE_PROVISIONAL in screen[b].notes and not screen[b].to_check
+    printed = {
+        x.sale_id: x for x in cr.statement_lines(found, for_client=True) if x.move.kind == MOVE_SALE
+    }
+    assert printed[b].to_check and printed[b].tickets == () and printed[b].move.debit == D(5000)
+    assert printed[a].tickets == screen[a].tickets and not printed[a].to_check
+    page = render(
+        "client_reports/situation_print.html", found=found,
+        lines=cr.statement_lines(found, for_client=True), labels=ci.STATUS_LABELS, query="",
+        block=ci._agency_block(office.db, office.agency_id),
+    )  # fmt: skip
+    assert "SYNTH/TWO" not in page and ticket(62).doc_number not in page
+    assert "vente à vérifier" in page and "SYNTH/ONE" in page
+    book = export.build_situation_xlsx(found, agency_name="Agence Test", currency="MRU")
+    sheet = openpyxl.load_workbook(io.BytesIO(book)).active
+    assert sheet is not None
+    cells = [c.value for row in sheet.iter_rows() for c in row if c.value is not None]
+    assert not any("SYNTH/TWO" in str(v) or ticket(62).doc_number in str(v) for v in cells)
+    assert "vente à vérifier" in cells and any("SYNTH/ONE" in str(v) for v in cells)
+    assert cr.RECOMPUTED_NOTE in cells and cr.RECOMPUTED_NOTE in html.unescape(page)
 
 
 def test_an_agent_gets_neither_document(office: Office) -> None:

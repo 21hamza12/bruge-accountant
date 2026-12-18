@@ -33,7 +33,7 @@
     <p class="doc-client-name" dir="auto">{{ found.client.name }}</p>
     <p>{{ _("Code client : %(code)s", code=found.client.code) }}{% if found.client.phone %} · {{ _("Tél. : %(phone)s", phone=found.client.phone) }}{% endif %}</p>
   </section>
-  <p class="doc-note">{{ _("Montants en MRU. Débit : ce qui s'ajoute à ce que doit le client ; crédit : ce qu'il a payé.") }}</p>
+  <p class="doc-note">{{ _("Montants en MRU. Débit : ce qui s'ajoute à ce que doit le client ; crédit : ce qu'il a payé.") }} {{ _("Les périodes passées sont recalculées à partir des ventes telles qu'elles sont aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les périodes d'avant.") }}</p>
   {{ situation_table(found, lines, "doc-title") }}
   <dl class="doc-totals">
     <dt class="doc-due">{{ _("Solde au %(day)s", day=s.end | date_fr) }}</dt><dd class="num doc-due">{{ balance_words(s.closing) }}</dd>

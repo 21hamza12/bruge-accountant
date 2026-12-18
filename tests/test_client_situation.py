@@ -21,6 +21,7 @@ from app.client_situation import (
     MOVE_SALE,
     Entries,
     PaymentEntry,
+    RefundEntry,
     SaleEntry,
     as_of,
     balance_at,
@@ -69,7 +70,7 @@ def test_a_hand_checked_statement() -> None:
     entries = Entries(
         sales=(credit(1, 0, "10000"), counter_sale(2, 1, "3000"), credit(3, 11, "2000")),
         payments=(payment(10, 4, "4000", cancelled=7), payment(11, 8, "6000")),
-        refunds=(RefundItem(20, day(9), D(500)),),
+        refunds=(RefundEntry(RefundItem(20, day(9), D(500))),),
     )
     s = situation(entries, day(4), day(9))
     assert s.opening == D(10000)
@@ -85,7 +86,8 @@ def test_a_hand_checked_statement() -> None:
     assert [m.kind for m in whole.movements[:3]] == [MOVE_SALE, MOVE_SALE, MOVE_AT_COUNTER]
     sales = [e.item for e in entries.sales]
     pays = [p.item for p in entries.payments]
-    assert whole.closing == compute_account(sales, pays, entries.refunds).balance
+    refunds = [r.item for r in entries.refunds]
+    assert whole.closing == compute_account(sales, pays, refunds).balance
 
 
 def test_cash_given_back_beyond_what_a_credit_sale_allows_is_a_line_on_its_day() -> None:
@@ -124,6 +126,36 @@ def test_a_sale_waiting_for_its_price_is_no_line_and_flags_travel() -> None:
     assert situation(entries, day(0), day(5)).closing == D(1200)
 
 
+def test_a_refund_counts_on_the_day_it_counted_as_a_cancellation_does() -> None:
+    """Credit sale 1 000 (1 Nov), 3 000 paid (2 Nov), 500 given back from the credit on 3 Nov
+    that the manager approves on 7 Nov. Printed before the approval or after it, the statement
+    of 1 to 5 Nov is the same; the refund is a line of 7 Nov."""
+    sales = (credit(1, 0, "1000"),)
+    pays = (payment(10, 1, "3000"),)
+    before = Entries(sales, pays, (RefundEntry(RefundItem(20, day(2), D(500), counted=False)),))
+    after = Entries(sales, pays, (RefundEntry(RefundItem(20, day(2), D(500)), day(6)),))
+    closed = [situation(e, day(0), day(4)) for e in (before, after)]
+    assert closed[0] == closed[1] and closed[1].closing == D(-2000)
+    assert [(m.kind, m.day) for m in movements(after)][-1] == (MOVE_REFUND, day(6))
+    assert balance_at(after, day(5)) == D(-2000) and balance_at(after, day(6)) == D(-1500)
+    assert situation(after, day(0), day(9)).closing == D(-1500)
+
+
+def test_cash_given_back_from_the_credit_comes_after_a_payment_of_the_same_day() -> None:
+    """A payment and a refund from the credit of the same day: the running balance never shows
+    a debt the client did not have."""
+    entries = Entries(
+        sales=(),
+        payments=(payment(10, 1, "1000"),),
+        refunds=(RefundEntry(RefundItem(5, day(1), D(400))),),
+    )
+    lines = situation(entries, day(0), day(3)).movements
+    assert [(m.kind, m.balance) for m in lines] == [
+        (MOVE_PAYMENT, D(-1000)),
+        (MOVE_REFUND, D(-600)),
+    ]
+
+
 def test_a_period_that_ends_before_it_starts_is_refused() -> None:
     with pytest.raises(ValueError, match="ends before"):
         situation(Entries((), (), ()), day(5), day(4))
@@ -155,14 +187,16 @@ def _random_entries(rng: random.Random) -> Entries:
         n = rng.randint(0, 40)
         cancelled = n + rng.randint(-1, 10) if rng.random() < 0.25 else None
         payments.append(payment(pid, n, str(_amount(rng)), cancelled))
-    refunds = tuple(
-        RefundItem(
-            200 + i, day(rng.randint(0, 45)), _amount(rng), counted=rng.random() < 0.8,
+    refunds = []
+    for i in range(rng.randint(0, 3)):
+        n = rng.randint(0, 45)
+        item = RefundItem(
+            200 + i, day(n), _amount(rng), counted=rng.random() < 0.8,
             at_counter=rng.random() < 0.3,
-        )
-        for i in range(rng.randint(0, 3))
-    )  # fmt: skip
-    return Entries(tuple(sales), tuple(payments), refunds)
+        )  # fmt: skip
+        later = day(n + rng.randint(0, 5)) if rng.random() < 0.5 else None  # approved later
+        refunds.append(RefundEntry(item, later if item.counted else None))
+    return Entries(tuple(sales), tuple(payments), tuple(refunds))
 
 
 @pytest.mark.parametrize("seed", range(60))
@@ -179,6 +213,8 @@ def test_the_running_balance_is_the_account_at_every_date(seed: int) -> None:
     assert part.opening == balance_at(entries, start - timedelta(days=1))
     assert part.closing == part.opening + part.debits - part.credits
     today = compute_account(
-        [e.item for e in entries.sales], [p.item for p in entries.payments], entries.refunds
+        [e.item for e in entries.sales],
+        [p.item for p in entries.payments],
+        [r.item for r in entries.refunds],
     )
     assert whole.closing == today.balance

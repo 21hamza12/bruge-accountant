@@ -3,11 +3,18 @@ functions, no database.
 
 **What it must agree with.** The balance of ``client_ledger.compute_account``: at any date ``D``
 the statement's running balance is the account computed over what was there on ``D`` (``as_of``):
-the sales of a day up to ``D``, the cash given back at the counter on them up to ``D``, the
-payments received up to ``D`` (a payment counts until its cancellation counted), the money given
-back from the credit up to ``D``. Today, that is the account page's balance. ``situation``
-checks both ends of the period against it and raises on a mismatch (a bug, never a wrong
-statement).
+the sales of a day up to ``D``, the cash given back at the counter on them that counted by ``D``,
+the payments received up to ``D`` (a payment counts until its cancellation counted), the money
+given back from the credit that counted by ``D``. Money given back counts, as a cancellation
+does, on the day it counted: the manager's approval when it needed one, else its own day; so a
+statement of a closed period printed before an approval and one printed after it agree. Today,
+that is the account page's balance. ``situation`` checks both ends of the period against it and
+raises on a mismatch (a bug, never a wrong statement).
+
+**What it does not freeze.** The sales are read as they are today: a price corrected, a sale
+cancelled or moved to another client later changes the periods before it too (the pages say
+so). The statement agrees with the account as it is now, at every date; it is not a copy of
+what an earlier print showed.
 
 **Why the running balance works.** The account's balance is a sum, whatever the spread of the
 payments (``owed - paid at the sale - payments``), so each line of the statement moves it by
@@ -18,7 +25,7 @@ its own amount:
   each counted refund on the sale, on any client, moves the debt from what was given back before
   it to what is given back after it (debit); within what the sale allows it moves nothing and is
   not a line;
-* money **given back from the credit** (debit), once it counts;
+* money **given back from the credit** (debit), on the day it counted;
 * a **payment** (credit), and its **cancellation** on the day it counted (debit).
 
 A sale holding a cancelled ticket (decision 31) counts nothing until its price is corrected: it
@@ -46,8 +53,8 @@ _ORDER = {
     MOVE_SALE: 0,
     MOVE_AT_COUNTER: 1,
     MOVE_COUNTER_DEBT: 2,
-    MOVE_REFUND: 3,
-    MOVE_PAYMENT: 4,
+    MOVE_PAYMENT: 3,  # before the money given back from the credit on the same day: the
+    MOVE_REFUND: 4,  # running balance never shows a debt the client did not have
     MOVE_CANCELLATION: 5,
 }
 
@@ -55,7 +62,7 @@ _ORDER = {
 @dataclass(frozen=True)
 class SaleEntry:
     """A sale of the account (``item`` as ``compute_account`` takes it today) and the counted
-    cash given back at the counter on it, on any client: ``(day, amount)``."""
+    cash given back at the counter on it, on any client: ``(the day it counted, amount)``."""
 
     item: SaleItem
     counter: tuple[tuple[date, Decimal], ...] = ()
@@ -70,10 +77,24 @@ class PaymentEntry:
 
 
 @dataclass(frozen=True)
+class RefundEntry:
+    """Money given back (``item`` as ``compute_account`` takes it today) and the day it counted:
+    the manager's approval when it needed one (None: its own day)."""
+
+    item: RefundItem
+    counted_on: date | None = None
+
+    @property
+    def day(self) -> date:
+        """The day it counts from (never before its own day)."""
+        return max(self.counted_on or self.item.day, self.item.day)
+
+
+@dataclass(frozen=True)
 class Entries:
     sales: tuple[SaleEntry, ...]
     payments: tuple[PaymentEntry, ...]
-    refunds: tuple[RefundItem, ...]  # as the account counts them today
+    refunds: tuple[RefundEntry, ...]  # as the account counts them today
 
 
 @dataclass(frozen=True)
@@ -120,7 +141,11 @@ def as_of(
         for p in entries.payments
         if p.item.day <= day
     ]
-    refunds = [r for r in entries.refunds if r.day <= day]
+    refunds = [
+        replace(r.item, counted=r.item.counted and r.day <= day)
+        for r in entries.refunds
+        if r.item.day <= day
+    ]
     return sales, payments, refunds
 
 
@@ -160,8 +185,8 @@ def movements(entries: Entries) -> list[Movement]:
             day = max(p.cancelled_on, p.item.day)
             out.append(Movement(day, MOVE_CANCELLATION, p.item.payment_id, debit=p.item.amount))
     for r in entries.refunds:
-        if r.counted and not r.at_counter:
-            out.append(Movement(r.day, MOVE_REFUND, r.refund_id, debit=r.amount))
+        if r.item.counted and not r.item.at_counter:
+            out.append(Movement(r.day, MOVE_REFUND, r.item.refund_id, debit=r.item.amount))
     return sorted(out, key=lambda m: m.order)
 
 
@@ -210,6 +235,7 @@ __all__ = [
     "Entries",
     "Movement",
     "PaymentEntry",
+    "RefundEntry",
     "SaleEntry",
     "Situation",
     "as_of",

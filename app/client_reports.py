@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -48,9 +48,11 @@ from app.client_situation import (
     Entries,
     Movement,
     PaymentEntry,
+    RefundEntry,
     SaleEntry,
     Situation,
     first_day,
+    movements,
     situation,
 )
 from app.clock import utc_now
@@ -60,6 +62,16 @@ from app.partner_ledger import ZERO
 
 BAD_PERIOD = "La période se termine avant de commencer : choisissez d'autres dates."
 FUTURE_END = "La fin de la période ne peut pas être après aujourd'hui."
+MAX_LINES = 2000  # lines of one statement, on the page, the print and the Excel file
+TOO_LONG = (
+    "Plus de 2 000 lignes sur cette période : choisissez une période plus courte "
+    "(une date de début plus récente)."
+)
+RECOMPUTED_NOTE = (
+    "Les périodes passées sont recalculées à partir des ventes telles qu'elles sont "
+    "aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les "
+    "périodes d'avant."
+)
 _FLOOR = date.fromisoformat(CLIENT_DATE_FLOOR)
 
 
@@ -202,6 +214,9 @@ class SituationPage:
     payments: Mapping[int, ca.Payment]
     refunds: Mapping[int, ca.Refund]
     today: date
+    # no start was asked and the whole history holds more than MAX_LINES lines: the period
+    # starts late enough to hold them
+    narrowed: bool = False
 
     @property
     def client(self) -> Client:
@@ -241,7 +256,10 @@ def entries_of(acc: ca.ClientAccount) -> Entries:
     return Entries(
         sales=tuple(SaleEntry(s.item(), s.counter_refunds) for s in acc.sales),
         payments=payments,
-        refunds=tuple(ca._refund_items(acc.refunds)),
+        refunds=tuple(
+            RefundEntry(item, r.counted_on)
+            for r, item in zip(acc.refunds, ca._refund_items(acc.refunds), strict=True)
+        ),
     )
 
 
@@ -252,10 +270,10 @@ def period(
     last = end or today
     if last > today:
         raise ClientAccountError(FUTURE_END)
-    begin = start or min(first or last, last)
+    begin = max(start or min(first or last, last), _FLOOR)  # nothing is dated before the floor
     if begin > last:
         raise ClientAccountError(BAD_PERIOD)
-    return max(begin, _FLOOR), last
+    return begin, last
 
 
 def client_situation(
@@ -268,12 +286,23 @@ def client_situation(
     today: date | None = None,
 ) -> SituationPage:
     """« Situation de client » of an active client (``AccountConflict`` for a merged one, as
-    the account page), over ``start`` to ``end`` (by default its whole history to today)."""
+    the account page), over ``start`` to ``end`` (by default its whole history to today, or its
+    last ``MAX_LINES`` lines when it holds more). A period asked with more than ``MAX_LINES``
+    lines is refused (``TOO_LONG``)."""
     day = today or utc_now().date()
     acc = ca.get_account(db, actor, client_id)
     entries = entries_of(acc)
     begin, last = period(start, end, first_day(entries), day)
+    narrowed = False
+    if start is None:
+        inside = [m for m in movements(entries) if begin <= m.day <= last]
+        if len(inside) > MAX_LINES:  # start the day after the line before the last MAX_LINES
+            # (the last day alone if it holds more: a default period is always shown)
+            begin = min(inside[-MAX_LINES - 1].day + timedelta(days=1), inside[-1].day)
+            narrowed = True
     found = situation(entries, begin, last)
+    if len(found.movements) > MAX_LINES and not narrowed:
+        raise ClientAccountError(TOO_LONG)
     live = tuple(v for v in ci.invoices_of(db, actor, acc) if v.live)
     return SituationPage(
         acc=acc,
@@ -282,6 +311,7 @@ def client_situation(
         payments={p.row.id: p for p in acc.payments},
         refunds={r.row.id: r for r in acc.refunds},
         today=day,
+        narrowed=narrowed,
     )
 
 
@@ -299,6 +329,7 @@ MOVE_LABELS = {
 }
 NOTE_PROVISIONAL = "provisoire : vente en attente de vérification"
 NOTE_SAID_PAID = "Dite payée au comptoir : enregistrez le paiement reçu"
+TO_CHECK = "vente à vérifier"  # in place of the tickets of a provisional sale, on a document
 
 
 @dataclass(frozen=True)
@@ -312,9 +343,14 @@ class StatementLine:
     tickets: tuple[tuple[str, str], ...]  # (ticket number, passenger) of a sale's line
     sale_id: int | None
     notes: tuple[str, ...]
+    to_check: bool = False  # a provisional sale on a document: « vente à vérifier », no ticket
 
 
-def statement_lines(found: SituationPage) -> list[StatementLine]:
+def statement_lines(found: SituationPage, *, for_client: bool = False) -> list[StatementLine]:
+    """The lines of the statement. ``for_client``: the printable page and the Excel file, which
+    the client may receive: a provisional sale (waiting for a person to confirm its client, it
+    may be someone else's) keeps its line and its amount, the balance must agree, but shows
+    « vente à vérifier » instead of its tickets and passengers."""
     out: list[StatementLine] = []
     for m in found.situation.movements:
         notes = (*((NOTE_PROVISIONAL,) if m.provisional else ()),
@@ -322,9 +358,11 @@ def statement_lines(found: SituationPage) -> list[StatementLine]:
         reference = ""
         tickets: tuple[tuple[str, str], ...] = ()
         sale_id: int | None = None
+        hidden = False
         if m.kind in (MOVE_SALE, MOVE_AT_COUNTER, MOVE_COUNTER_DEBT):
             sale = found.sale(m.ref)
-            tickets = () if sale is None else sale.tickets
+            hidden = for_client and m.provisional
+            tickets = () if sale is None or hidden else sale.tickets
             sale_id = m.ref
         elif m.kind in (MOVE_PAYMENT, MOVE_CANCELLATION):
             p = found.payments.get(m.ref)
@@ -335,11 +373,16 @@ def statement_lines(found: SituationPage) -> list[StatementLine]:
             r = found.refunds.get(m.ref)
             if r is not None:
                 reference = ca.METHOD_LABELS.get(r.row.method, r.row.method)
-        out.append(StatementLine(m, MOVE_LABELS[m.kind], reference, tickets, sale_id, notes))
+        out.append(
+            StatementLine(m, MOVE_LABELS[m.kind], reference, tickets, sale_id, notes, hidden)
+        )
     return out
 
 
 __all__ = [
+    "MAX_LINES",
+    "RECOMPUTED_NOTE",
+    "TOO_LONG",
     "SituationPage",
     "StatementLine",
     "UnpaidGroup",

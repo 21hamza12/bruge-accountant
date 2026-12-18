@@ -13,9 +13,9 @@ whose cancellation waits for the manager, is shown apart under its own heading, 
 total and of anything that looks like a reminder. A row asking more than its invoice printed
 says so (``UnpaidRow.owes_more``), and « prix modifié » when the invoice's comparison with its
 sales says a P.B changed. A fixed number of queries (``client_invoices.agency_invoices``, live
-only: the accounts of the clients that have one, then the clients, all selected in SQL rather
-than by lists of ids; three more for the invoices asking more than printed, when there is
-one).
+only: the accounts of the clients that have one, then the clients; those clients are read
+once, with the invoices, and passed on as one bound value (``sql_ids.among``), never a list of
+bound values; three more for the invoices asking more than printed, when there is one).
 
 **« Situation de client »** (``client_situation``): one client's statement (its group: the
 clients merged into it) over a period, from ``client_situation.situation``: the balance before,

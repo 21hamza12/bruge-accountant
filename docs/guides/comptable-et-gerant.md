@@ -400,3 +400,32 @@ Comptable et gérant ; les agents ne voient rien.
   pas, même quand il n'y a rien à relancer. Un client sans facture à relancer : « Rien à
   relancer » ; si ses factures impayées sont seulement mises à part (à annuler, avoir en
   attente), voyez la liste « Pas dans la relance ».
+
+## 14. Soldes d'ouverture (le premier jour)
+
+Ce que chaque client devait **avant** l'application, l'ancien logiciel ne pouvant pas donner la
+liste de ses factures impayées.
+
+- **Le premier jour**, pour chaque client qui devait encore de l'argent : ouvrez son compte
+  (« Comptes clients », puis le client), section **« Solde d'ouverture »**. Tapez **un seul
+  montant** (par exemple `45 000`) et **la date** à laquelle il était dû (par exemple le
+  1er janvier), avec une note si vous voulez (elle reste sur vos pages, jamais sur un document
+  pour le client). Pas de numéro de facture, pas de billet : c'est **un total**, sans détail.
+- Un client qui n'existe pas encore dans l'application apparaît dès sa première vente saisie ;
+  ouvrez alors son compte pour saisir son solde.
+- **Le gérant approuve.** Le solde saisi par la comptable est « en attente du gérant » et ne
+  compte pas tant qu'il n'est pas approuvé (il est dans « À approuver » et dans le compteur du
+  tableau de bord). Celui que le gérant saisit compte tout de suite. Le gérant peut le refuser
+  (avec un motif) ; un autre solde peut alors être saisi.
+- **Un seul par client.** Une erreur sur un solde qui compte : le gérant l'**annule** avec un
+  motif (rien n'est effacé), puis le bon montant est saisi. Sur un client fusionné, saisissez
+  le solde sur le client gardé ; si deux clients avaient chacun un solde avant d'être fusionnés,
+  les deux comptent sur le client gardé.
+- **Ce qu'il change.** Le solde d'ouverture est une dette du client à sa date : le solde du
+  compte l'inclut, et les paiements vont d'abord à lui (la dette la plus ancienne), puis aux
+  ventes. Il apparaît en première ligne de la « Situation de client » (« Solde d'ouverture au
+  … ») ; une période qui commence après sa date le reprend dans « Solde au début ». Dans
+  « Factures impayées », il est à part (« Soldes d'ouverture (hors factures) ») : ce n'est pas
+  une facture, il n'est ni dans le total des factures ni dans une relance (la page de la
+  relance dit seulement combien il reste dû dessus). Il n'a ni coût ni bénéfice et n'entre
+  jamais dans le bilan des ventes.

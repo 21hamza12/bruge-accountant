@@ -33,7 +33,11 @@
     <p>{{ _("Code client : %(code)s", code=found.client.code) }}{% if found.client.phone %} · {{ _("Tél. : %(phone)s", phone=found.client.phone) }}{% endif %}</p>
   </section>
   {% if found.empty %}
+  {% if found.apart %}
+  <p class="doc-note">{{ _("Rien à relancer pour ce client : ses factures impayées ne sont pas relancées (voir « Pas dans la relance » sur la page de la relance).") }}</p>
+  {% else %}
   <p class="doc-note">{{ _("Rien à relancer pour ce client : aucune facture impayée aujourd'hui.") }}</p>
+  {% endif %}
   {% else %}
   <p class="doc-note">{{ _("Bonjour,") }}</p>
   <p class="doc-note">{{ _("Sauf erreur de notre part, au %(day)s, les factures suivantes ne sont pas encore entièrement réglées. Montants en MRU : ce qui reste à payer aujourd'hui sur chaque facture.", day=found.today | date_fr) }}</p>

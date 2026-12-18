@@ -12,9 +12,9 @@ Built from the very rows of « Factures impayées » (``client_reports.row_today
   for the manager, is **left out** (listed apart for the accountant, never in the text);
 * the line of a sale that waits for a person (« vente à vérifier », ``provisional``) is skipped
   entirely: neither its amount nor its tickets; the page says how many;
-* a sale said paid at the counter (``said_paid``) keeps its line, with « Dite payée au
-  comptoir : enregistrez le paiement reçu » printed next to it, so the accountant sees it before
-  sending (the debt stays owed, plan 17 §3);
+* a sale said paid at the counter (``said_paid``) keeps its line (the debt stays owed, plan 17
+  §3); « Dite payée au comptoir : enregistrez le paiement reçu » speaks to the accountant, so it
+  is shown next to the line on the page only, never in the text or the letter the client gets;
 * each invoice's number, date, due date and remaining, the overdue ones first, and the total.
 
 Manager and accountant only (``permissions.can_record_client_payment``, through
@@ -27,6 +27,7 @@ number of invoices. P.B only, never a cost or a profit.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -42,13 +43,20 @@ from app.formatting import date_fr, money_fr
 from app.models import Client, ClientInvoice, User
 from app.partner_ledger import ZERO
 
-SAID_PAID = cr.SAID_PAID
 SUBJECT = "Objet : relance de factures impayées"
 ALREADY_PAID = "Si vous avez déjà réglé, merci de ne pas tenir compte de ce message."
 QUOTE_NUMBER = "Merci d'indiquer le numéro de la facture avec votre paiement."
 # Unicode isolates around a name in the plain text (FSI … PDI): an Arabic name keeps its own
 # direction inside a French sentence, in a chat or an e-mail the text is pasted into
-_FSI, _PDI = "⁨", "⁩"
+_FSI, _PDI = "\u2068", "\u2069"
+
+
+def _isolated(name: str) -> str:
+    """``name`` in one FSI … PDI pair, without any control or format character (Cc, Cf) it may
+    have been stored with: a PDI inside would close the isolate early, an override (U+202E)
+    would reorder the rest of the message once pasted."""
+    kept = "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf"))
+    return f"{_FSI}{kept}{_PDI}"
 
 
 def _days(n: int) -> str:
@@ -98,9 +106,7 @@ class Reminder:
 
 def line_text(row: cr.UnpaidRow, currency: str) -> str:
     inv: ClientInvoice = row.invoice
-    parts = [f"Facture {inv.number} du {date_fr(inv.issued_on)}"]
-    if inv.due_on is not None:
-        parts.append(f"échéance {date_fr(inv.due_on)}")
+    parts = [f"Facture {inv.number} du {date_fr(inv.issued_on)}", f"échéance {date_fr(inv.due_on)}"]
     if row.days_overdue > 0:
         parts.append(f"en retard de {_days(row.days_overdue)}")
     return f"- {', '.join(parts)} : reste {money_fr(row.remaining)} {currency}"
@@ -129,21 +135,18 @@ def reminder_text(found: Reminder) -> str:
     out = [
         SUBJECT,
         "",
-        f"Bonjour {_FSI}{client.name}{_PDI},",
+        f"Bonjour {_isolated(client.name)},",
         "",
         f"Sauf erreur de notre part, au {date_fr(found.today)}, les factures suivantes ne sont "
         "pas encore entièrement réglées :",
         "",
     ]
-    for row in found.rows:
-        out.append(line_text(row, cur))
-        if row.said_paid:
-            out.append(f"  ({SAID_PAID})")
+    out += [line_text(row, cur) for row in found.rows]
     out += ["", f"Total restant dû : {money_fr(found.total)} {cur}", ""]
     pay = _pay_lines(found.block)
     if pay:
         out += ["Pour payer :", *(f"- {x}" for x in pay), QUOTE_NUMBER, ""]
-    out += [ALREADY_PAID, "", "Cordialement,", f"{_FSI}{agency}{_PDI}"]
+    out += [ALREADY_PAID, "", "Cordialement,", _isolated(agency)]
     if found.block.get("phones"):
         out.append(f"Tél. : {found.block['phones']}")
     out.append(f"Code client : {client.code}")
@@ -189,7 +192,6 @@ def prepare_reminder(
 
 __all__ = [
     "ALREADY_PAID",
-    "SAID_PAID",
     "SUBJECT",
     "Reminder",
     "line_text",

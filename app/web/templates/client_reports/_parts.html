@@ -109,9 +109,9 @@
     <tbody>
     {% for r in found.rows %}
       <tr>
-        <td>{{ invoice_number(r, link) }}{% if r.said_paid %} <span class="pill pill-amber">{{ _("Dite payée au comptoir : enregistrez le paiement reçu") }}</span>{% endif %}{% if link and r.owes_more %} <span class="pill pill-amber">{{ _("reste plus élevé que sur la facture") }}</span>{% endif %}{% if link and r.price_changed %} <span class="pill pill-amber">{{ _("prix modifié") }}</span>{% endif %}</td>
+        <td>{{ invoice_number(r, link) }}{% if link and r.said_paid %} <span class="pill pill-amber">{{ _("Dite payée au comptoir : enregistrez le paiement reçu") }}</span>{% endif %}{% if link and r.owes_more %} <span class="pill pill-amber">{{ _("reste plus élevé que sur la facture") }}</span>{% endif %}{% if link and r.price_changed %} <span class="pill pill-amber">{{ _("prix modifié") }}</span>{% endif %}</td>
         <td>{{ r.invoice.issued_on | date_fr }}</td>
-        <td>{% if r.invoice.due_on %}{{ r.invoice.due_on | date_fr }}{% else %}-{% endif %}</td>
+        <td>{{ r.invoice.due_on | date_fr }}</td>
         <td>{% if r.days_overdue %}{% if link %}<span class="pill pill-red">{{ late(r.days_overdue) }}</span>{% else %}{{ late(r.days_overdue) }}{% endif %}{% else %}-{% endif %}</td>
         <td class="num">{{ r.remaining | money_fr }}</td>
       </tr>

@@ -8,7 +8,11 @@
   <h2 class="card-title" id="reminder-title">{{ _("Relance :") }} <span dir="auto">{{ found.client.name }}</span> (<span class="num">{{ found.client.code }}</span>)</h2>
   <p class="help">{{ _("L'application n'envoie rien : copiez le texte ci-dessous ou imprimez la lettre, puis envoyez-la vous-même au client. Les montants sont ce qui reste dû aujourd'hui sur chaque facture, d'après le compte du client, jamais le total imprimé.") }}</p>
   {% if found.empty %}
+  {% if found.apart %}
+  <p class="muted" role="status">{{ _("Rien à relancer pour ce client : ses factures impayées ne sont pas relancées (voir « Pas dans la relance » ci-dessous).") }}</p>
+  {% else %}
   <p class="muted" role="status">{{ _("Rien à relancer pour ce client : aucune facture impayée aujourd'hui.") }}</p>
+  {% endif %}
   {% else %}
   {% if found.said_paid %}
   <p class="error-box" role="note">{{ ngettext("%(num)d facture contient une vente dite payée au comptoir sans paiement enregistré : vérifiez avec l'agent avant d'envoyer, et enregistrez le paiement s'il a été reçu.", "%(num)d factures contiennent une vente dite payée au comptoir sans paiement enregistré : vérifiez avec l'agent avant d'envoyer, et enregistrez le paiement s'il a été reçu.", found.said_paid) }}</p>
@@ -24,7 +28,7 @@
   </div>
   {% endif %}
   {% if found.provisional %}<p class="help">{{ ngettext("%(num)d vente en attente de vérification (« vente à vérifier ») n'est pas dans la relance.", "%(num)d ventes en attente de vérification (« vente à vérifier ») ne sont pas dans la relance.", found.provisional) }}</p>{% endif %}
-  <p class="help">{{ _("Solde du compte aujourd'hui :") }} {{ balance_words(found.balance) }}.{% if not found.empty and found.outside %} {{ _("La relance ne demande que les factures ci-dessus : %(amount)s MRU du compte n'y sont pas (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% endif %}</p>
+  <p class="help">{{ _("Solde du compte aujourd'hui :") }} {{ balance_words(found.balance) }}.{% if found.outside %} {% if found.empty %}{{ _("%(amount)s MRU du compte ne sont pas dans la relance (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% else %}{{ _("La relance ne demande que les factures ci-dessus : %(amount)s MRU du compte n'y sont pas (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% endif %}{% endif %}</p>
 </section>
 {% if not found.empty %}
 <section class="card" aria-labelledby="reminder-text-title">

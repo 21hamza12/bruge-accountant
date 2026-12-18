@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, update
 
 from app import client_accounts as ca
 from app import client_invoices as ci
@@ -19,6 +19,7 @@ from app import client_reports as cr
 from app import clients, sales
 from app.client_accounts import AccountConflict, AccountForbidden, AccountNotFound
 from app.formatting import NARROW_NBSP
+from app.models import Agency, Client
 from tests.client_support import NOW, P1, P2, REASON, TODAY, Office
 from tests.test_client_invoices import credit, invoice, key, office, pay, ticket
 
@@ -111,7 +112,7 @@ def test_an_invoice_to_cancel_or_waiting_for_its_credit_note_is_left_out(office:
         assert number not in text
 
 
-def test_a_said_paid_sale_prints_its_mention_next_to_its_line(office: Office) -> None:
+def test_a_said_paid_sale_keeps_its_line_without_the_mention_in_the_text(office: Office) -> None:
     cid, (i1, i2, _i3) = alpha(office)
     acc = ca.get_account(office.db, office.accountant, cid)
     sale_of = {
@@ -121,10 +122,10 @@ def test_a_said_paid_sale_prints_its_mention_next_to_its_line(office: Office) ->
     found = rem.prepare_reminder(office.db, office.accountant, cid, today=TODAY)
     said = [r for r in found.rows if r.said_paid]
     assert [r.invoice.id for r in said] == [i2] and found.said_paid == 1
-    lines = found.text.splitlines()
-    at = next(n for n, x in enumerate(lines) if said[0].invoice.number in x)
-    assert "Dite payée au comptoir : enregistrez le paiement reçu" in lines[at + 1]
-    assert found.total == D(22000)  # still owed: the mention warns, it does not hide
+    # the mention speaks to the accountant (the page shows it): never in what the client gets
+    assert said[0].invoice.number in found.text
+    assert "Dite payée" not in found.text and "enregistrez le paiement" not in found.text
+    assert found.total == D(22000)  # still owed: the line stays, only the mention is left out
 
 
 def test_a_provisional_sale_is_skipped_entirely(
@@ -198,6 +199,24 @@ def test_the_text_names_the_agency_and_how_to_pay(office: Office) -> None:
     assert found.block["name"] in text
     assert "Si vous avez déjà réglé" in text
     assert "⁨Alpha Client⁩" in text  # the name isolated: Arabic prints in its sense
+
+
+def test_control_and_format_characters_never_reach_the_isolated_names(office: Office) -> None:
+    """Whatever was stored: a PDI (U+2069) would close the isolate early, an override (U+202E)
+    would reorder the rest of the message once pasted."""
+    cid, _ids = alpha(office)
+    office.db.execute(
+        update(Client).where(Client.id == cid).values(name="Alpha\u2069\u202e Client\x07")
+    )
+    office.db.execute(
+        update(Agency).where(Agency.id == office.agency_id).values(name="\u202eAgence\u2069 Test")
+    )
+    office.db.commit()
+    office.db.expire_all()
+    text = rem.prepare_reminder(office.db, office.accountant, cid, today=TODAY).text
+    assert "\u202e" not in text and "\x07" not in text
+    assert text.count("\u2068") == 2 and text.count("\u2069") == 2  # one pair per name
+    assert "\u2068Alpha Client\u2069" in text and "\u2068Agence Test\u2069" in text
 
 
 def test_a_voided_sale_makes_its_invoice_to_cancel_and_out_of_the_reminder(office: Office) -> None:

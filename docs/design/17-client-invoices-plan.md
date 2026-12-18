@@ -348,7 +348,8 @@ and only the price that stood at the end of a day counts for the limit.
     only by recorded payments, its method never counts as money. On « Crédit » now: a plain
     debt, even if an earlier version said cash (cash typed by mistake, then corrected). Not on
     « Crédit » now (`SaleItem.said_paid`): flagged « Dite payée au comptoir : enregistrez le
-    paiement reçu » (`Line.said_paid`, the field G4's reminders print beside the line), counted
+    paiement reçu » (`Line.said_paid`; the reminders show it beside the line on the page only,
+    §9), counted
     in the balance and **not** `provisional` (review 4: an agent's one edit of the method must
     not take a debt out of the reminders); settled by recording an ordinary payment or by the
     agent correcting the sale; « Comptes clients » counts these sales per client. No answer, no
@@ -831,18 +832,25 @@ remaining on each invoice, never the printed total (tested equal to the client's
 `unpaid_invoices`); an invoice to cancel, or whose credit note waits, is left out (listed apart on
 the page, never in the text or the letter); the line of a provisional sale is skipped entirely
 (not its amount, not its tickets; the page says how many); a said-paid sale keeps its line with
-« Dite payée au comptoir : enregistrez le paiement reçu » next to it, on the page, the letter and
-the text, and the page warns « vérifiez avec l'agent avant d'envoyer ». Each line: number, date,
+« Dite payée au comptoir : enregistrez le paiement reçu » next to it **on the page only** (it
+speaks to the accountant: never in the text nor on the letter the client gets), and the page
+warns « vérifiez avec l'agent avant d'envoyer ». Each line: number, date,
 due date, days late, remaining; the overdue first (the most late first), then by due date; the
 total. The page also says the account's balance and, when larger, what it owes outside these
 invoices (sales not invoiced, a counter debt, invoices left out), which the reminder does not
-ask. A client with nothing to remind gets « Rien à relancer pour ce client » on the page and on
-the A4 page, no letter and no text. **The text to copy** (`Reminder.text`, pure, French):
+ask, whatever the state (with nothing to remind too). A client with nothing to remind gets
+« Rien à relancer pour ce client » on the page and on the A4 page, no letter and no text:
+« aucune facture impayée aujourd'hui » when it has none, and, when its unpaid invoices are only
+left out (to cancel, credit note waiting), that they are not reminded, with a pointer to the list
+« Pas dans la relance ». **The text to copy** (`Reminder.text`, pure, French):
 subject, greeting, the lines, the total, « Pour payer » from the agency's details when filled
 in, « Si vous avez déjà réglé… », the agency's name and phones and the client's code; in a
 read-only `textarea` (escaped by Jinja; tested with a name that closes the textarea). The client's
 and the agency's names are wrapped in Unicode isolates (FSI … PDI) so an Arabic name keeps its
-direction inside a French sentence once pasted. **The letter** follows G3's printable pages:
+direction inside a French sentence once pasted; every control or format character (Unicode Cc,
+Cf) is first taken out of each name, whatever was stored, so a stray PDI cannot close the
+isolate early nor an override (U+202E) reorder the message (tested with both forced into the
+database: one FSI … PDI pair per name, no U+202E). **The letter** follows G3's printable pages:
 `app.css` only, no script, nothing inline, A4, the agency block, the client block with
 `dir="auto"`, the table, the total, « Pour payer ». One class added to the stylesheet
 (`.reminder-text`). Agents get the 403 page, another agency's client a 404, a merged client a
@@ -857,7 +865,8 @@ direction inside a French sentence once pasted. **The letter** follows G3's prin
   client root) and are passed on as **one bound value** with `app/sql_ids.among`: on Postgres
   `column = ANY(CAST(:ids AS BIGINT[]))` (an array parameter), on SQLite `column IN (SELECT
   value FROM json_each(:ids))`. Never `.in_(list)`: one value whatever the number of clients
-  (tested with 5 000 ids: two bound values in the statement). `live_owners` is gone. Tested:
+  (tested with 5 000 ids: two bound values in the statement; that check ran on SQLite only,
+  the Postgres array form is left to CI). `live_owners` is gone. Tested:
   the home page sends the same number of statements with 1 or 7 clients invoiced and 4 more
   without an invoice, and reads the credit notes twice (the selection of the live invoices,
   then the credit notes themselves), not once per statement.
@@ -882,9 +891,7 @@ direction inside a French sentence once pasted. **The letter** follows G3's prin
   a sale carrying a counter debt, and cash can never be given back at the counter on a credit
   sale, nor approved once it became one); the fix keeps the rule true if that ever changes.
 
-**For the owner to decide.** Whether the said-paid mention, which speaks to the accountant
-(« enregistrez le paiement reçu »), should stay on the text and the letter the client receives,
-or only on the page (it is printed now, as §3 says); whether a reminder should also ask for what
+**For the owner to decide.** Whether a reminder should also ask for what
 is owed outside the invoices (credit sales never invoiced, a counter debt), which it only shows
 to the accountant now; whether the agency wants its own wording for the text (greeting, closing).
 

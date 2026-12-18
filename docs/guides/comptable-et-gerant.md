@@ -203,8 +203,8 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
     est due à son P.B et n'est payée que par les paiements enregistrés. Si son mode n'est plus
     « Crédit », la ligne affiche **Dite payée au comptoir : enregistrez le paiement reçu** :
     l'argent n'a pas été enregistré. Elle reste due comme toute dette, et figurera dans une
-    relance avec cette mention : enregistrez le paiement reçu, ou faites corriger la vente par
-    l'agent. Une vente passée
+    relance (la mention n'apparaît que sur votre page, jamais dans le texte ni la lettre envoyés
+    au client) : enregistrez le paiement reçu, ou faites corriger la vente par l'agent. Une vente passée
     d'« Espèces » à « Crédit » (faute de frappe corrigée) est simplement due.
 
   Une vente qui attend une
@@ -393,8 +393,10 @@ Comptable et gérant ; les agents ne voient rien.
   aujourd'hui** (jamais le total imprimé), les factures échues d'abord, puis le total. Elle
   laisse de côté les factures **à annuler par un avoir** et celles dont l'annulation attend le
   gérant (la page les liste à part), et toute vente **en attente de vérification**. Une vente
-  **dite payée au comptoir** garde sa ligne avec la mention « Dite payée au comptoir :
-  enregistrez le paiement reçu » : vérifiez avec l'agent avant d'envoyer. La page dit aussi le
-  solde du compte et ce qu'il doit en dehors de ces factures (ventes non facturées, argent rendu
-  au comptoir), que la relance ne demande pas. Un client sans facture à relancer : « Rien à
-  relancer ».
+  **dite payée au comptoir** garde sa ligne ; la mention « Dite payée au comptoir : enregistrez
+  le paiement reçu » est sur votre page seulement (pas dans le texte ni la lettre) : vérifiez
+  avec l'agent avant d'envoyer. La page dit aussi le solde du compte et ce qu'il doit en dehors
+  de ces factures (ventes non facturées, argent rendu au comptoir), que la relance ne demande
+  pas, même quand il n'y a rien à relancer. Un client sans facture à relancer : « Rien à
+  relancer » ; si ses factures impayées sont seulement mises à part (à annuler, avoir en
+  attente), voyez la liste « Pas dans la relance ».

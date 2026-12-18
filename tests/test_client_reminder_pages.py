@@ -66,13 +66,21 @@ def test_a_client_with_nothing_to_remind_gets_an_empty_state(env: Env) -> None:
         shown = c.get(f"/client-reports/clients/{cid}/reminder")
         assert shown.status_code == 200
         assert "Rien à relancer" in text(shown) and "<textarea" not in shown.text
+        # nothing invoiced yet, the sale is owed all the same: said whatever the state
+        assert "3 000 MRU du compte ne sont pas dans la relance" in _plain(text(shown))
         printed = c.get(f"/client-reports/clients/{cid}/reminder/print")
         assert printed.status_code == 200 and "Rien à relancer" in text(printed)
         assert "Bonjour" not in text(printed)
         create(c, cid)
         _change(env, sale)  # voided: the invoice is to cancel, never reminded
+        assert "aucune facture impayée aujourd'hui" in text(shown)
         apart = text(c.get(f"/client-reports/clients/{cid}/reminder"))
         assert "Rien à relancer" in apart and "À annuler par un avoir" in apart
+        # an invoice is still unpaid, only left out: never « aucune facture impayée »
+        assert "aucune facture impayée" not in apart
+        assert "voir « Pas dans la relance » ci-dessous" in apart
+        letter = text(c.get(f"/client-reports/clients/{cid}/reminder/print"))
+        assert "Rien à relancer" in letter and "aucune facture impayée" not in letter
 
 
 def test_a_merged_client_is_sent_to_the_kept_one(env: Env) -> None:
@@ -127,7 +135,7 @@ def test_the_reminder_sends_a_constant_number_of_statements(env: Env) -> None:
         assert {p: len(statements(env, c, p)) for p in paths} == few
 
 
-def test_a_said_paid_sale_is_flagged_on_the_page_the_letter_and_the_text(env: Env) -> None:
+def test_a_said_paid_sale_is_flagged_on_the_page_only(env: Env) -> None:
     [sale] = store(env, sale_data("Upsilon Un", P1, pb="8000"))
     with accountant(env) as c:
         c.get("/clients")
@@ -139,9 +147,11 @@ def test_a_said_paid_sale_is_flagged_on_the_page_the_letter_and_the_text(env: En
         page = text(shown)
         assert "vérifiez avec l'agent avant d'envoyer" in page
         mention = "Dite payée au comptoir : enregistrez le paiement reçu"
-        assert page.count(mention) == 2  # the line of the table and the text to copy
+        assert page.count(mention) == 1  # the line of the table, for the accountant
+        copied = shown.text.split('id="reminder-text"')[1].split("</textarea>")[0]
+        assert "Objet : relance" in copied and "Dite payée" not in copied
         printed = text(c.get(f"/client-reports/clients/{cid}/reminder/print"))
-        assert mention in printed and "8 000" in _plain(printed)
+        assert "Dite payée" not in printed and "8 000" in _plain(printed)
 
 
 def test_a_hostile_name_is_escaped_in_the_text_to_copy(env: Env) -> None:

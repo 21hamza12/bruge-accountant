@@ -213,3 +213,38 @@ def test_the_documents_send_a_constant_number_of_statements(env: Env) -> None:
         for name in ["Phi Un", "Chi Un", "Nom 0", "Nom 1"]:
             create(c, client_named(env, name))
         assert {p: len(statements(env, c, p)) for p in paths} == few
+
+
+# --- part 3: the home page ------------------------------------------------------------------------
+
+
+def test_the_home_page_counts_the_client_invoices_for_manager_and_accountant(env: Env) -> None:
+    [sale] = store(env, sale_data("Omega Un", P1, pb="10000"))
+    with env.manager_a() as m:
+        assert 'id="client-alerts"' not in m.get("/").text  # nothing to say yet
+        m.get("/clients")
+        omega = client_named(env, "Omega Un")
+        create(m, omega)
+        assert 'id="client-alerts"' not in m.get("/").text  # due in 15 days: nothing urgent
+        _change(env, sale)  # voided: the invoice is to cancel
+        home = m.get("/")
+        assert 'id="client-alerts"' in home.text and 'id="client-overdue-count">0<' in home.text
+        assert 'id="client-to-cancel-count">1<' in home.text
+        assert "/client-reports/unpaid" in home.text and "Omega" not in home.text
+    with accountant(env) as c:
+        assert 'id="client-alerts"' in c.get("/").text
+    with env.staff_a() as s:
+        assert 'id="client-alerts"' not in s.get("/").text
+
+
+def test_the_home_page_sends_a_constant_number_of_statements_with_invoices(env: Env) -> None:
+    store(env, sale_data("Phi Un", P1, pb="1000"), sale_data("Chi Un", P2, pb="2000"))
+    with env.manager_a() as c:
+        c.get("/clients")
+        create(c, client_named(env, "Phi Un"))
+        few = len(statements(env, c, "/"))
+        store(env, *(sale_data(f"Nom {n}", pb="700") for n in range(3)))
+        c.get("/clients")
+        for name in ["Chi Un", "Nom 0", "Nom 1", "Nom 2"]:
+            create(c, client_named(env, name))
+        assert len(statements(env, c, "/")) == few

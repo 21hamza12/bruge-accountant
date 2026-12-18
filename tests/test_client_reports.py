@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from app import client_accounts as ca
+from app import client_alerts
 from app import client_invoices as ci
 from app import client_reports as cr
 from app import clients, sales
@@ -213,3 +214,29 @@ def test_a_provisional_line_is_left_out_of_what_an_invoice_asks() -> None:
     )
     row = cr._row(view, totals, date(2026, 12, 4))
     assert (row.remaining, row.provisional, row.days_overdue) == (D(400), 1, 3)
+
+
+# --- the home page alerts -------------------------------------------------------------------------
+
+
+def test_the_alerts_count_overdue_due_soon_to_cancel_and_waiting(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(31),))
+    b = office.swept("Alpha Client", P1, pb="5000", tickets=(ticket(32),))
+    c = office.swept("Alpha Client", P1, pb="7000", tickets=(ticket(33),))
+    alpha = _owner(office, a)
+    assert client_alerts.client_alerts(office.db, office.accountant, TODAY) == (
+        client_alerts.ClientAlerts(0, 0, 0, 0)
+    )
+    first, _b, _c = (invoice(office, alpha, sale).row for sale in (a, b, c))
+    office.edit(c, credit("6000", ticket(33)))  # to cancel
+    ci.request_credit_note(
+        office.db, office.accountant, first.id, reason="facture fausse", request_key=key(), now=NOW
+    )  # waits for the manager: apart, and counted as waiting
+    office.db.commit()
+    due = NOW.date() + timedelta(days=15)
+    soon = client_alerts.client_alerts(office.db, office.manager, due - timedelta(days=2))
+    late = client_alerts.client_alerts(office.db, office.manager, due + timedelta(days=1))
+    assert soon is not None and late is not None
+    assert (soon.overdue, soon.due_soon, soon.to_cancel, soon.waiting) == (0, 1, 1, 1)
+    assert (late.overdue, late.due_soon, late.overdue_amount) == (1, 0, D(5000))
+    assert client_alerts.client_alerts(office.db, office.staff, TODAY) is None

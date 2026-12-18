@@ -232,6 +232,7 @@ def _account_page(
     ids = {p.row.received_by_user_id for p in acc.payments}
     ids |= {c.row.created_by_user_id for p in acc.payments for c in p.cancellations}
     ids |= {r.row.created_by_user_id for r in acc.refunds}
+    elsewhere = {c for s in acc.sales for c in s.given_elsewhere(acc.client.id)}
     return page(
         "client_accounts/account.html",
         status_code=status_code,
@@ -239,6 +240,7 @@ def _account_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         acc=acc,
         names=ca.user_names(db, auth.user.agency_id, ids),
+        elsewhere=ca.client_codes(db, auth.user.agency_id, elsewhere),
         methods=ca.METHOD_LABELS,
         payments=sale_forms.PAYMENT_NAME,
         newest=list(reversed(acc.sales)),

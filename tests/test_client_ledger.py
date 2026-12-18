@@ -717,3 +717,14 @@ def test_property_no_more_money_leaves_than_payments_and_what_counter_sales_lost
     acc = w.totals()
     _check(acc, w.payments)
     _check_kinds(acc, w.items())
+
+
+def test_a_price_corrected_with_its_cancellation_caps_what_goes_back_without_confirming() -> None:
+    sold = SaleItem(
+        1, day(1), D(600), False, to_correct=True, all_cancelled=True,
+        before=((D(1000), False),), till_before=(D(1000),), cancel_price=D(600),
+    )  # fmt: skip
+    assert counter_room(sold, D(0)) == D(600) and counter_room(sold, D(250)) == D(350)
+    assert counter_room(sold, D(700)) == 0
+    assert counter_room(sold, D(0), beyond=True) == D(1000)
+    assert counter_room(replace(sold, cancel_price=D(2000)), D(0)) == D(1000)

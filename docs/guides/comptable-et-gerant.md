@@ -241,6 +241,20 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
     mode de chaque version) ; une version **corrigée le même jour : ne compte pas** est marquée.
     Vérifiez qu'un prix plus haut d'un autre jour n'était pas une faute de frappe. L'argent
     rendu doit avoir vraiment été reçu.
+  - **Un prix baissé le jour même de la vente** se rend à la caisse **ce jour-là** : la caisse
+    du soir est comptée sur le dernier prix de la journée, donc la différence ne peut pas être
+    enregistrée plus tard comme un remboursement (pour l'application, l'argent n'a jamais été
+    reçu).
+  - **Prix corrigé avec l'annulation** : quand un billet est annulé (ou la vente annulée) le
+    même jour avec un autre P.B que zéro, l'application ne sait pas si ce P.B est le bon prix ou
+    ce qu'il faut rendre. La version est marquée ; au-delà de ce P.B, seul le gérant rend, en
+    cochant la confirmation.
+  - **Prix remonté après un remboursement** : de l'argent a été rendu au comptoir, puis le prix
+    a été remonté un autre jour. L'application compte cette hausse comme payée au comptoir ; la
+    ligne le signale et « Comptes clients » compte ces ventes : vérifiez que la différence a bien
+    été encaissée, sinon faites corriger la vente.
+  - **Rendu quand la vente était sur un autre client** : l'argent rendu reste enregistré sur le
+    client d'alors ; la ligne le dit, avec le lien vers ce client.
   - **Si la vente change ensuite** et ne justifie plus l'argent rendu (billet rétabli, prix
     corrigé, vente passée à « Crédit »), le client doit la différence : la ligne affiche
     **Rendu au comptoir : …, dont … dû**, et ce montant est dans « Reste dû ». Si le client a

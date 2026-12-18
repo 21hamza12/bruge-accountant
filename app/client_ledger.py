@@ -111,6 +111,10 @@ class SaleItem:
     # the cash given back at the counter on it, counted (not waiting, not rejected), whatever
     # client it was entered on
     counter_given: Decimal = ZERO
+    # the lowest P.B a version voided or holding a cancelled ticket gave, the same day, to a
+    # price of the till (another one, not zero): « prix corrigé avec l'annulation ». Without the
+    # manager's confirmation, the cash given back on the sale stays within it (``counter_room``)
+    cancel_price: Decimal | None = None
 
     @property
     def history(self) -> tuple[tuple[Decimal, bool], ...]:
@@ -333,6 +337,8 @@ def _check_sale(sale: SaleItem) -> None:
             raise ValueError("a sale's P.B cannot be negative")
     if _money(sale.counter_given, "what was given back at the counter") < 0:
         raise ValueError("what was given back at the counter cannot be negative")
+    if sale.cancel_price is not None and _money(sale.cancel_price, "a corrected P.B") < 0:
+        raise ValueError("a sale's P.B cannot be negative")
 
 
 def _rises(prices: Sequence[Decimal]) -> Decimal:
@@ -354,13 +360,19 @@ def counter_room(sale: SaleItem, given_back: Decimal, *, beyond: bool = False) -
     """What may still be given back at the counter for ``sale`` once ``given_back`` (counted and
     waiting together, on every account) is: its highest P.B minus what it keeps minus what was
     given back; ``beyond`` (the manager, confirming): up to the sum of its price rises instead.
-    Nothing for a credit sale. Both read the till (``SaleItem.till``)."""
+    Without ``beyond``, a sale whose price was corrected with its cancellation the same day
+    (``SaleItem.cancel_price``) gives back at most that later P.B in all. Nothing for a credit
+    sale. Both read the till (``SaleItem.till``)."""
     _money(given_back, "what was given back")
     _check_sale(sale)
     if sale.credit_sale:
         return ZERO
     ceiling = sale.rises if beyond else sale.highest
-    return max(ZERO, ceiling - sale.keeps - given_back)
+    room = max(ZERO, ceiling - sale.keeps - given_back)
+    if beyond or sale.cancel_price is None:
+        return room
+    # a price corrected with its cancellation: beyond that later P.B, only the manager, confirming
+    return min(room, max(ZERO, sale.cancel_price - given_back))
 
 
 def refundable_credit(totals: AccountTotals, waiting: Decimal) -> Decimal:
@@ -484,3 +496,4 @@ def _totals(
         balance=balance.quantize(ZERO),
         oldest_unpaid=min(unpaid) if unpaid else None,
     )
+

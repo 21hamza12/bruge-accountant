@@ -958,3 +958,88 @@ def test_q12_a_typo_corrected_then_cancelled_all_the_same_day(office: Office) ->
         office, "Même en le confirmant", cid, "1001", who=office.manager, sale_id=a,
         beyond_limit=True,
     )  # fmt: skip
+
+
+# --- what the figures rest on (the review of G2) ----------------------------------------------
+
+
+def test_r1_a_price_corrected_with_its_cancellation_needs_the_manager_beyond_the_later_pb(
+    office: Office,
+) -> None:
+    """1 000 cash, the ticket cancelled the same day with the P.B typed 600: the day received
+    1 000, but whether 600 was the price or what is due back is not known. Up to 600 goes back
+    as usual; beyond, the manager alone, confirming, up to the 1 000."""
+    office.swept("Alpha Client", P1, pb="300")
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash", tickets=(ticket(61),))
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("600", tickets=(ticket(61, "CANX"),)), same_day=True)
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None
+    assert [(v.pb, v.counts, v.cancel_price) for v in sale.history] == [
+        (D(1000), True, D(600)), (D(600), False, None),
+    ]  # fmt: skip
+    assert acc.counter_room(sale) == D(600)
+    refused(office, "corrigé avec l'annulation", cid, "601", sale_id=a)
+    refused(office, "corrigé avec l'annulation", cid, "601", who=office.manager, sale_id=a)
+    refund(office, cid, "600", who=office.manager, sale_id=a)
+    refused(office, "au plus 0 MRU", cid, "1", who=office.manager, sale_id=a)
+    refund(office, cid, "400", who=office.manager, sale_id=a, beyond_limit=True)
+    refused(
+        office, "Même en le confirmant", cid, "1", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    assert account(office, cid).balance == D("300.00")
+
+
+def test_r1b_a_cancellation_at_pb_0_or_at_the_same_pb_changes_nothing(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash", tickets=(ticket(62),))
+    b = office.swept("Alpha Client", P1, pb="800", payment_method="cash", tickets=(ticket(63),))
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("0", tickets=(ticket(62, "CANX"),)), same_day=True)
+    office.edit(b, cash("800", tickets=(ticket(63, "CANX"),)), same_day=True)
+    office.sweep()
+    acc = account(office, cid)
+    for sale_id, room in ((a, D(1000)), (b, D(800))):
+        sale = acc.sale(sale_id)
+        assert sale is not None and acc.counter_room(sale) == room
+        assert all(v.cancel_price is None for v in sale.history)
+
+
+def test_r2_a_price_raised_after_cash_went_back_is_shown_and_counted(office: Office) -> None:
+    """1 000 cash, lowered to 600 the next day, 400 given back, raised to 1 000 a day later:
+    the rise is taken as cash paid again (nothing owed), so it is shown to be checked, and the
+    client is listed on « Comptes clients » although its account is settled."""
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("600"))
+    office.sweep()
+    refund(office, cid, "400", who=office.manager, sale_id=a, refunded_on=str(NOW.date()))
+    assert not account(office, cid).sale(a).rose_after_refund  # type: ignore[union-attr]
+    office.edit(a, cash("1000"))
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and sale.rose_after_refund and acc.balance == 0
+    [row] = [r for r in ca.account_list(office.db, office.accountant).rows if r.client.id == cid]
+    assert row.rose_after_refund == 1 and row.balance == 0
+
+
+def test_r3_cash_given_back_while_the_sale_was_on_another_client_says_so(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    other = office.found("Beta Client", P2, pb="200")
+    office.edit(a, cash("600"))
+    office.sweep()
+    refund(office, cid, "400", who=office.manager, sale_id=a)
+    assert account(office, cid).sale(a).given_elsewhere(cid) == ()  # type: ignore[union-attr]
+    link = office.link(a)
+    clients.attach_sale(
+        office.db, office.accountant, a, other.id, seen_version=link.sale_version,
+        seen_client=cid, now=NOW,
+    )  # fmt: skip
+    office.db.commit()
+    on_b = account(office, other.id).sale(a)
+    assert on_b is not None and on_b.given_elsewhere(other.id) == (cid,)
+    assert ca.client_codes(office.db, office.agency_id, [cid]) == {cid: office.client(cid).code}

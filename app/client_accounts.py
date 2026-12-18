@@ -204,6 +204,11 @@ OVER_COUNTER = (
     "corrigez d'abord le P.B de la vente. Seul le gérant peut dépasser cette limite, en le "
     "confirmant."
 )
+CANCEL_CORRECTED = (
+    "Le prix de cette vente a été corrigé avec l'annulation ({pb} MRU le même jour) : sans "
+    "confirmation, on rend au plus {room} MRU (ce P.B, moins ce qui a déjà été rendu ou attend "
+    "le gérant : {given} MRU). Seul le gérant peut rendre plus, en le confirmant."
+)
 OVER_RISES = (
     "Même en le confirmant, on ne peut rendre que {room} MRU pour cette vente : la somme de ses "
     "hausses de prix ({rises} MRU), moins ce qu'elle garde ({kept} MRU), moins ce qui a déjà "
@@ -368,6 +373,16 @@ def receivers(db: Session, agency_id: int) -> list[User]:
     )
 
 
+def client_codes(db: Session, agency_id: int, ids: Collection[int]) -> dict[int, str]:
+    """``{client id: code}``: one query (none without an id)."""
+    if not ids:
+        return {}
+    found = select(Client.id, Client.code).where(
+        Client.agency_id == agency_id, Client.id.in_(sorted(ids))
+    )
+    return {int(i): str(code) for i, code in db.execute(found)}
+
+
 def user_names(db: Session, agency_id: int, ids: Collection[int]) -> dict[int, str]:
     if not ids:
         return {}
@@ -399,6 +414,10 @@ class Version:
     # stood that day (P.B, method or kind): the forms mark it « corrigé le même jour : ne
     # compte pas »
     corrected: bool = False
+    # it stood at the end of its day and a version voided or holding a cancelled ticket gave,
+    # later that day, another P.B that is not zero (the lowest of them): the forms mark it
+    # « prix corrigé avec l'annulation », and beyond that P.B only the manager gives cash back
+    cancel_price: Decimal | None = None
 
     @property
     def gone(self) -> bool:
@@ -427,6 +446,24 @@ class SaleRow:
     # cash given back at the counter on it, on every client: counted; counted or waiting
     counter_given: Decimal = ZERO
     counter_asked: Decimal = ZERO
+    # the counted cash given back at the counter on it: the day of each, and the client (its
+    # group's) it was entered on
+    counter_days: tuple[date, ...] = ()
+    counter_clients: tuple[int, ...] = ()
+
+    @property
+    def rose_after_refund(self) -> bool:
+        """« prix remonté après un remboursement »: cash went back at the counter, then a price
+        of the till rose on a later day (taken as cash paid again: was it received?)."""
+        if not self.counter_days:
+            return False
+        first = min(self.counter_days)
+        till = [v for v in self.history if v.direct and v.counts]
+        return any(b.pb > a.pb and b.day > first for a, b in zip(till, till[1:], strict=False))
+
+    def given_elsewhere(self, client_id: int) -> tuple[int, ...]:
+        """The other clients cash was given back on for it while it was theirs."""
+        return tuple(sorted({c for c in self.counter_clients if c != client_id}))
 
     @property
     def provisional(self) -> bool:
@@ -441,10 +478,12 @@ class SaleRow:
         earlier = [v for v in self.history if v.direct and v.version_no < self.version_no]
         before = tuple((v.pb, v.payment_method == CREDIT) for v in earlier)
         till = tuple(v.pb for v in earlier if v.counts)
+        corrected = [v.cancel_price for v in earlier if v.counts and v.cancel_price is not None]
         return SaleItem(
             self.sale_id, self.day, self.pb, self.on_credit, self.to_correct, self.provisional,
             all_cancelled=self.all_cancelled, voided=self.voided, before=before,
             till_before=till, counter_given=self.counter_given,
+            cancel_price=min(corrected) if corrected else None,
         )  # fmt: skip
 
 
@@ -570,10 +609,20 @@ def _histories(db: Session, agency_id: int, sale_ids: Any) -> dict[int, tuple[Ve
             replace(
                 v, counts=last,
                 corrected=not last and not v.gone and _says(v) != _says(last_of[v.day]),
+                cancel_price=_cancel_price(v, found[i + 1 :]) if last and v.direct else None,
             )
-            for v, last in zip(found, stood, strict=True)
+            for i, (v, last) in enumerate(zip(found, stood, strict=True))
         )  # fmt: skip
     return marked
+
+
+def _cancel_price(version: Version, later: Sequence[Version]) -> Decimal | None:
+    """The lowest other, non-zero P.B a cancellation gave later the same day to ``version``
+    (the price that stood that day): « prix corrigé avec l'annulation »."""
+    found = [
+        v.pb for v in later if v.day == version.day and v.gone and v.pb != 0 and v.pb != version.pb
+    ]
+    return min(found) if found else None
 
 
 def _says(version: Version) -> tuple[Any, ...]:
@@ -773,7 +822,9 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     # entered on: the whole agency's refunds are read already, a group's need one query more.
     if members is None:
         counter = [
-            (r.row.sale_id, r.row.amount, r.state) for r in loaded.refunds if r.row.at_counter
+            (r.row.sale_id, r.row.amount, r.state, r.row.refunded_on, r.owner)
+            for r in loaded.refunds
+            if r.row.at_counter
         ]
     else:
         ids = {s.sale_id for s in (*loaded.sales, *loaded.voided)}
@@ -783,38 +834,50 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     return loaded
 
 
-def _with_counter(
-    sales: list[SaleRow], refunds: Iterable[tuple[int | None, Decimal, str]]
-) -> list[SaleRow]:
-    """``sales`` with the cash given back at the counter on each (``(sale id, amount, state)``
-    of every counter refund on them, whatever client it was entered on)."""
+CounterRefund = tuple[int | None, Decimal, str, date, int]  # sale, amount, state, day, client
+
+
+def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> list[SaleRow]:
+    """``sales`` with the cash given back at the counter on each (``(sale id, amount, state,
+    day, client)`` of every counter refund on them, whatever client it was entered on)."""
     given: dict[int, Decimal] = defaultdict(lambda: ZERO)
     asked: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    for sale_id, amount, state in refunds:
+    days: dict[int, list[date]] = defaultdict(list)
+    whose: dict[int, list[int]] = defaultdict(list)
+    for sale_id, amount, state, day, client in refunds:
         if sale_id is None or state == STATE_REJECTED:
             continue
         asked[sale_id] += amount
         if state == STATE_COUNTED:
             given[sale_id] += amount
+            days[sale_id].append(day)
+            whose[sale_id].append(client)
     return [
-        replace(s, counter_given=given[s.sale_id], counter_asked=asked[s.sale_id])
+        replace(
+            s, counter_given=given[s.sale_id], counter_asked=asked[s.sale_id],
+            counter_days=tuple(sorted(days[s.sale_id])),
+            counter_clients=tuple(sorted(set(whose[s.sale_id]))),
+        )
         if s.sale_id in asked
         else s
         for s in sales
-    ]
+    ]  # fmt: skip
 
 
-def _counter_refunds(
-    db: Session, agency_id: int, sale_ids: Collection[int]
-) -> list[tuple[int | None, Decimal, str]]:
-    """``(sale id, amount, state)`` of every counter refund on ``sale_ids``, on any client of
-    the agency. One query (none without a sale)."""
+def _counter_refunds(db: Session, agency_id: int, sale_ids: Collection[int]) -> list[CounterRefund]:
+    """``(sale id, amount, state, day, client)`` of every counter refund on ``sale_ids``, on
+    any client of the agency (the client's group). One query (none without a sale)."""
     if not sale_ids:
         return []
+    taker = aliased(Client)
     rows = db.execute(
         select(
             ClientRefund.sale_id, ClientRefund.amount, ClientRefund.needs_approval,
-            ClientAccountDecision.decision,
+            ClientAccountDecision.decision, ClientRefund.refunded_on, root_id(taker),
+        )
+        .join(
+            taker,
+            and_(taker.agency_id == ClientRefund.agency_id, taker.id == ClientRefund.client_id),
         )
         .outerjoin(
             ClientAccountDecision,
@@ -829,13 +892,13 @@ def _counter_refunds(
             ClientRefund.sale_id.in_(sorted(sale_ids)),
         )
     )  # fmt: skip
-    out: list[tuple[int | None, Decimal, str]] = []
-    for sale_id, amount, needs_approval, decision in rows:
+    out: list[CounterRefund] = []
+    for sale_id, amount, needs_approval, decision, day, client in rows:
         if not needs_approval or decision == DECISION_APPROVE:
             state = STATE_COUNTED
         else:
             state = STATE_PENDING if decision is None else STATE_REJECTED
-        out.append((sale_id, amount, state))
+        out.append((sale_id, amount, state, day, int(client)))
     return out
 
 
@@ -1000,6 +1063,7 @@ class AccountRow:
     to_correct: int
     waiting: int  # refunds and cancellations waiting for the manager
     said_paid: int = 0  # credit sales said paid at the counter, nothing recorded
+    rose_after_refund: int = 0  # « prix remonté après un remboursement »
 
     def age(self, today: date) -> int | None:
         return None if self.oldest_unpaid is None else (today - self.oldest_unpaid).days
@@ -1064,6 +1128,11 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
     for r in loaded.refunds:
         refunds[r.owner].append(r)
     owners = {o for o in sales if o is not None} | set(payments) | set(refunds)
+    rose = {  # « prix remonté après un remboursement », on a counted line
+        owner: sum(1 for s in found if s.rose_after_refund and not s.to_correct)
+        for owner, found in sales.items()
+        if owner is not None
+    }
     computed: dict[int, tuple[AccountTotals, int, int]] = {}
     for owner in owners:  # (totals, sales to correct, requests waiting)
         totals = _compute(sales.get(owner, []), payments.get(owner, []), refunds.get(owner, []))
@@ -1071,7 +1140,7 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
             1 for p in payments.get(owner, []) for c in p.cancellations if c.state == STATE_PENDING
         )
         fix = len(totals.to_correct)
-        if totals.balance != 0 or fix or waiting:
+        if totals.balance != 0 or fix or waiting or rose.get(owner):
             computed[owner] = (totals, fix, waiting)
     matching = _matching_roots(agency_id, query)
     if matching is not None:
@@ -1103,10 +1172,13 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
         else {}
     )
     rows = [
-        AccountRow(clients[k], t.balance, t.credit, t.oldest_unpaid, fix, waiting, len(t.said_paid))
+        AccountRow(
+            clients[k], t.balance, t.credit, t.oldest_unpaid, fix, waiting, len(t.said_paid),
+            rose.get(k, 0),
+        )
         for k, (t, fix, waiting) in shown
         if k in clients
-    ]
+    ]  # fmt: skip
     nameless = sales.get(None, [])
     owed = [s for s in nameless if s.credit_sale]
     unnamed = Unnamed(
@@ -1588,6 +1660,16 @@ def _check_refund(
         room = counter_room(item, given)
         if value <= room:
             return False
+        if (
+            not beyond
+            and item.cancel_price is not None
+            and room < counter_room(replace(item, cancel_price=None), given)
+        ):
+            raise AccountConflict(
+                CANCEL_CORRECTED.format(
+                    pb=money_fr(item.cancel_price), room=money_fr(room), given=money_fr(given)
+                )
+            )
         if not beyond:
             raise AccountConflict(
                 OVER_COUNTER.format(

@@ -911,9 +911,16 @@ def _partner_names(db: Session, agency_id: int) -> dict[int, str]:
     return {row.id: row.name for row in rows}
 
 
-def build_report(db: Session, actor: User, period: Period, *, today: date) -> Report:
+def build_report(
+    db: Session, actor: User, period: Period, *, today: date, totals_only: bool = False
+) -> Report:
     """The report of ``period`` for the actor's agency; ``ReportForbidden`` for anybody but the
-    manager (nothing is read)."""
+    manager (nothing is read).
+
+    ``totals_only`` (« Résumé du matin ») counts exactly the same totals, sales to correct and
+    refunds without an amount, but reads nothing that only names or checks: not the earlier
+    versions of the sales (``unchanged_prices`` is empty), nor the owners of the signs or the
+    partners' names (the breakdowns and the sales to correct carry the fallback labels)."""
     if not permissions.can_see_sales_report(actor):
         raise ReportForbidden(NO_PERMISSION)
     agency_id = actor.agency_id
@@ -923,7 +930,7 @@ def build_report(db: Session, actor: User, period: Period, *, today: date) -> Re
         (row, lines_from_json(row.tickets))
         for row in _sales_between(db, agency_id, previous.start, period.end)
     ]
-    history = _history(db, agency_id, previous.start, period.end)
+    history = {} if totals_only else _history(db, agency_id, previous.start, period.end)
     # A sale is filed under its newest ticket: an older one is in an earlier report.
     floor = previous.start - EARLY_REPORT
     old_days = {
@@ -972,8 +979,8 @@ def build_report(db: Session, actor: User, period: Period, *, today: date) -> Re
     for refund in refunds:
         add(refund.day, refund.sign, refund.airline, refund.side, refund.figures)
 
-    owners = repository.sign_owners(db, agency_id)
-    names = _partner_names(db, agency_id)
+    owners = {} if totals_only else repository.sign_owners(db, agency_id)
+    names = {} if totals_only else _partner_names(db, agency_id)
     airlines = _by_revenue(
         Line(code, airline_name(code), f)
         for code, f in by_airline.found.items()

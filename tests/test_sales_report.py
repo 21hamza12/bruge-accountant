@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import event, insert, select
 from sqlalchemy.orm import Session
 
 from app import approvals, flags, partners, sales, sales_report
@@ -1137,3 +1137,51 @@ def test_the_reads_of_the_report_use_their_indexes(web_db: WebDb) -> None:
             assert "Seq Scan" not in node_types, f"{marker}: sequential scan in {node_types}"
     finally:
         w.close()
+
+
+def test_totals_only_counts_the_same_and_reads_less(books: Books) -> None:
+    """« Résumé du matin »'s path: the same totals (both periods), commission, sales to correct,
+    refunds without an amount and open days as the full report, on a mixed month; it does not
+    read the earlier versions, the owners of the signs or the partners' names."""
+    pid = books.partner("Partenaire Un", "300")
+    a, b = books.doc(), books.doc()
+    books.sell(OCT_1, books.ticket("1000", doc=a), pb="1400")
+    books.sell(date(2026, 10, 2), books.ticket("900"), partner_id=pid, sign=SIGN2)
+    keep = books.ticket("1000")
+    changed = books.sell(date(2026, 10, 3), keep, books.ticket("700", trnc="CANX"), pb="2000")
+    edit(books, changed, [keep], "2000")  # « Prix à vérifier »: the full report only
+    books.sell(date(2026, 10, 4), books.ticket("800"), books.ticket("300", trnc="CANX"))
+    books.sell(date(2026, 9, 20), books.ticket("600"), books.ticket("200", trnc="CANX"))
+    books.upload(OCT_1, comm(a, "40.50"), rfnd(b, "500"))
+    books.upload(date(2026, 10, 5), amadeus_line(doc=books.doc(), total=None, trnc="RFND"))
+    full = books.report()
+    seen: list[str] = []
+
+    def listener(*args: Any) -> None:
+        if "set_config" not in args[2]:  # the tenant setting (Postgres)
+            seen.append(args[2])
+
+    engine = books.db.get_bind()
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        quick = sales_report.build_report(
+            books.db, books.manager, Period(CUSTOM, OCT_1, OCT_18), today=TODAY, totals_only=True
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    assert full.unchanged_prices and not quick.unchanged_prices
+    for name in (
+        "totals", "previous_totals", "has_commission", "open_days", "previous_open_days",
+        "refunds_without_amount", "previous_refunds_without_amount",
+    ):  # fmt: skip
+        assert getattr(quick, name) == getattr(full, name), name
+    assert sales_report.compare_rows(quick) == sales_report.compare_rows(full)
+    assert [(s.sale_id, s.previous) for s in quick.to_correct] == [
+        (s.sale_id, s.previous) for s in full.to_correct
+    ]
+    assert len(full.to_correct) == 2 and full.previous_to_correct == 1
+    assert full.totals.commission == D("40.50") and full.totals.refunds == 1
+    read = " ".join(seen).lower()
+    assert "from partners" not in read and "staff_sign_links" not in read
+    assert "sale_versions.version_no <" not in read  # the earlier versions
+    assert len(seen) <= 5  # sales, commissions, refund lines, their sales, open days

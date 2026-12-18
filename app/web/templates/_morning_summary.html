@@ -31,8 +31,14 @@
       </tbody>
     </table>
   </div>
-  {% else %}
+  {% elif not morning.to_correct %}
   <p class="muted" id="morning-no-sales">{{ _("Aucune vente hier.") }}</p>
+  {% endif %}
+  {% if morning.to_correct %}
+  <p id="morning-to-correct"><a href="{{ morning.figures_link }}#to-correct-title">{{ ngettext("%(num)d vente à corriger", "%(num)d ventes à corriger", morning.to_correct) }}</a>{{ _(" : hors des chiffres jusqu'à sa correction.") if morning.to_correct == 1 else _(" : hors des chiffres jusqu'à leur correction.") }}</p>
+  {% endif %}
+  {% if morning.refunds_without_amount %}
+  <p id="morning-no-amount">{{ ngettext("%(num)d remboursement sans montant : non compté.", "%(num)d remboursements sans montant : non comptés.", morning.refunds_without_amount) }}</p>
   {% endif %}
   {% if morning.provisional %}<p class="help">{{ _("Hier n'est pas encore clôturé : ces chiffres peuvent encore changer.") }}</p>{% endif %}
   {% if morning.previous_provisional %}<p class="help">{{ _("Avant-hier n'est pas clôturé non plus.") }}</p>{% endif %}

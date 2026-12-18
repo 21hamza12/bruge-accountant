@@ -5,21 +5,23 @@ days not closed and flags waiting. docs/design/18-reports-plan.md §1 and « H3 
   uses for days, UTC = Nouakchott time); on a Monday it is the Sunday. It is compared with the day
   before it.
 * **The manager** gets yesterday's figures from « Bilan des ventes » (``sales_report.build_report``
-  over that one day, and its own comparison rows): sales, tickets, refunds, P.B, cost, profit,
-  margin, « provisoire » by the report's own rule. Nothing is recomputed here.
-* **The accountant** gets the counts of sales and the « P.B total » of the two days, exactly as the
-  list of days shows them to her (``sales.day_totals`` with the cost left out; she may see totals,
-  ``permissions.can_see_totals``, never the profit, decisions 24 and 26). No cost, no profit, no
-  margin: they are not even computed for her.
+  over that one day with ``totals_only``, and its own comparison rows): sales, tickets, refunds,
+  P.B, cost, profit, margin, « provisoire » by the report's own rule. Nothing is recomputed here.
+  The sales to correct of yesterday (left out of the figures) and the refunds without an amount
+  are said apart, as the report says them: a day whose only sale is to correct is not « no sale ».
+* **The accountant** gets the counts of sales and the « P.B total » of the two days, as the list
+  of days shows them to her (the active sales the day list counts, their P.B summed; she may see
+  totals, ``permissions.can_see_totals``, never the profit, decisions 24 and 26). No cost, no
+  profit, no margin: no cost is even summed for her.
 * **Both** get the client invoices overdue and the partners late (the alerts the home page already
   read, ``client_alerts`` and ``partner_alerts``: no statement more), the days not closed (count and
   oldest) and the flags waiting (open or answered), in one statement of counts.
 * **Agents** get nothing (None): what they may see is already on their home page.
 
-A fixed number of statements whatever the data: the manager adds the report's (eight at most) and
-one; the accountant adds two; an agent none. When a statement fails the home page opens without
-the block, as for the client alerts: rolled back, the tenant binding put back, logged by the
-error's type and the agency's id only.
+A fixed number of statements whatever the data: the manager adds the report's totals (five at
+most) and one; the accountant adds two; an agent none. When a statement fails the home page opens
+without the block, as for the client alerts: rolled back, the tenant binding put back, logged by
+the error's type and the agency's id only.
 """
 
 from __future__ import annotations
@@ -37,7 +39,15 @@ from sqlalchemy.orm import Session
 from app import permissions, sales, sales_report
 from app.client_alerts import ClientAlerts
 from app.formatting import money_fr
-from app.models import DAY_CLOSED, FLAG_ANSWERED, FLAG_OPEN, ComparisonFlag, ReportDay, User
+from app.models import (
+    DAY_CLOSED,
+    FLAG_ANSWERED,
+    FLAG_OPEN,
+    SALE_VOIDED,
+    ComparisonFlag,
+    ReportDay,
+    User,
+)
 from app.partner_alerts import PartnerAlerts
 from app.partner_ledger import ZERO
 from app.sales_report import CUSTOM, CompareRow, Period, ReportError, percent_fr
@@ -73,6 +83,8 @@ class MorningSummary:
     previous_provisional: bool  # the day before is not closed
     rows: tuple[CompareRow, ...]  # yesterday next to the day before
     waiting: Waiting
+    to_correct: int = 0  # the manager's: yesterday's sales to correct, out of the figures
+    refunds_without_amount: int = 0  # the manager's: yesterday's RFND lines with no amount
 
     @property
     def figures_link(self) -> str:
@@ -104,17 +116,20 @@ def _row(label: str, now: Decimal, before: Decimal, *, count: bool = False) -> C
 def _accountant_rows(
     db: Session, actor: User, yesterday: date, before: date
 ) -> tuple[tuple[CompareRow, ...], bool]:
-    """Counts of sales and P.B totals as the list of days gives them (no cost, no profit)."""
+    """Counts of sales and P.B totals as the list of days gives them (``sales.day_totals``: the
+    sales not voided, their P.B added up), the cost never summed, so no profit either."""
     views = sales.sales_for_days_for(db, actor, [yesterday, before])
-    now, then = (
-        sales.day_totals([v for v in views if v.day == day], with_profit=False, with_money=True)
-        for day in (yesterday, before)
-    )
+
+    def count_and_pb(day: date) -> tuple[int, Decimal]:
+        of_day = [v for v in views if v.day == day and v.status != SALE_VOIDED]
+        return len(of_day), sum((v.pb for v in of_day), ZERO)
+
+    (now, now_pb), (then, then_pb) = count_and_pb(yesterday), count_and_pb(before)
     rows = (
-        _row(SALES_LABEL, Decimal(now.sales), Decimal(then.sales), count=True),
-        _row(PB_TOTAL_LABEL, now.revenue or ZERO, then.revenue or ZERO),
+        _row(SALES_LABEL, Decimal(now), Decimal(then), count=True),
+        _row(PB_TOTAL_LABEL, now_pb, then_pb),
     )
-    return rows, now.sales > 0
+    return rows, now > 0
 
 
 def _counts(
@@ -174,13 +189,16 @@ def _build(
         db, actor.agency_id, today, yesterday, before
     )
     with_profit = permissions.can_see_sales_report(actor) and permissions.can_see_profit(actor)
+    to_correct = without_amount = 0
     if with_profit:
         report = sales_report.build_report(
-            db, actor, Period(CUSTOM, yesterday, yesterday), today=today
+            db, actor, Period(CUSTOM, yesterday, yesterday), today=today, totals_only=True
         )
         rows = tuple(sales_report.compare_rows(report))
         has_sales = report.has_figures
         provisional, previous_provisional = report.provisional, report.previous_provisional
+        to_correct = len(report.to_correct) - report.previous_to_correct  # yesterday's only
+        without_amount = report.refunds_without_amount
     else:
         rows, has_sales = _accountant_rows(db, actor, yesterday, before)
         # The report's rule for a past day: written to (it has a day) and not closed.
@@ -205,6 +223,8 @@ def _build(
         previous_provisional=previous_provisional,
         rows=rows,
         waiting=waiting,
+        to_correct=to_correct,
+        refunds_without_amount=without_amount,
     )
 
 

@@ -16,17 +16,28 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app import client_alerts, morning_summary, partner_alerts, sales, sales_report, tenancy
+from app import (
+    client_alerts,
+    morning_summary,
+    partner_alerts,
+    sales,
+    sales_report,
+    sales_rules,
+    tenancy,
+)
 from app.client_alerts import ClientAlerts
 from app.models import ReportDay
 from app.partner_alerts import PartnerAlert, PartnerAlerts
 from app.partner_ledger import ALERT_OVERDUE
+from tests.builders import amadeus_line, build_amadeus_xlsx
 from tests.flag_support import D20, D21, FlagWorld
 from tests.page_support import Env, fr
 from tests.test_query_counts import statements
 from tests.test_sale_pages import (
     D1,
     D2,
+    D3,
+    D4,
     SIGN,
     TODAY,
     YESTERDAY,
@@ -97,14 +108,97 @@ def test_the_manager_sees_yesterdays_figures_from_the_sales_report(env: Env) -> 
     assert link in html
 
 
-def test_the_figures_follow_the_sales_report_exactly(env: Env) -> None:
-    """The same figures as « Bilan des ventes » for that one day: nothing recomputed."""
+def bilan_totals(html: str) -> dict[str, list[str]]:
+    """The totals table of « Bilan des ventes », by row label: this period, the one before, the
+    change and the percentage."""
+    table = html.split('id="totals"')[1].split("</table>")[0]
+    out: dict[str, list[str]] = {}
+    for row in re.findall(r"<tr>(.*?)</tr>", table, re.S)[1:]:
+        cells = [text_of(c).strip() for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
+        out[cells[0]] = cells[1:]
+    return out
+
+
+def amadeus_for(env: Env, day: str, *lines: dict[str, Any]) -> None:
+    """An Amadeus report dated ``day`` (a day of October 2026), uploaded the day after."""
+    after = date.fromisoformat(day) + timedelta(days=1)
+    current = f"{after:%d}-OCT-2026"
+    data = build_amadeus_xlsx(list(lines), range_raw=f"{day[-2:]}OCT", current=current)
+    env.load(data=data)
+
+
+@pytest.mark.parametrize("kind", ["plain", "refund", "commission"])
+def test_the_figures_follow_the_sales_report_exactly(env: Env, kind: str) -> None:
+    """The same figures as « Bilan des ventes » for that one day, row by row and cell by cell:
+    nothing recomputed. Also with a refund (RFND) and with an airline commission."""
     sell_yesterday(env)
+    enter(env.manager_a(), tk(D2, "1000"), staff_sign=SIGN, day=DAY_BEFORE, pb="1100")
+    if kind == "refund":
+        amadeus_for(env, YESTERDAY, amadeus_line(doc=D1, total="-1234", trnc="RFND"))
+    elif kind == "commission":
+        amadeus_for(env, YESTERDAY, amadeus_line(doc=D1, total=COST, COMM="321.50"))
     c = env.manager_a()
     report = c.get(f"/sales-report?period=custom&start={YESTERDAY}&end={YESTERDAY}").text
-    totals = report.split('id="totals"')[1].split("</table>")[0]
-    for label, (now, *_rest) in rows(c.get("/").text).items():
-        assert now in text_of(totals), label
+    expected = bilan_totals(report)
+    found = rows(c.get("/").text)
+    assert found == expected
+    if kind == "refund":
+        assert expected["Remboursements"][0] == "1"
+        assert expected["Montant remboursé (Amadeus)"][0] == fr(1234)
+    elif kind == "commission":
+        assert expected["Commission des compagnies"][0] == "321,50"
+    else:
+        assert "Remboursements" not in expected and "Commission des compagnies" not in expected
+
+
+# --- sales left out of the figures ----------------------------------------------------------------
+
+TO_CORRECT_LINK = (
+    f"/sales-report?period=custom&amp;start={YESTERDAY}&amp;end={YESTERDAY}#to-correct-title"
+)
+
+
+def sell_to_correct_yesterday(env: Env) -> None:
+    """A direct sale holding a cancelled ticket: « vente à corriger », out of the figures."""
+    enter(env.manager_a(), tk(D3), tk(D4, "500", trnc="CANX"), staff_sign=SIGN, day=YESTERDAY)
+
+
+def test_a_sale_to_correct_alone_is_not_no_sale(env: Env) -> None:
+    sell_to_correct_yesterday(env)
+    c = env.manager_a()
+    html = c.get("/").text
+    shown = block(html)
+    assert "Aucune vente hier." not in shown and 'id="morning-no-sales"' not in html
+    assert "1 vente à corriger : hors des chiffres" in shown
+    line = re.search(r'id="morning-to-correct">(.*?)</p>', html, re.S)
+    assert line and f'href="{TO_CORRECT_LINK}"' in line.group(1)
+    target = c.get(TO_CORRECT_LINK.replace("&amp;", "&").split("#")[0]).text
+    assert 'id="to-correct-title"' in target  # the anchor the link goes to
+
+
+def test_a_sale_to_correct_next_to_counted_sales(env: Env) -> None:
+    sell_yesterday(env)
+    sell_to_correct_yesterday(env)
+    enter(env.manager_a(), tk(D2, "1000"), staff_sign=SIGN, day=DAY_BEFORE, pb="1100")
+    html = env.manager_a().get("/").text
+    shown = block(html)
+    assert rows(html)["Ventes"][:3] == ["1", "1", "0"]  # the sale to correct is not counted
+    assert "1 vente à corriger : hors des chiffres" in shown
+    assert "Aucune vente hier." not in shown
+
+
+def test_a_sale_to_correct_of_the_day_before_is_not_yesterdays(env: Env) -> None:
+    enter(env.manager_a(), tk(D3), tk(D4, "500", trnc="CANX"), staff_sign=SIGN, day=DAY_BEFORE)
+    html = env.manager_a().get("/").text
+    assert 'id="morning-to-correct"' not in html and "Aucune vente hier." in block(html)
+
+
+def test_a_refund_without_an_amount_is_said(env: Env) -> None:
+    sell_yesterday(env)
+    amadeus_for(env, YESTERDAY, amadeus_line(doc="1990000077", total=None, trnc="RFND"))
+    html = env.manager_a().get("/").text
+    line = re.search(r'id="morning-no-amount">(.*?)</p>', html, re.S)
+    assert line and "1 remboursement sans montant : non compté" in text_of(line.group(1))
 
 
 def test_a_closed_yesterday_is_not_provisional(env: Env) -> None:
@@ -127,6 +221,34 @@ def test_the_accountant_sees_counts_and_pb_total_never_cost_profit_or_margin(env
         assert word not in shown, word
     for amount in (fr(54321), PROFIT, MARGIN, fr(23456)):
         assert amount not in html, amount  # not on the whole page
+
+
+def test_the_accountants_figures_never_sum_a_cost(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Her block sums the P.B only: the cost of a sale is never even added up for it."""
+    sell_yesterday(env)
+    c = accountant(env)
+
+    def no_cost(*args: Any) -> Any:
+        raise AssertionError("a cost was summed for the accountant")
+
+    monkeypatch.setattr(sales_rules, "sale_cost", no_cost)
+    found = rows(c.get("/").text)
+    assert found["P.B total"][0] == fr(77777)
+
+
+@pytest.mark.parametrize("sold", [True, False])
+def test_the_accountants_link_to_yesterday_opens(env: Env, sold: bool) -> None:
+    """Yesterday's day page opens even when yesterday has no day at all (nobody wrote to it)."""
+    if sold:
+        sell_yesterday(env)
+    c = accountant(env)
+    html = c.get("/").text
+    if not sold:  # nothing written to yesterday: no report day, so not provisional
+        assert "Aucune vente hier." in block(html) and "Provisoire" not in block(html)
+    assert f'href="/days/{YESTERDAY}"' in html
+    assert c.get(f"/days/{YESTERDAY}").status_code == 200
 
 
 def test_an_agent_gets_no_block_and_no_total(env: Env) -> None:
@@ -281,7 +403,7 @@ def _grow(env: Env) -> None:
         enter(c, tk(f"399{day[-2:]}00000", "800"), staff_sign=SIGN, day=day, pb="900")
 
 
-@pytest.mark.parametrize(("role", "added"), [("manager", 9), ("accountant", 2), ("staff", 0)])
+@pytest.mark.parametrize(("role", "added"), [("manager", 6), ("accountant", 2), ("staff", 0)])
 def test_the_block_adds_a_fixed_number_of_statements(
     env: Env, monkeypatch: pytest.MonkeyPatch, role: str, added: int
 ) -> None:

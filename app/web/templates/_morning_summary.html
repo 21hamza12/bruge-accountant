@@ -1,0 +1,53 @@
+{# « Résumé du matin » (phase H3): app/morning_summary.py. Manager: the figures of « Bilan des ventes »; accountant: counts and P.B total only; agents: nothing. #}
+{% if morning %}
+<section class="card" aria-labelledby="morning-title" id="morning-summary">
+  <div class="card-head">
+    <h2 class="card-title" id="morning-title">{{ _("Résumé du matin") }}</h2>
+    {% if morning.provisional %}<span class="pill pill-amber">{{ _("Provisoire") }}</span>{% endif %}
+  </div>
+  <p class="muted" id="morning-figures-title">{{ _("Hier, %(date)s, comparé au %(before)s", date=morning.yesterday|date_fr(weekday=True), before=morning.day_before|date_fr) }}</p>
+  {% if morning.has_sales %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _("Chiffres d'hier (défilement horizontal)") }}">
+    <table class="table" aria-labelledby="morning-figures-title" id="morning-figures">
+      <thead>
+        <tr>
+          <th scope="col">{{ _("Chiffre") }}</th>
+          <th scope="col" class="col-end">{{ _("Hier") }}</th>
+          <th scope="col" class="col-end">{{ _("Avant-hier") }}</th>
+          <th scope="col" class="col-end">{{ _("Écart") }}</th>
+          <th scope="col" class="col-end">{{ _("Évolution") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in morning.rows %}
+        <tr>
+          <th scope="row">{{ row.label }}</th>
+          <td class="col-end num">{{ row.now }}</td>
+          <td class="col-end num">{{ row.before }}</td>
+          <td class="col-end num">{{ row.change }}</td>
+          <td class="col-end num">{{ row.percent }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted" id="morning-no-sales">{{ _("Aucune vente hier.") }}</p>
+  {% endif %}
+  {% if morning.provisional %}<p class="help">{{ _("Hier n'est pas encore clôturé : ces chiffres peuvent encore changer.") }}</p>{% endif %}
+  {% if morning.previous_provisional %}<p class="help">{{ _("Avant-hier n'est pas clôturé non plus.") }}</p>{% endif %}
+  <p><a class="card-link card-link-next" href="{{ morning.figures_link }}">{% if morning.with_profit %}{{ _("Bilan des ventes d'hier") }}{% else %}{{ _("Journée d'hier") }}{% endif %}</a></p>
+  {% set w = morning.waiting %}
+  <div class="subsection">
+    <span class="subsection-title">{{ _("À suivre") }}</span>
+    {% if w.client_overdue is not none %}
+    <div class="stat-row" id="morning-clients-late"><a href="/client-reports/unpaid">{{ _("Factures clients échues") }}</a><span class="num">{% if w.client_overdue %}{{ _("%(count)s · %(amount)s %(currency)s", count=w.client_overdue, amount=w.client_overdue_amount|money_fr, currency=agency.currency) }}{% else %}0{% endif %}</span></div>
+    {% endif %}
+    {% if w.partner_overdue is not none %}
+    <div class="stat-row" id="morning-partners-late"><a href="/partner-accounts">{{ _("Partenaires en retard (période la plus ancienne due)") }}</a><span class="num">{% if w.partner_overdue %}{{ _("%(count)s · %(amount)s %(currency)s", count=w.partner_overdue, amount=w.partner_overdue_amount|money_fr, currency=agency.currency) }}{% else %}0{% endif %}</span></div>
+    {% endif %}
+    <div class="stat-row" id="morning-open-days">{% if w.oldest_open %}<a href="/days/{{ w.oldest_open.isoformat() }}/close">{{ _("Journées non clôturées") }}</a><span class="num">{{ _("%(count)s · la plus ancienne : %(date)s", count=w.open_days, date=w.oldest_open|date_fr) }}</span>{% else %}<a href="/days">{{ _("Journées non clôturées") }}</a><span class="num">0</span>{% endif %}</div>
+    <div class="stat-row" id="morning-flags"><a href="/flags">{{ _("Écarts en attente") }}</a><span class="num">{{ w.flags_waiting }}</span></div>
+  </div>
+</section>
+{% endif %}

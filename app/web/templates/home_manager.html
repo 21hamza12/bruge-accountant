@@ -3,6 +3,7 @@
 {% from "_bookings.html" import ticket_count %}
 {% block title %}{{ _("Tableau de bord") }}{% endblock %}
 {% block content %}
+{% include "_morning_summary.html" %}
 {% if shell.can_chat %}<p class="chat-entry"><a class="card-link" href="/chat">{{ icon("chat", small=true) }}{{ _("Discussion") }}</a></p>{% endif %}
 {% if shell.can_see_sales_report %}<p><a class="card-link" href="/sales-report">{{ icon("trend", small=true) }}{{ _("Bilan des ventes") }}</a></p>{% endif %}
 {% include "_partner_alerts.html" %}

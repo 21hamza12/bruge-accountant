@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from app import client_alerts, partner_alerts, sales
+from app import client_alerts, morning_summary, partner_alerts, sales
 from app.clock import Clock
 from app.comparison import normalise_doc
 from app.dashboard import chart_bars, is_cancelled, summarize
@@ -42,13 +42,18 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 def _manager_context(db: Session, shell: Shell, day: date | None, today: date) -> dict[str, Any]:
     summary = summarize(tickets_for_day(db, shell.agency.id, day)) if day else None
+    partners_late = partner_alerts.partner_alerts(db, shell.user, today)
+    clients_late = client_alerts.client_alerts(db, shell.user, today)
     return {
         "day": day,
         "summary": summary,
         "bars": chart_bars(summary.airlines) if summary else (),
         "owners": shell.owners,
-        "partner_alerts": partner_alerts.partner_alerts(db, shell.user, today),
-        "client_alerts": client_alerts.client_alerts(db, shell.user, today),
+        "partner_alerts": partners_late,
+        "client_alerts": clients_late,
+        "morning": morning_summary.morning_summary(
+            db, shell.user, today, partner=partners_late, client=clients_late
+        ),
     }
 
 

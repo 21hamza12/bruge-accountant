@@ -11,14 +11,16 @@ sale said paid at the counter (``said_paid``) prints « Dite payée au comptoir 
 cancel by a credit note (``InvoiceView.to_cancel``: it asks for what its sales no longer owe), or
 whose cancellation waits for the manager, is shown apart under its own heading, out of every
 total and of anything that looks like a reminder. A fixed number of queries
-(``client_invoices.agency_invoices``, then the clients).
+(``client_invoices.agency_invoices``, live only: the accounts of the clients that have one,
+then the clients).
 
 **« Situation de client »** (``client_situation``): one client's statement (its group: the
 clients merged into it) over a period, from ``client_situation.situation``: the balance before,
 every sale, payment, money given back and cancellation in date order with the running balance,
 the balance after, and the client's live invoices. The balance always agrees with the account
-(``compute_account``) at the same date; today it is the account page's balance. A fixed number
-of queries.
+(``compute_account``) as it is today, cut at the same date; today it is the account page's
+balance (past periods are recomputed from the sales as they are now: ``RECOMPUTED_NOTE``). At
+most ``MAX_LINES`` lines. A fixed number of queries.
 
 Every query filters on the agency explicitly, on top of row-level security. Nothing here writes.
 """
@@ -200,7 +202,7 @@ def unpaid_invoices(db: Session, actor: User, *, today: date | None = None) -> U
     ca._require(db, actor, "client_unpaid_invoices", utc_now(), None)
     agency_id = actor.agency_id
     day = today or utc_now().date()
-    views, accounts = ci.agency_invoices(db, agency_id)
+    views, accounts = ci.agency_invoices(db, agency_id, live_only=True)
     live = [v for v in views if v.live]
     clients = _clients(db, agency_id, {v.owner for v in live})
     by_client: dict[int, list[UnpaidRow]] = defaultdict(list)

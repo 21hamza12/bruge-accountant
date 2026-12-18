@@ -934,15 +934,27 @@ def _rank(today: date) -> Any:
 
 
 def _states(
-    db: Session, agency_id: int, rows: Sequence[Any]
+    db: Session, agency_id: int, rows: Sequence[Any], *, narrow: bool = False
 ) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
     """The invoices of ``rows`` (``(invoice, its client's root)``, every invoice of the agency
     or a part of them) with their state today, and the account of each of their clients: the
-    accounts read as « Comptes clients » does, then three queries."""
+    accounts read as « Comptes clients » does, then three queries. ``narrow``: only the
+    accounts of their clients are read (their groups, as each account page reads its own), not
+    the whole agency's."""
     invoices = [inv for inv, _r in rows]
     owners = {inv.client_id: int(r) for inv, r in rows}
-    loaded = ca._load(db, agency_id, None) if invoices else ca._Loaded()
     wanted_owners = set(owners.values())
+    if not invoices:
+        loaded = ca._Loaded()
+    elif narrow:
+        roots = sorted(wanted_owners)
+        members = select(Client.id).where(
+            Client.agency_id == agency_id,
+            or_(Client.id.in_(roots), Client.merged_into_id.in_(roots)),
+        )
+        loaded = ca._load(db, agency_id, members)
+    else:
+        loaded = ca._load(db, agency_id, None)
     sales_of: dict[int, list[SaleRow]] = defaultdict(list)
     for s in loaded.sales:
         if s.owner in wanted_owners:
@@ -961,22 +973,30 @@ def _states(
 
 
 def agency_invoices(
-    db: Session, agency_id: int
+    db: Session, agency_id: int, *, live_only: bool = False
 ) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
     """Every invoice of the agency with its state today (no lines), and the accounts of their
-    clients (G4: « Factures impayées », the home page alerts, the chat). A fixed number of
-    queries, whatever the number of invoices and clients; one when there is no invoice."""
+    clients (G4: « Factures impayées », the home page alerts, the chat). ``live_only``: the
+    invoices without a credit note, and only the accounts of their clients (the home page reads
+    them on every view: never the agency's whole client accounts). A fixed number of queries,
+    whatever the number of invoices and clients; one when there is no invoice."""
     member = aliased(Client)
+    wanted = [ClientInvoice.agency_id == agency_id]
+    if live_only:
+        cancelled = select(ClientCreditNote.invoice_id).where(
+            ClientCreditNote.agency_id == agency_id
+        )
+        wanted.append(ClientInvoice.id.not_in(cancelled))
     rows = db.execute(
         select(ClientInvoice, root_id(member))
         .join(
             member,
             and_(member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id),
         )
-        .where(ClientInvoice.agency_id == agency_id)
+        .where(*wanted)
         .order_by(ClientInvoice.seq)
     )
-    return _states(db, agency_id, list(rows))
+    return _states(db, agency_id, list(rows), narrow=live_only)
 
 
 def invoice_list(

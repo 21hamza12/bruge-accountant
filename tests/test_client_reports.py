@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import io
+import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -436,3 +437,53 @@ def test_the_alerts_count_overdue_due_soon_to_cancel_and_waiting(office: Office)
     assert (soon.overdue, soon.due_soon, soon.to_cancel, soon.waiting) == (0, 1, 1, 1)
     assert (late.overdue, late.due_soon, late.overdue_amount) == (1, 0, D(5000))
     assert client_alerts.client_alerts(office.db, office.staff, TODAY) is None
+
+
+def test_the_alerts_read_only_the_accounts_of_clients_with_a_live_invoice(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client without an invoice, or whose only invoice is cancelled, is not read: the home
+    page does not load the agency's whole client accounts. The counts are the same."""
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(91),))
+    z = office.swept("Beta Client", P2, pb="3000", tickets=(ticket(92),))
+    office.swept("Gamma Client", "+22230000009", pb="2000", tickets=(ticket(93),))
+    alpha, beta = _owner(office, a), _owner(office, z)
+    invoice(office, alpha, a)
+    gone = invoice(office, beta, z).row
+    ci.request_credit_note(
+        office.db, office.manager, gone.id, reason="facture fausse", request_key=key(), now=NOW
+    )  # the manager's credit note counts: the invoice is cancelled
+    office.db.commit()
+    read: list[set[int | None]] = []
+    real = ca._load
+
+    def spy(db: Any, agency_id: int, members: Any) -> Any:
+        loaded = real(db, agency_id, members)
+        read.append({s.owner for s in loaded.sales})
+        return loaded
+
+    monkeypatch.setattr(ca, "_load", spy)
+    late = client_alerts.client_alerts(office.db, office.manager, TODAY + timedelta(days=20))
+    assert late is not None and (late.overdue, late.overdue_amount) == (1, D(10000))
+    assert read == [{alpha}]
+
+
+def test_a_broken_account_leaves_the_home_page_without_client_alerts(
+    office: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(94),))
+
+    def failing(exc: Exception) -> Any:
+        def run(*_a: Any, **_k: Any) -> Any:
+            raise exc
+
+        return run
+
+    for exc in (ValueError("does not add up: Alpha Client"), ClientAccountError("Alpha Client")):
+        monkeypatch.setattr(cr, "unpaid_invoices", failing(exc))
+        with caplog.at_level(logging.ERROR):
+            assert client_alerts.client_alerts(office.db, office.accountant, TODAY) is None
+    records = [x for x in caplog.records if x.getMessage() == "client alerts failed"]
+    assert [x.error for x in records] == ["ValueError", "ClientAccountError"]  # type: ignore[attr-defined]
+    assert {x.agency_id for x in records} == {office.agency_id}  # type: ignore[attr-defined]
+    assert "Alpha" not in caplog.text

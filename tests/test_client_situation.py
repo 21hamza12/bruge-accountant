@@ -190,12 +190,12 @@ def _random_entries(rng: random.Random) -> Entries:
     refunds = []
     for i in range(rng.randint(0, 3)):
         n = rng.randint(0, 45)
-        item = RefundItem(
+        given = RefundItem(
             200 + i, day(n), _amount(rng), counted=rng.random() < 0.8,
             at_counter=rng.random() < 0.3,
         )  # fmt: skip
         later = day(n + rng.randint(0, 5)) if rng.random() < 0.5 else None  # approved later
-        refunds.append(RefundEntry(item, later if item.counted else None))
+        refunds.append(RefundEntry(given, later if given.counted else None))
     return Entries(tuple(sales), tuple(payments), tuple(refunds))
 
 

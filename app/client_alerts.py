@@ -6,12 +6,16 @@ Read for the manager and the accountant only (``permissions.can_record_client_pa
 else gets ``None`` and the page shows nothing. Counts only, no name. The invoices come from
 « Factures impayées » (``client_reports.unpaid_invoices``: today's figures, an invoice to cancel
 apart, the lines of a sale waiting for a person left out), read in a fixed number of queries,
-one alone when the agency has no invoice; what waits for the manager is one more query of three
-counts. Nothing here writes; the agency is the actor's.
+one alone when the agency has no live invoice; only the accounts of the clients that have a live
+invoice are read, never the agency's whole client accounts. What waits for the manager is one
+more query of three counts. An account that cannot be computed leaves the home page without
+client alerts (logged by the error's type and the agency's id). Nothing here writes; the agency
+is the actor's.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -21,6 +25,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app import client_reports, permissions
+from app.client_accounts import ClientAccountError
 from app.models import (
     ClientAccountDecision,
     ClientCreditNoteDecision,
@@ -32,6 +37,7 @@ from app.models import (
 from app.partner_ledger import ZERO
 
 DUE_SOON_DAYS: Final = 3  # decision 7: « due within 3 days »
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -75,10 +81,19 @@ def waiting_count(db: Session, agency_id: int) -> int:
 
 def client_alerts(db: Session, actor: User, today: date) -> ClientAlerts | None:
     """The alerts of the actor's agency on ``today``; None for a role that may not see client
-    accounts (staff)."""
+    accounts (staff), and when a client's account cannot be computed (``ValueError``: a bug
+    caught by the arithmetic's own checks; ``ClientAccountError``): the home page must still
+    open. That is logged by the error's type and the agency's id only, never a name."""
     if not permissions.can_record_client_payment(actor) or not actor.is_active:
         return None
-    found = client_reports.unpaid_invoices(db, actor, today=today)
+    try:
+        found = client_reports.unpaid_invoices(db, actor, today=today)
+    except (ValueError, ClientAccountError) as exc:
+        log.error(  # noqa: TRY400 - the traceback could carry a name
+            "client alerts failed",
+            extra={"error": type(exc).__name__, "agency_id": actor.agency_id},
+        )
+        return None
     overdue = [r for r in found.rows if r.days_overdue > 0]
     soon = [
         r

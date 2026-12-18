@@ -18,7 +18,7 @@
       <tr><th scope="rowgroup" colspan="7">{% if link %}<a href="/client-accounts/{{ group.client.id }}" dir="auto">{{ group.client.name }}</a>{% else %}<span dir="auto">{{ group.client.name }}</span>{% endif %} (<span class="num">{{ group.client.code }}</span>){% if group.client.phone %} · <span class="num">{{ group.client.phone }}</span>{% endif %}</th></tr>
       {% for r in group.rows %}
       <tr>
-        <td>{{ invoice_number(r, link) }}{% if r.said_paid %} <span class="pill pill-amber">{{ _("Dite payée au comptoir : enregistrez le paiement reçu") }}</span>{% endif %}{% if r.price_raised %} <span class="pill pill-amber">{{ _("prix modifié depuis la facture") }}</span>{% endif %}{% if r.provisional %} <span class="pill pill-amber">{{ ngettext("%(num)d vente en attente de vérification non comptée", "%(num)d ventes en attente de vérification non comptées", r.provisional) }}</span>{% endif %}</td>
+        <td>{{ invoice_number(r, link) }}{% if r.said_paid %} <span class="pill pill-amber">{{ _("Dite payée au comptoir : enregistrez le paiement reçu") }}</span>{% endif %}{% if r.owes_more %} <span class="pill pill-amber">{{ _("reste plus élevé que sur la facture") }}</span>{% endif %}{% if r.price_changed %} <span class="pill pill-amber">{{ _("prix modifié") }}</span>{% endif %}{% if r.provisional %} <span class="pill pill-amber">{{ ngettext("%(num)d vente en attente de vérification non comptée", "%(num)d ventes en attente de vérification non comptées", r.provisional) }}</span>{% endif %}</td>
         <td>{{ r.invoice.issued_on | date_fr }}</td>
         <td>{{ r.invoice.due_on | date_fr }}</td>
         <td class="num">{{ r.invoice.total | money_fr }}</td>

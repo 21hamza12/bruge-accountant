@@ -13,9 +13,10 @@ from typing import Any
 
 import openpyxl
 import pytest
+from sqlalchemy import event, func, select, text
 
 from app import client_accounts as ca
-from app import client_alerts, clients, sales
+from app import client_alerts, clients, sales, tenancy
 from app import client_invoices as ci
 from app import client_reports as cr
 from app import export_client_reports as export
@@ -65,8 +66,8 @@ def paid_on(w: Office, client_id: int, amount: str, day: date) -> Any:
 def _history(w: Office) -> tuple[int, Any]:
     """Alpha (P1): credit 10 000 on 1 Dec, cash 3 000 on 3 Dec, 4 000 paid on 5 Dec. Alpha Bis
     (P2): credit 6 000 on 2 Dec, 2 000 paid on 6 Dec; merged into Alpha. Then 12 000 paid on
-    8 Dec, 500 given back from the credit on 9 Dec, credit 1 000 on 10 Dec, and the 2 000 of
-    6 Dec cancelled today (17 Dec)."""
+    8 Dec, 500 given back from the credit typed for 9 Dec (entered today: it counts today),
+    credit 1 000 on 10 Dec, and the 2 000 of 6 Dec cancelled today (17 Dec)."""
     s1 = sell_on(w, dec(1), "Alpha Client", P1, "10000", 1)
     alpha = w.client_of(s1)
     assert alpha is not None
@@ -106,8 +107,8 @@ def test_the_statement_agrees_with_the_account_across_merges_refunds_and_cancell
         by_day[m.day] = m.balance
     assert by_day == {
         dec(1): D(10000), dec(2): D(16000), dec(3): D(16000), dec(5): D(12000),
-        dec(6): D(10000), dec(8): D(-2000), dec(9): D(-1500), dec(10): D(-500), TODAY: D(1500),
-    }  # fmt: skip
+        dec(6): D(10000), dec(8): D(-2000), dec(10): D(-1000), TODAY: D(1500),
+    }  # fmt: skip  # the 500 typed for 9 Dec, entered today with no approval, counts today
     entries = cr.entries_of(acc)
     for n in range(1, 18):
         assert situation(entries, dec(1), dec(n)).closing == balance_at(entries, dec(n))
@@ -170,6 +171,43 @@ def test_a_refund_approved_later_is_dated_on_the_approval(office: Office) -> Non
     whole = cr.client_situation(office.db, office.accountant, cid, today=TODAY).situation
     [refund] = [m for m in whole.movements if m.kind == MOVE_REFUND]
     assert refund.day == dec(12) and whole.closing == acc.balance == D(-1500)
+    entries = cr.entries_of(acc)
+    assert balance_at(entries, dec(11)) == D(-2000) and balance_at(entries, dec(12)) == D(-1500)
+
+
+def test_a_refund_with_no_approval_typed_in_the_past_counts_on_the_day_it_was_entered(
+    office: Office,
+) -> None:
+    """The manager enters on 12 Dec money given back « on 5 Dec » (no approval needed), from
+    the credit and at the counter: the statement of 1 to 10 Dec printed on 10 Dec does not
+    change; both lines are of 12 Dec, as a payment cancelled with no approval. The account
+    itself still counts them on their typed day."""
+    s1 = sell_on(office, dec(1), "Alpha Client", P1, "1000", 43)
+    cash = sell_on(office, dec(1), "Alpha Client", P1, "3000", 44, payment_method="cash")
+    cid = _owner(office, s1)
+    paid_on(office, cid, "3000", dec(2))
+    office.edit(cash, credit("2800", ticket(44), payment_method="cash"))  # 200 may go back
+    closed = {"start": dec(1), "end": dec(10)}
+    before = cr.client_situation(office.db, office.accountant, cid, **closed, today=dec(10))
+    given = ca.request_refund(
+        office.db, office.manager, cid, amount="500", method="cash", reason="trop payé ici",
+        request_key=key(), refunded_on=dec(5).isoformat(), now=at(dec(12)),
+    )  # fmt: skip
+    ca.request_refund(
+        office.db, office.manager, cid, amount="200", method="cash", reason="rendu au client",
+        request_key=key(), refunded_on=dec(5).isoformat(), sale_id=cash, now=at(dec(12)),
+    )  # fmt: skip
+    office.db.commit()
+    assert not given.row.needs_approval
+    after = cr.client_situation(office.db, office.accountant, cid, **closed, today=TODAY)
+    assert before.situation == after.situation and after.situation.closing == D(-2000)
+    acc = ca.get_account(office.db, office.accountant, cid)
+    assert acc.sale(cash).counter_refunds == ((dec(12), D(200)),)  # type: ignore[union-attr]
+    refund = next(r for r in acc.refunds if r.row.id == given.row.id)
+    assert refund.counted_on == dec(12) and refund.row.refunded_on == dec(5)
+    whole = cr.client_situation(office.db, office.accountant, cid, today=TODAY).situation
+    [line] = [m for m in whole.movements if m.kind == MOVE_REFUND]
+    assert line.day == dec(12) and whole.closing == acc.balance == D(-1500)
     entries = cr.entries_of(acc)
     assert balance_at(entries, dec(11)) == D(-2000) and balance_at(entries, dec(12)) == D(-1500)
 
@@ -333,10 +371,21 @@ def _cells(book: bytes) -> list[list[Any]]:
     return [[c.value for c in row] for row in sheet.iter_rows()]
 
 
+def _printed(found: cr.UnpaidList, office: Office) -> str:
+    return html.unescape(
+        render(
+            "client_reports/unpaid_print.html",
+            found=found,
+            labels=ci.STATUS_LABELS,
+            block=ci._agency_block(office.db, office.agency_id),
+        )  # fmt: skip
+    )
+
+
 def test_a_price_raised_after_printing_is_flagged_on_every_unpaid_document(office: Office) -> None:
     """Printed 10 000 still to pay, the price then raised to 12 000 and 1 000 paid: 11 000
-    remain today, more than the invoice asked. The row says so; the totals keep today's
-    figure."""
+    remain today, more than the invoice asked. The row says so, and that the price changed;
+    the totals keep today's figure."""
     a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(71),))
     b = office.swept("Alpha Client", P1, pb="4000", tickets=(ticket(72),))
     alpha = _owner(office, a)
@@ -346,23 +395,59 @@ def test_a_price_raised_after_printing_is_flagged_on_every_unpaid_document(offic
     office.edit(a, credit("12000", ticket(71)))
     found = cr.unpaid_invoices(office.db, office.accountant, today=TODAY)
     rows = {r.invoice.id: r for r in found.rows}
-    assert rows[raised.id].remaining == D(11000) and rows[raised.id].price_raised
-    assert not rows[plain.id].price_raised
-    assert cr.PRICE_RAISED in rows[raised.id].notes and rows[plain.id].notes == ()
+    assert rows[raised.id].remaining == D(11000) and rows[raised.id].owes_more
+    assert rows[raised.id].price_changed
+    assert not rows[plain.id].owes_more and not rows[plain.id].price_changed
+    assert rows[raised.id].notes == (cr.OWES_MORE, cr.PRICE_CHANGED)
+    assert rows[plain.id].notes == ()
     assert found.remaining == D(15000)
-    shown = html.unescape(
-        render(
-            "client_reports/unpaid_print.html",
-            found=found,
-            labels=ci.STATUS_LABELS,
-            block=ci._agency_block(office.db, office.agency_id),
-        )  # fmt: skip
-    )
-    assert shown.count("prix modifié depuis la facture") == 1
+    shown = _printed(found, office)
+    assert shown.count("reste plus élevé que sur la facture") == 1
+    assert shown.count("prix modifié") == 1 and "depuis la facture" not in shown
     book = _cells(export.build_unpaid_xlsx(found, agency_name="Agence Test", currency="MRU"))
     [row] = [r for r in book if r[2] == raised.number]
-    assert row[7] == 11000 and cr.PRICE_RAISED in str(row[9])
+    assert row[7] == 11000 and row[9] == f"{cr.OWES_MORE} · {cr.PRICE_CHANGED}"
     assert next(r for r in book if r[2] == plain.number)[9] is None
+
+
+def test_a_cancelled_payment_asks_more_than_printed_without_a_price_change(
+    office: Office,
+) -> None:
+    """Printed after 4 000 paid (6 000 remaining), the payment then cancelled: 10 000 remain
+    today. No price changed: the row says it asks more than the invoice, never « prix
+    modifié »."""
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(73),))
+    alpha = _owner(office, a)
+    paid = pay(office, alpha, "4000", a).row
+    printed = invoice(office, alpha, a).row
+    assert printed.remaining == D(6000)
+    ca.request_cancellation(
+        office.db, office.manager, paid.id, reason="paiement saisi deux fois", request_key=key(),
+        now=NOW,
+    )  # fmt: skip
+    office.db.commit()
+    found = cr.unpaid_invoices(office.db, office.accountant, today=TODAY)
+    [row] = found.rows
+    assert row.remaining == D(10000) and row.owes_more and not row.price_changed
+    assert row.notes == (cr.OWES_MORE,)
+    shown = _printed(found, office)
+    assert "reste plus élevé que sur la facture" in shown and "prix modifié" not in shown
+    book = _cells(export.build_unpaid_xlsx(found, agency_name="Agence Test", currency="MRU"))
+    assert next(r for r in book if r[2] == printed.number)[9] == cr.OWES_MORE
+
+
+def test_the_home_page_reads_no_invoice_lines_for_the_flags(office: Office) -> None:
+    """``details=False`` (the home page, the chat): the same figures, no « prix modifié »
+    looked for."""
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(74),))
+    alpha = _owner(office, a)
+    invoice(office, alpha, a)
+    office.edit(a, credit("12000", ticket(74)))
+    full = cr.unpaid_invoices(office.db, office.accountant, today=TODAY)
+    bare = cr.unpaid_invoices(office.db, office.accountant, today=TODAY, details=False)
+    assert [r.remaining for r in bare.rows] == [r.remaining for r in full.rows] == [D(12000)]
+    assert full.rows[0].price_changed and not bare.rows[0].price_changed
+    assert bare.rows[0].owes_more
 
 
 def test_a_row_says_when_provisional_lines_were_left_out() -> None:
@@ -487,3 +572,115 @@ def test_a_broken_account_leaves_the_home_page_without_client_alerts(
     assert [x.error for x in records] == ["ValueError", "ClientAccountError"]  # type: ignore[attr-defined]
     assert {x.agency_id for x in records} == {office.agency_id}  # type: ignore[attr-defined]
     assert "Alpha" not in caplog.text
+
+
+def _counter_given(w: Office, client_id: int, sale_id: int, amount: str) -> None:
+    ca.request_refund(
+        w.db, w.manager, client_id, amount=amount, method="cash", reason="rendu au client",
+        request_key=key(), sale_id=sale_id, now=NOW,
+    )  # fmt: skip
+    w.db.commit()
+
+
+def _shop(w: Office) -> tuple[int, int]:
+    """Alpha (with Alpha Bis merged into it), Beta and Gamma; invoices on Alpha and Beta; cash
+    given back at the counter on a sale of Alpha Bis's (entered before the merge), of Alpha's
+    and of Beta's; a payment on Alpha."""
+    a = w.swept("Alpha Client", P1, pb="10000", tickets=(ticket(101),))
+    bis_sale = w.swept("Autre Client", P2, pb="6000", tickets=(ticket(102),))
+    bis_cash = w.swept("Autre Client", P2, pb="4000", payment_method="cash", tickets=(ticket(107),))
+    cash = w.swept("Alpha Client", P1, pb="3000", payment_method="cash", tickets=(ticket(103),))
+    b = w.swept("Beta Client", "+22230000011", pb="5000", tickets=(ticket(104),))
+    b_cash = w.swept(
+        "Beta Client", "+22230000011", pb="2000", payment_method="cash", tickets=(ticket(105),)
+    )
+    w.swept("Gamma Client", "+22230000012", pb="7000", tickets=(ticket(106),))
+    alpha, bis, beta = _owner(w, a), _owner(w, bis_sale), _owner(w, b)
+    w.edit(bis_cash, sale_data("Autre Client", P2, pb="3500", payment_method="cash",
+                               tickets=(ticket(107),)))  # fmt: skip
+    _counter_given(w, bis, bis_cash, "400")
+    clients.merge_clients(w.db, w.accountant, keep_id=alpha, merge_id=bis, now=NOW)
+    w.db.commit()
+    invoice(w, alpha, a, bis_sale)
+    invoice(w, beta, b)
+    pay(w, alpha, "2000")
+    w.edit(cash, credit("2500", ticket(103), payment_method="cash"))  # 500 may go back
+    w.edit(b_cash, sale_data("Beta Client", "+22230000011", pb="1800", payment_method="cash",
+                             tickets=(ticket(105),)))  # fmt: skip
+    _counter_given(w, alpha, cash, "300")
+    _counter_given(w, beta, b_cash, "200")
+    return alpha, beta
+
+
+def test_the_narrowed_load_reads_the_same_accounts_as_the_agency_wide_one(office: Office) -> None:
+    alpha, beta = _shop(office)
+    narrow_views, narrow = ci.agency_invoices(office.db, office.agency_id, live_only=True)
+    wide_views, wide = ci.agency_invoices(office.db, office.agency_id)
+    assert set(narrow) == {alpha, beta}
+    for owner, totals in narrow.items():
+        assert totals == wide[owner]
+        assert totals == ca.get_account(office.db, office.accountant, owner).totals
+    assert [v.invoice.id for v in narrow_views] == [v.invoice.id for v in wide_views if v.live]
+    assert [(v.remaining_today, v.to_cancel) for v in narrow_views] == [
+        (v.remaining_today, v.to_cancel) for v in wide_views if v.live
+    ]
+    given = sorted(
+        s.counter_given for s in ca.get_account(office.db, office.accountant, alpha).sales
+    )
+    assert given[-2:] == [D(300), D(400)]
+
+
+def test_the_home_page_sends_no_list_of_ids_that_grows_with_history(office: Office) -> None:
+    """Postgres refuses more than 65 535 bound values in a statement: the home page's alerts
+    send the same number of values whatever the number of sales, clients and invoices."""
+    _shop(office)
+    sizes: list[int] = []
+
+    def count(_c: Any, _cur: Any, _stmt: Any, params: Any, _ctx: Any, _many: bool) -> None:
+        sizes.append(len(params) if params else 0)
+
+    engine = office.db.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        assert client_alerts.client_alerts(office.db, office.manager, TODAY) is not None
+        few = list(sizes)
+        for n in range(6):
+            phone = f"+2223100{n:04d}"
+            more = [
+                office.swept(
+                    f"Client Num{n}", phone, pb="1000", tickets=(ticket(200 + 10 * n + k),)
+                )
+                for k in range(3)
+            ]
+            invoice(office, _owner(office, more[0]), *more)
+        sizes.clear()
+        assert client_alerts.client_alerts(office.db, office.manager, TODAY) is not None
+        assert sizes == few
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
+def test_a_database_error_leaves_the_home_page_without_client_alerts(
+    office: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A statement the database refuses (on Postgres: too many bound values, a timeout): no
+    client alerts, the failed transaction rolled back, the session still bound to the agency
+    and usable; logged by the error's type and the agency's id only."""
+    office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(95),))
+    real = cr.unpaid_invoices
+
+    def failing(db: Any, actor: Any, **kw: Any) -> Any:
+        real(db, actor, **kw)
+        db.execute(text("SELECT nothing FROM no_such_table_alpha_client"))
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    monkeypatch.setattr(cr, "unpaid_invoices", failing)
+    bound = tenancy.bound_tenant(office.db)
+    with caplog.at_level(logging.ERROR):
+        assert client_alerts.client_alerts(office.db, office.accountant, TODAY) is None
+    assert tenancy.bound_tenant(office.db) == bound == office.agency_id
+    assert office.db.scalar(select(func.count(Client.id))) == 1  # the session works
+    [record] = [x for x in caplog.records if x.getMessage() == "client alerts failed"]
+    assert record.error == "OperationalError"  # type: ignore[attr-defined]
+    assert record.agency_id == office.agency_id  # type: ignore[attr-defined]
+    assert "Alpha" not in caplog.text and "no_such_table" not in caplog.text

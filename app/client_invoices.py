@@ -934,20 +934,20 @@ def _rank(today: date) -> Any:
 
 
 def _states(
-    db: Session, agency_id: int, rows: Sequence[Any], *, narrow: bool = False
+    db: Session, agency_id: int, rows: Sequence[Any], *, roots: Any | None = None
 ) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
     """The invoices of ``rows`` (``(invoice, its client's root)``, every invoice of the agency
     or a part of them) with their state today, and the account of each of their clients: the
-    accounts read as « Comptes clients » does, then three queries. ``narrow``: only the
-    accounts of their clients are read (their groups, as each account page reads its own), not
-    the whole agency's."""
+    accounts read as « Comptes clients » does, then three queries. ``roots``: a SQL selection
+    of the clients of ``rows`` (their roots); only their accounts are read (their groups, as
+    each account page reads its own), not the whole agency's, and never through a list of ids
+    that would grow with the agency's history."""
     invoices = [inv for inv, _r in rows]
     owners = {inv.client_id: int(r) for inv, r in rows}
     wanted_owners = set(owners.values())
     if not invoices:
         loaded = ca._Loaded()
-    elif narrow:
-        roots = sorted(wanted_owners)
+    elif roots is not None:
         members = select(Client.id).where(
             Client.agency_id == agency_id,
             or_(Client.id.in_(roots), Client.merged_into_id.in_(roots)),
@@ -983,10 +983,7 @@ def agency_invoices(
     member = aliased(Client)
     wanted = [ClientInvoice.agency_id == agency_id]
     if live_only:
-        cancelled = select(ClientCreditNote.invoice_id).where(
-            ClientCreditNote.agency_id == agency_id
-        )
-        wanted.append(ClientInvoice.id.not_in(cancelled))
+        wanted.append(_live(agency_id))
     rows = db.execute(
         select(ClientInvoice, root_id(member))
         .join(
@@ -996,7 +993,29 @@ def agency_invoices(
         .where(*wanted)
         .order_by(ClientInvoice.seq)
     )
-    return _states(db, agency_id, list(rows), narrow=live_only)
+    return _states(db, agency_id, list(rows), roots=live_owners(agency_id) if live_only else None)
+
+
+def _live(agency_id: int) -> Any:
+    """SQL condition on ``ClientInvoice``: no credit note cancels it."""
+    cancelled = select(ClientCreditNote.invoice_id).where(ClientCreditNote.agency_id == agency_id)
+    return ClientInvoice.id.not_in(cancelled)
+
+
+def live_owners(agency_id: int) -> Any:
+    """SQL: the active clients (roots) that have a live invoice in the agency, the clients of
+    ``agency_invoices(live_only=True)``: a selection, never a list of ids (it would grow with
+    the agency's history; Postgres refuses more than 65 535 bound values in a statement)."""
+    member = aliased(Client)
+    return (
+        select(root_id(member))
+        .select_from(ClientInvoice)
+        .join(
+            member,
+            and_(member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id),
+        )
+        .where(ClientInvoice.agency_id == agency_id, _live(agency_id))
+    )
 
 
 def invoice_list(
@@ -1312,6 +1331,7 @@ __all__ = [
     "SaleToday",
     "WaitingNote",
     "agency_invoices",
+    "live_owners",
     "candidates",
     "create_invoice",
     "decide_credit_note",

@@ -167,7 +167,12 @@ def _situation_page(
 
 
 def _query(found: cr.SituationPage) -> str:
+    """The period of the statement shown, for its print, Excel and back links. A default
+    statement narrowed to its last ``MAX_LINES`` lines gives no start: the links narrow it the
+    same way (a start of its own could hold more than the cap, one day alone, and be refused)."""
     s = found.situation
+    if found.narrowed:
+        return f"au={s.end.isoformat()}"
     return f"du={s.start.isoformat()}&au={s.end.isoformat()}"
 
 

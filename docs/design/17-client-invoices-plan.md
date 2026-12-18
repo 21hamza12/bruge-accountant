@@ -681,10 +681,21 @@ shown apart under « À annuler par un avoir », with its status, out of every t
 agency with `client_invoices.agency_invoices(live_only=True)` (the invoices without a credit
 note with their client's root, then only the accounts of their clients' groups, as each account
 page reads its own, credit notes, requests, holds) and one query for the clients: a fixed number
-of queries. A row whose remaining today is more than the invoice printed as remaining
-(`UnpaidRow.price_raised`: a price raised since, or a payment it had counted cancelled) says
-« prix modifié depuis la facture » on the page, the print and the Excel file; the totals keep
-today's figure. A row whose provisional lines were left out says how many.
+of queries. The clients and their groups are selected in SQL (`client_invoices.live_owners`,
+`client_accounts._sale_ids` for the counter refunds of their sales), never through a list of
+ids, which would grow with the agency's history (Postgres refuses more than 65 535 bound values
+in a statement; tested: the home page sends the same bound values with 1 or 7 clients
+invoiced, and the narrowed load gives the same accounts as the agency-wide one and as each
+account page, merged clients and counter refunds included). A row whose remaining today is
+more than the invoice printed as remaining (`UnpaidRow.owes_more`: a price raised since, a
+payment it had counted cancelled, or an older credit sale linked to the client since that took
+a payment first) says « reste plus élevé que sur la facture » on the page, the print and the
+Excel file; the totals keep today's figure. Such a row also says « prix modifié » only when the
+invoice's own comparison with its sales (`InvoiceView.differences`) says a P.B changed
+(`UnpaidRow.price_changed`): the documents read the lines and sales of those invoices alone
+(four queries when there is one, none otherwise); the home page and the chat show no flag and
+skip it (`unpaid_invoices(details=False)`). A row whose provisional lines were left out says
+how many.
 
 **« Situation de client »** (`client_reports.client_situation`,
 `/client-reports/clients/<id>/situation?du=…&au=…`, `/print`, `.xlsx`). One client's group
@@ -696,9 +707,12 @@ today; a period ending after today or ending before it starts is refused with a 
   refund (on any client), the part of the counter debt it opens (debit); within what the sale
   allows, no line (it moves no balance);
 - money given back from the credit (debit), on the day it counted: the manager's approval when
-  it needed one, else its own day (`client_situation.RefundEntry`, from
-  `client_accounts.Refund.counted_on`); cash given back at the counter is dated the same way
-  (`SaleRow.counter_refunds`);
+  it needed one, else the day it was entered (UTC), never before its typed day
+  (`client_accounts.counted_day`; `client_situation.RefundEntry`, from
+  `client_accounts.Refund.counted_on`): a refund with no approval typed in the past, as a
+  payment cancelled with no approval, never changes a period already printed; the account
+  (`compute_account`) and its page still count it on its typed day. Cash given back at the
+  counter is dated the same way (`SaleRow.counter_refunds`);
 - a payment (credit) and, when its cancellation counted, « Annulation du paiement » (debit) on
   the day it counted (the manager's decision, or the manager's own cancellation);
 - on one day: sales, then what was paid at the counter, the counter debt, the payments, the
@@ -712,7 +726,8 @@ today; a period ending after today or ending before it starts is refused with a 
 cancellation counted by `D`, the refunds that counted by `D`); since the account's balance is a
 sum whatever the spread, every line moves it by its own amount. Money given back and
 cancellations count on the day they counted, so a statement of a closed period printed before
-a manager's approval and one printed after it agree. **What is not frozen**: the sales are read
+a manager's approval, or before money given back was entered with a past date, and one printed
+after it agree. **What is not frozen**: the sales are read
 as they are today, so a price corrected, a sale cancelled or moved to another client later
 changes the periods before it; the statement agrees with today's account at every date, not
 with what an earlier print showed. The page, the A4 page and the Excel file say so
@@ -727,6 +742,8 @@ today's remaining and status (the Excel file has a « Statut » column). Pages s
 lines: a period asked with more is the French 400 « choisissez une période plus courte »;
 without a start, the default period starts late enough to hold them (`SituationPage.narrowed`,
 the page says so; on the single-day edge where one day holds more, that day alone is shown).
+The print and Excel links of a narrowed default page carry no start (`au=` only), so they
+narrow the same way and give the same statement (tested with the cap lowered: never a 400).
 **What the client receives.** On the A4 page and the Excel file a provisional sale (waiting for
 a person to confirm its client: it may be someone else's) keeps its line and amount but shows
 « vente à vérifier » instead of its tickets and passengers (`statement_lines(for_client=True)`);
@@ -749,8 +766,10 @@ Only the accounts of the clients with a live invoice are read (never the agency'
 accounts, tested). One query when the agency has no live invoice (plus one for the three
 waiting counts, in one statement); a fixed number otherwise (tested: the home page sends the
 same number of statements with 1 or 5 invoices). A `ValueError` or `ClientAccountError` from an
-account leaves the home page without client alerts, logged by the error's type and the agency's
-id only.
+account, or a `DBAPIError` (a statement the database refused), leaves the home page without
+client alerts, logged by the error's type and the agency's id only; after a `DBAPIError` the
+tenant binding is put back and the failed transaction rolled back (as
+`repository._abandon`), so the rest of the page reads again with the agency applied.
 
 **Chat** (`app/chat/client_tools.py`, registered in `tools.TOOLS` before « help »):
 `client_balance` (« solde du client … »), `client_unpaid_invoices` (« factures impayées »,

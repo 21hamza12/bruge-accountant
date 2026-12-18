@@ -170,7 +170,7 @@ def client_balance(ctx: ChatContext, args: Mapping[str, Any]) -> Reply:
 )
 def client_unpaid_invoices(ctx: ChatContext, args: Mapping[str, Any]) -> Reply:
     try:
-        found = cr.unpaid_invoices(ctx.db, ctx.user, today=ctx.today)
+        found = cr.unpaid_invoices(ctx.db, ctx.user, today=ctx.today, details=False)
     except ClientAccountError as exc:
         return r.refuse(r.INVALID, r.say(str(exc)), tool="client_unpaid_invoices")
     clients = {g.client.id: g.client for g in found.groups}

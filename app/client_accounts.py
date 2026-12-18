@@ -516,19 +516,24 @@ class Refund:
 
     @property
     def counted_on(self) -> date | None:
-        """The day it counted (G4): the manager's approval when it needed one, else its own day;
-        None while it does not count."""
+        """The day it counted (G4, « Situation de client »): the manager's approval when it
+        needed one, else the day it was entered; never before its own day. None while it does
+        not count."""
         if self.state != STATE_COUNTED:
             return None
-        return counted_day(self.row.refunded_on, self.decision)
+        return counted_day(
+            self.row.refunded_on, None if self.decision is None else self.decision.created_at,
+            self.row.created_at,
+        )  # fmt: skip
 
 
-def counted_day(day: date, decision: ClientAccountDecision | None) -> date:
-    """The day money given back counted: its own ``day``, or the day of the manager's decision
-    when it needed one (in UTC, as a cancellation's), never before its own day."""
-    if decision is None:
-        return day
-    return max(day, _utc_day(decision.created_at))
+def counted_day(day: date, decided_at: datetime | None, created_at: datetime) -> date:
+    """The day money given back counted on « Situation de client »: the day of the manager's
+    decision when it needed one, else the day it was entered (both in UTC, as a payment
+    cancellation's), never before its own typed ``day``. A refund typed in the past with no
+    approval therefore never changes a period already printed; the account
+    (``compute_account``) still counts it on its typed day."""
+    return max(day, _utc_day(created_at if decided_at is None else decided_at))
 
 
 def _utc_day(moment: datetime) -> date:
@@ -662,10 +667,10 @@ def _says(version: Version) -> tuple[Any, ...]:
 _Current = aliased(SaleVersion)
 
 
-def _sales(db: Session, agency_id: int, wanted: Any, *, voided: bool = False) -> list[SaleRow]:
-    """The direct sales ``wanted`` selects (active, or voided), with their versions: two
-    queries."""
-    query = (
+def _sales_query(agency_id: int, wanted: Any, status: Any) -> Any:
+    """SQL: the direct sales ``wanted`` selects whose status is ``status`` (a condition), with
+    their current version, day, link and clients."""
+    return (
         select(
             Sale.id,
             _Current,
@@ -707,13 +712,22 @@ def _sales(db: Session, agency_id: int, wanted: Any, *, voided: bool = False) ->
                 _Suggested.id == SaleClient.suggested_client_id,
             ),
         )
-        .where(
-            Sale.agency_id == agency_id,
-            Sale.status == (SALE_VOIDED if voided else SALE_ACTIVE),
-            _Current.ag_kind == AG_DIRECT,
-            wanted,
-        )
+        .where(Sale.agency_id == agency_id, status, _Current.ag_kind == AG_DIRECT, wanted)
     )
+
+
+def _sale_ids(agency_id: int, wanted: Any) -> Any:
+    """SQL: the ids of the direct sales ``wanted`` selects, active and voided (those ``_sales``
+    reads), never a list of ids: it does not grow with the number of sales."""
+    status = Sale.status.in_((SALE_ACTIVE, SALE_VOIDED))
+    return _sales_query(agency_id, wanted, status).with_only_columns(Sale.id)
+
+
+def _sales(db: Session, agency_id: int, wanted: Any, *, voided: bool = False) -> list[SaleRow]:
+    """The direct sales ``wanted`` selects (active, or voided), with their versions: two
+    queries."""
+    status = Sale.status == (SALE_VOIDED if voided else SALE_ACTIVE)
+    query = _sales_query(agency_id, wanted, status)
     histories = _histories(db, agency_id, query.with_only_columns(Sale.id))
     found: list[SaleRow] = []
     for sale_id, version, day, link, linked, former, suggested in db.execute(
@@ -859,19 +873,25 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     if members is None:
         counter = [
             (r.row.sale_id, r.row.amount, r.state, r.row.refunded_on, r.owner,
-             counted_day(r.row.refunded_on, r.decision))
+             counted_day(
+                 r.row.refunded_on, None if r.decision is None else r.decision.created_at,
+                 r.row.created_at,
+             ))
             for r in loaded.refunds
             if r.row.at_counter
         ]  # fmt: skip
+    elif loaded.sales or loaded.voided:
+        # the same sales as a selection, never their ids: a list would grow with the group's
+        # history (Postgres refuses more than 65 535 bound values in a statement)
+        counter = _counter_refunds(db, agency_id, _sale_ids(agency_id, wanted))
     else:
-        ids = {s.sale_id for s in (*loaded.sales, *loaded.voided)}
-        counter = _counter_refunds(db, agency_id, ids)
+        counter = []
     loaded.sales = _with_counter(loaded.sales, counter)
     loaded.voided = _with_counter(loaded.voided, counter)
     return loaded
 
 
-# sale, amount, state, day, client, the day it counted (the manager's approval when needed)
+# sale, amount, state, day, client, the day it counted (``counted_day``)
 CounterRefund = tuple[int | None, Decimal, str, date, int, date]
 
 
@@ -906,18 +926,16 @@ def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> lis
     ]  # fmt: skip
 
 
-def _counter_refunds(db: Session, agency_id: int, sale_ids: Collection[int]) -> list[CounterRefund]:
+def _counter_refunds(db: Session, agency_id: int, sale_ids: Any) -> list[CounterRefund]:
     """``(sale id, amount, state, day, client, day counted)`` of every counter refund on
-    ``sale_ids``, on any client of the agency (the client's group). One query (none without a
-    sale)."""
-    if not sale_ids:
-        return []
+    ``sale_ids`` (a SQL selection), on any client of the agency (the client's group). One
+    query."""
     taker = aliased(Client)
     rows = db.execute(
         select(
             ClientRefund.sale_id, ClientRefund.amount, ClientRefund.needs_approval,
             ClientAccountDecision.decision, ClientRefund.refunded_on, root_id(taker),
-            ClientAccountDecision.created_at,
+            ClientAccountDecision.created_at, ClientRefund.created_at,
         )
         .join(
             taker,
@@ -933,17 +951,18 @@ def _counter_refunds(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
         .where(
             ClientRefund.agency_id == agency_id,
             ClientRefund.at_counter.is_(True),
-            ClientRefund.sale_id.in_(sorted(sale_ids)),
+            ClientRefund.sale_id.in_(sale_ids),
         )
     )  # fmt: skip
     out: list[CounterRefund] = []
-    for sale_id, amount, needs_approval, decision, day, client, decided_at in rows:
+    for sale_id, amount, needs_approval, decision, day, client, decided_at, entered in rows:
         if not needs_approval or decision == DECISION_APPROVE:
             state = STATE_COUNTED
         else:
             state = STATE_PENDING if decision is None else STATE_REJECTED
-        counted_on = day if decided_at is None else max(day, _utc_day(decided_at))
-        out.append((sale_id, amount, state, day, int(client), counted_on))
+        out.append(
+            (sale_id, amount, state, day, int(client), counted_day(day, decided_at, entered))
+        )
     return out
 
 

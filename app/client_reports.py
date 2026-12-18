@@ -10,9 +10,11 @@ a sale counted there only because it waits for a person (``provisional``) is lef
 sale said paid at the counter (``said_paid``) prints « Dite payée au comptoir ». An invoice to
 cancel by a credit note (``InvoiceView.to_cancel``: it asks for what its sales no longer owe), or
 whose cancellation waits for the manager, is shown apart under its own heading, out of every
-total and of anything that looks like a reminder. A fixed number of queries
-(``client_invoices.agency_invoices``, live only: the accounts of the clients that have one,
-then the clients).
+total and of anything that looks like a reminder. A row asking more than its invoice printed
+says so (``UnpaidRow.owes_more``), and « prix modifié » when the invoice's comparison with its
+sales says a P.B changed. A fixed number of queries (``client_invoices.agency_invoices``, live
+only: the accounts of the clients that have one, then the clients, all selected in SQL rather
+than by lists of ids; four more for the invoices asking more than printed, when there is one).
 
 **« Situation de client »** (``client_situation``): one client's statement (its group: the
 clients merged into it) over a period, from ``client_situation.situation``: the balance before,
@@ -75,7 +77,10 @@ RECOMPUTED_NOTE = (
     "périodes d'avant."
 )
 _FLOOR = date.fromisoformat(CLIENT_DATE_FLOOR)
-PRICE_RAISED = "prix modifié depuis la facture"
+OWES_MORE = "reste plus élevé que sur la facture"
+PRICE_CHANGED = "prix modifié"
+# how ``client_invoices.differences`` starts the line of a sale whose P.B changed
+_PRICE_DIFF = ci.DIFF_PRICE.split("{", 1)[0]
 SAID_PAID = "Dite payée au comptoir : enregistrez le paiement reçu"
 
 
@@ -98,17 +103,27 @@ class UnpaidRow:
         return self.view.invoice
 
     @property
-    def price_raised(self) -> bool:
-        """It asks today for more than the invoice printed as remaining (a price raised since,
-        or a payment it had counted cancelled): the totals use today's figure, the row says so."""
+    def owes_more(self) -> bool:
+        """It asks today for more than the invoice printed as remaining: a price raised since,
+        a payment it had counted cancelled, or an older credit sale linked to the client since
+        that took a payment first (payments go to the oldest first). The totals use today's
+        figure; the row says « reste plus élevé que sur la facture »."""
         return self.remaining > self.invoice.remaining
+
+    @property
+    def price_changed(self) -> bool:
+        """The invoice's own comparison with its sales (``InvoiceView.differences``, read when
+        the view carries its lines) says the P.B of one of them changed: « prix modifié »."""
+        return any(d.startswith(_PRICE_DIFF) for _s, d in self.view.differences)
 
     @property
     def notes(self) -> tuple[str, ...]:
         """What the row says, in French (the Excel file; the pages say the same)."""
         out = [SAID_PAID] if self.said_paid else []
-        if self.price_raised:
-            out.append(PRICE_RAISED)
+        if self.owes_more:
+            out.append(OWES_MORE)
+        if self.price_changed:
+            out.append(PRICE_CHANGED)
         if self.provisional:
             out.append(
                 "1 vente en attente de vérification non comptée"
@@ -186,25 +201,53 @@ def is_apart(view: ci.InvoiceView) -> bool:
     return view.to_cancel or view.pending is not None
 
 
-def _clients(db: Session, agency_id: int, ids: set[int]) -> dict[int, Client]:
-    if not ids:
-        return {}
+def _clients(db: Session, agency_id: int) -> dict[int, Client]:
+    """The clients that have a live invoice: one query, through a selection rather than their
+    ids (a list that would grow with the agency's history)."""
     return {
         c.id: c
         for c in db.scalars(
-            select(Client).where(Client.agency_id == agency_id, Client.id.in_(sorted(ids)))
+            select(Client).where(
+                Client.agency_id == agency_id, Client.id.in_(ci.live_owners(agency_id))
+            )
         )
     }
 
 
-def unpaid_invoices(db: Session, actor: User, *, today: date | None = None) -> UnpaidList:
-    """« Factures impayées » of the actor's agency on ``today``."""
+def _compared(
+    db: Session,
+    agency_id: int,
+    live: list[ci.InvoiceView],
+    accounts: Mapping[int, AccountTotals],
+    day: date,
+) -> list[ci.InvoiceView]:
+    """``live``, the invoices that ask for more than they printed compared with their sales
+    (``InvoiceView.differences``: « prix modifié »). Four queries when there is one, none
+    otherwise; only those invoices are read (a handful, whatever the history)."""
+    wanted = [
+        v for v in live if not is_apart(v) and row_today(v, accounts.get(v.owner), day).owes_more
+    ]
+    if not wanted:
+        return live
+    found = {v.invoice.id: v for v in ci._detailed(db, agency_id, wanted)}
+    return [found.get(v.invoice.id, v) for v in live]
+
+
+def unpaid_invoices(
+    db: Session, actor: User, *, today: date | None = None, details: bool = True
+) -> UnpaidList:
+    """« Factures impayées » of the actor's agency on ``today``. ``details``: an invoice that
+    asks for more than it printed is compared with its sales, to say « prix modifié » when a
+    P.B changed (the page, the print and the Excel file); the home page and the chat show no
+    flag and pass False."""
     ca._require(db, actor, "client_unpaid_invoices", utc_now(), None)
     agency_id = actor.agency_id
     day = today or utc_now().date()
     views, accounts = ci.agency_invoices(db, agency_id, live_only=True)
     live = [v for v in views if v.live]
-    clients = _clients(db, agency_id, {v.owner for v in live})
+    if details:
+        live = _compared(db, agency_id, live, accounts, day)
+    clients = _clients(db, agency_id) if live else {}
     by_client: dict[int, list[UnpaidRow]] = defaultdict(list)
     apart: list[tuple[UnpaidRow, Client]] = []
     for v in live:
@@ -405,7 +448,8 @@ def statement_lines(found: SituationPage, *, for_client: bool = False) -> list[S
 
 __all__ = [
     "MAX_LINES",
-    "PRICE_RAISED",
+    "OWES_MORE",
+    "PRICE_CHANGED",
     "RECOMPUTED_NOTE",
     "TOO_LONG",
     "SituationPage",

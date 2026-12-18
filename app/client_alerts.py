@@ -8,9 +8,9 @@ else gets ``None`` and the page shows nothing. Counts only, no name. The invoice
 apart, the lines of a sale waiting for a person left out), read in a fixed number of queries,
 one alone when the agency has no live invoice; only the accounts of the clients that have a live
 invoice are read, never the agency's whole client accounts. What waits for the manager is one
-more query of three counts. An account that cannot be computed leaves the home page without
-client alerts (logged by the error's type and the agency's id). Nothing here writes; the agency
-is the actor's.
+more query of three counts. An account that cannot be computed, or a statement the database
+refuses, leaves the home page without client alerts (logged by the error's type and the agency's
+id; the failed transaction rolled back). Nothing here writes; the agency is the actor's.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app import client_reports, permissions
@@ -35,6 +36,7 @@ from app.models import (
     User,
 )
 from app.partner_ledger import ZERO
+from app.tenancy import bound_tenant, restore_binding
 
 DUE_SOON_DAYS: Final = 3  # decision 7: « due within 3 days »
 log = logging.getLogger(__name__)
@@ -79,19 +81,34 @@ def waiting_count(db: Session, agency_id: int) -> int:
     return sum(int(n or 0) for n in found)
 
 
+def _recover(db: Session, previous: int | None) -> None:
+    """After a statement the database refused: the binding put back first (it cannot fail),
+    then the failed transaction rolled back so the rest of the page can read again (the next
+    transaction applies the tenant again). A rollback that fails too is only logged."""
+    restore_binding(db, previous)
+    try:
+        db.rollback()
+    except Exception:  # noqa: BLE001 - must not replace the error being handled
+        log.warning("rollback failed after client alerts failed")
+
+
 def client_alerts(db: Session, actor: User, today: date) -> ClientAlerts | None:
     """The alerts of the actor's agency on ``today``; None for a role that may not see client
     accounts (staff), and when a client's account cannot be computed (``ValueError``: a bug
-    caught by the arithmetic's own checks; ``ClientAccountError``): the home page must still
-    open. That is logged by the error's type and the agency's id only, never a name."""
+    caught by the arithmetic's own checks; ``ClientAccountError``; ``DBAPIError``: a statement
+    the database refused, the transaction then rolled back): the home page must still open.
+    That is logged by the error's type and the agency's id only, never a name."""
     if not permissions.can_record_client_payment(actor) or not actor.is_active:
         return None
+    agency_id = actor.agency_id  # read now: a rollback below expires the actor
+    previous = bound_tenant(db)
     try:
-        found = client_reports.unpaid_invoices(db, actor, today=today)
-    except (ValueError, ClientAccountError) as exc:
-        log.error(  # noqa: TRY400 - the traceback could carry a name
-            "client alerts failed",
-            extra={"error": type(exc).__name__, "agency_id": actor.agency_id},
+        found = client_reports.unpaid_invoices(db, actor, today=today, details=False)
+    except (ValueError, ClientAccountError, DBAPIError) as exc:
+        if isinstance(exc, DBAPIError):
+            _recover(db, previous)
+        log.error(  # noqa: TRY400 - the traceback, or the statement, could carry a name
+            "client alerts failed", extra={"error": type(exc).__name__, "agency_id": agency_id}
         )
         return None
     overdue = [r for r in found.rows if r.days_overdue > 0]

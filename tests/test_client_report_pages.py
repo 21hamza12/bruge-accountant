@@ -199,6 +199,30 @@ def test_a_period_before_the_floor_or_too_long_is_a_400_everywhere(
         assert "recalculées à partir des ventes telles qu" in html.unescape(printed.text)
 
 
+def test_the_links_of_a_narrowed_statement_give_the_same_statement(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default statement narrowed to its last lines, one day alone holding more than the
+    cap: its print and Excel links give that same statement, never a 400."""
+    store(env, sale_data("Lambda Un", P1, pb="1000"), sale_data("Lambda Un", P1, pb="2000"))
+    with accountant(env) as c:
+        c.get("/clients")
+        lam = client_named(env, "Lambda Un")
+        base = f"/client-reports/clients/{lam}/situation"
+        monkeypatch.setattr(cr, "MAX_LINES", 1)
+        shown = c.get(base)
+        assert shown.status_code == 200 and "Ce compte a plus de 2" in text(shown)
+        links = re.findall(rf'href="({re.escape(base)}(?:/print|\.xlsx)\?[^"]*)"', shown.text)
+        assert len(links) == 2
+        for link in links:
+            got = c.get(html.unescape(link))
+            assert got.status_code == 200, link
+        printed = c.get(html.unescape(links[0]))
+        assert "3 000" in text(printed).replace(NARROW_NBSP, " ")  # both sales of the day
+        back = re.findall(rf'href="({re.escape(base)}\?[^"]*)"', printed.text)
+        assert back and c.get(html.unescape(back[0])).status_code == 200
+
+
 def test_an_agent_gets_a_403_and_another_agency_a_404(env: Env) -> None:
     store(env, sale_data("Tau Un", P1))
     with env.manager_a() as m:

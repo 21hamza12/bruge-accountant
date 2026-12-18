@@ -6,8 +6,10 @@ the statement's running balance is the account computed over what was there on `
 the sales of a day up to ``D``, the cash given back at the counter on them that counted by ``D``,
 the payments received up to ``D`` (a payment counts until its cancellation counted), the money
 given back from the credit that counted by ``D``. Money given back counts, as a cancellation
-does, on the day it counted: the manager's approval when it needed one, else its own day; so a
-statement of a closed period printed before an approval and one printed after it agree. Today,
+does, on the day it counted: the manager's approval when it needed one, else the day it was
+entered (never before its own typed day); so a statement of a closed period printed before an
+approval, or before money given back was entered with a past date, and one printed after agree.
+Today,
 that is the account page's balance. ``situation`` checks both ends of the period against it and
 raises on a mismatch (a bug, never a wrong statement).
 
@@ -79,7 +81,8 @@ class PaymentEntry:
 @dataclass(frozen=True)
 class RefundEntry:
     """Money given back (``item`` as ``compute_account`` takes it today) and the day it counted:
-    the manager's approval when it needed one (None: its own day)."""
+    the manager's approval when it needed one, else the day it was entered
+    (``client_accounts.counted_day``; None: its own day)."""
 
     item: RefundItem
     counted_on: date | None = None

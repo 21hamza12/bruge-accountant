@@ -194,7 +194,9 @@ def _random_entries(rng: random.Random) -> Entries:
             200 + i, day(n), _amount(rng), counted=rng.random() < 0.8,
             at_counter=rng.random() < 0.3,
         )  # fmt: skip
-        later = day(n + rng.randint(0, 5)) if rng.random() < 0.5 else None  # approved later
+        # the day it counted: approved later, or entered later than its typed day with no
+        # approval (the later of the two); never before its typed day
+        later = day(n + rng.randint(0, 5))
         refunds.append(RefundEntry(given, later if given.counted else None))
     return Entries(tuple(sales), tuple(payments), tuple(refunds))
 

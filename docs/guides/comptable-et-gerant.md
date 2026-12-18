@@ -347,9 +347,12 @@ Comptable et gérant ; les agents ne voient rien.
   facture est déduit), jamais du total imprimé. Une vente encore en attente de vérification
   (« Ventes sans client ») n'y compte pas. Une vente **dite payée au comptoir** sans paiement
   enregistré porte la mention. Si une facture demande aujourd'hui **plus** que ce qu'elle
-  affichait comme reste (un prix augmenté depuis), sa ligne porte « prix modifié depuis la
-  facture » : le total suit le chiffre d'aujourd'hui. Une ligne dit aussi combien de ventes en
-  attente de vérification ne sont pas comptées. Les factures **à annuler par un avoir**, ou
+  affichait comme reste, sa ligne porte « reste plus élevé que sur la facture » : le total suit
+  le chiffre d'aujourd'hui. Les raisons possibles : un prix augmenté depuis, un paiement annulé
+  depuis, ou une vente à crédit plus ancienne rattachée au client depuis, qui a pris le paiement
+  (les paiements vont d'abord aux ventes les plus anciennes). Quand c'est le prix d'une vente
+  de la facture qui a changé, la ligne porte aussi « prix modifié ». Une ligne dit aussi
+  combien de ventes en attente de vérification ne sont pas comptées. Les factures **à annuler par un avoir**, ou
   dont l'annulation attend le gérant, sont à part, sous leur propre titre, hors des totaux : ne
   les envoyez pas en relance. Version à imprimer (A4) et fichier Excel.
 - **Situation de client** (bouton sur le compte du client) : sur la période choisie (par défaut
@@ -360,11 +363,14 @@ Comptable et gérant ; les agents ne voient rien.
   vente, puis « Payé au comptoir le jour de la vente »). Un client fusionné : tout son groupe.
   Une vente avec un billet annulé n'y figure pas tant que son prix n'est pas corrigé. Un
   remboursement ou une annulation de paiement qui attendait le gérant est daté du **jour de sa
-  validation**. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
+  validation** ; un remboursement saisi par le gérant avec une date passée est daté du **jour
+  où il a été saisi** (comme une annulation de paiement), pour ne pas changer une période déjà
+  imprimée. La page du compte, elle, le compte à la date saisie. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
   aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les
   périodes d'avant (la page, l'A4 et l'Excel le disent). Une situation compte au plus
   **2 000 lignes** : au-delà, choisissez une période plus courte (sans dates, la page commence
-  assez tard pour les montrer et le dit). Une période qui finit avant le 1er janvier 2020
+  assez tard pour les montrer et le dit ; sa version A4 et son Excel montrent la même
+  période). Une période qui finit avant le 1er janvier 2020
   est refusée. Sur la page, une vente **provisoire** (en attente de vérification) montre ses billets ; sur la
   version A4 et l'Excel, que le client peut recevoir, elle garde son montant mais montre
   « vente à vérifier » à la place des billets et des passagers. Dans l'Excel, les factures en
@@ -373,6 +379,7 @@ Comptable et gérant ; les agents ne voient rien.
 - **Alertes** sur le tableau de bord : le nombre de factures **échues**, à **échéance dans 3
   jours**, **à annuler par un avoir**, et de remboursements, annulations de paiement et avoirs
   **en attente du gérant**. Les chiffres seulement ; les noms sont sur les pages. Si un compte
-  client ne peut pas être calculé, le tableau de bord s'ouvre quand même, sans ces alertes.
+  client ne peut pas être calculé, ou si la base de données refuse la lecture, le tableau de
+  bord s'ouvre quand même, sans ces alertes.
 - **Les relances ne sont pas encore préparées** par l'application : utilisez « Factures
   impayées » (sans la partie « à annuler ») pour savoir qui relancer.

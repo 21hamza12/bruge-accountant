@@ -57,7 +57,10 @@
           <td>{{ payments.get(line.payment_method, line.payment_method) }}</td>
           <td>{{ line.clt }}{% if line.ap %} <span class="num">{{ line.ap }}</span>{% endif %}{% if line.chosen %} <span class="pill pill-neutral">{{ _("Rattachée à la main") }}</span>{% elif line.via_alias %} <span class="pill pill-neutral">{{ _("Par un nom retenu") }}</span>{% endif %}</td>
           <td>
-            {% if line.sale_id in frozen %}
+            {% if line.sale_id in invoiced %}
+            <span class="muted">{{ _("Sur une facture : elle reste à ce client tant que la facture existe.") }}</span>
+            <a href="/client-invoices/{{ invoiced[line.sale_id] }}">{{ _("Voir la facture") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a>
+            {% elif line.sale_id in frozen %}
             <span class="muted">{{ _("Payée par %(numbers)s : elle reste à ce client.", numbers=frozen[line.sale_id] | join(", ")) }}</span>
             <a href="/client-accounts/{{ client.id }}">{{ _("Retirer ce choix sur le compte") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=line.sale_id) }}</span></a>
             {% else %}

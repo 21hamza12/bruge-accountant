@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if note %}{{ _("Avoir %(number)s", number=note.number) }}{% else %}{{ _("Facture %(number)s", number=invoice.number) }}{% endif %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="doc-body">
+<p class="doc-tools no-print"><a href="/client-invoices/{{ invoice.id }}">{{ _("Retour à la facture") }}</a> · {{ _("Pour imprimer ou enregistrer en PDF : menu du navigateur « Imprimer » (Ctrl+P), format A4.") }}</p>
+<main class="doc">
+  <header class="doc-head">
+    <div class="doc-agency">
+      <p class="doc-agency-name" dir="auto">{{ block.name }}</p>
+      {% if block.name_ar %}<p class="doc-agency-name doc-ar" lang="ar" dir="rtl">{{ block.name_ar }}</p>{% endif %}
+      {% if block.address %}<p dir="auto">{{ block.address }}</p>{% endif %}
+      {% if block.phones %}<p>{{ _("Tél. : %(phones)s", phones=block.phones) }}</p>{% endif %}
+      {% if block.email %}<p>{{ _("E-mail : %(email)s", email=block.email) }}</p>{% endif %}
+      {% if block.nif %}<p>{{ _("NIF : %(nif)s", nif=block.nif) }}</p>{% endif %}
+    </div>
+    <div class="doc-title">
+      <h1>{% if note %}{{ _("AVOIR") }}{% else %}{{ _("FACTURE") }}{% endif %}</h1>
+      <dl class="doc-kv">
+        <dt>{{ _("Numéro") }}</dt><dd class="num">{{ doc.number }}</dd>
+        <dt>{{ _("Date") }}</dt><dd>{{ doc.issued_on | date_fr }}</dd>
+        {% if note %}<dt>{{ _("Facture annulée") }}</dt><dd><span class="num">{{ invoice.number }}</span> {{ _("du %(day)s", day=invoice.issued_on | date_fr) }}</dd>{% else %}<dt>{{ _("Échéance") }}</dt><dd>{{ invoice.due_on | date_fr }}</dd>{% endif %}
+      </dl>
+    </div>
+  </header>
+  <section class="doc-client" aria-labelledby="doc-client-title">
+    <h2 id="doc-client-title">{{ _("Client") }}</h2>
+    <p class="doc-client-name" dir="auto">{{ doc.client_name }}</p>
+    <p>{{ _("Code client : %(code)s", code=doc.client_code) }}{% if doc.client_phone %} · {{ _("Tél. : %(phone)s", phone=doc.client_phone) }}{% endif %}</p>
+  </section>
+  {% if note %}<p class="doc-note">{{ _("Cet avoir annule la facture %(number)s du %(day)s pour son montant total.", number=invoice.number, day=invoice.issued_on | date_fr) }} {{ _("Motif : %(reason)s", reason=note.reason) }}</p>{% endif %}
+  {% if cancelled_by %}<p class="doc-note doc-cancelled">{{ _("Facture annulée par l'avoir %(number)s du %(day)s.", number=cancelled_by.number, day=cancelled_by.issued_on | date_fr) }}</p>{% endif %}
+  <table class="doc-lines">
+    <thead>
+      <tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billet") }}</th><th scope="col">{{ _("Passager") }}</th><th scope="col">{{ _("Réf. (PNR)") }}</th><th scope="col" class="num">{{ _("Montant (MRU)") }}</th>{% if not note %}<th scope="col" class="num">{{ _("Payé") }}</th><th scope="col" class="num">{{ _("Reste") }}</th>{% endif %}</tr>
+    </thead>
+    <tbody>
+    {% for x in lines %}
+      <tr>
+        <td>{% if x.first_of_sale %}{{ x.sale_day | date_fr }}{% endif %}</td>
+        <td class="num">{{ x.doc_number or "" }}</td>
+        <td dir="auto">{{ x.pax_name or "" }}</td>
+        <td class="num">{{ x.rloc or "" }}</td>
+        <td class="num">{{ x.amount | money_fr }}</td>
+        {% if not note %}<td class="num">{% if x.first_of_sale %}{{ x.paid | money_fr }}{% endif %}</td><td class="num">{% if x.first_of_sale %}{{ x.remaining | money_fr }}{% endif %}</td>{% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <dl class="doc-totals">
+    {% if note %}
+    <dt>{{ _("Montant de l'avoir") }}</dt><dd class="num">{{ note.total | money_fr }} MRU</dd>
+    {% else %}
+    <dt>{{ _("Total") }}</dt><dd class="num">{{ invoice.total | money_fr }} MRU</dd>
+    <dt>{{ _("Déjà payé au %(day)s", day=invoice.issued_on | date_fr) }}</dt><dd class="num">{{ invoice.paid | money_fr }} MRU</dd>
+    <dt class="doc-due">{{ _("Reste à payer") }}</dt><dd class="num doc-due">{{ invoice.remaining | money_fr }} MRU</dd>
+    {% endif %}
+  </dl>
+  {% if not note %}
+  <p class="doc-note">{{ _("À payer au plus tard le %(day)s.", day=invoice.due_on | date_fr) }}</p>
+  {% if block.bank_name or block.bank_account or block.bankily or block.masrvi or block.sedad %}
+  <section class="doc-pay" aria-labelledby="doc-pay-title">
+    <h2 id="doc-pay-title">{{ _("Pour payer") }}</h2>
+    <ul class="list-plain">
+      {% if block.bank_name or block.bank_account %}<li>{{ _("Banque : %(bank)s", bank=block.bank_name or "") }}{% if block.bank_account %} · {{ _("Compte : %(account)s", account=block.bank_account) }}{% endif %}</li>{% endif %}
+      {% if block.bankily %}<li>{{ _("Bankily : %(number)s", number=block.bankily) }}</li>{% endif %}
+      {% if block.masrvi %}<li>{{ _("Masrvi : %(number)s", number=block.masrvi) }}</li>{% endif %}
+      {% if block.sedad %}<li>{{ _("Sedad : %(number)s", number=block.sedad) }}</li>{% endif %}
+    </ul>
+    <p>{{ _("Indiquez le numéro %(number)s avec votre paiement.", number=invoice.number) }}</p>
+  </section>
+  {% endif %}
+  {% endif %}
+</main>
+</body>
+</html>

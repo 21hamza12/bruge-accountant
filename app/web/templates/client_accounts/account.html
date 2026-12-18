@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "clients/_parts.html" import waiting_note, tickets %}
+{% from "client_invoices/_parts.html" import status_pills %}
 {% block title %}{{ _("Compte client") }}{% endblock %}
 {% block heading %}{{ acc.client.name }}{% endblock %}
 {% block content %}
@@ -21,8 +22,21 @@
   <div class="actions">
     <a class="btn btn-primary" href="/client-accounts/{{ acc.client.id }}/payments/new">{{ _("Enregistrer un paiement") }}</a>
     <a class="btn" href="/client-accounts/{{ acc.client.id }}/refunds/new">{{ _("Rembourser") }}</a>
+    <a class="btn" href="/client-invoices/clients/{{ acc.client.id }}/new">{{ _("Créer une facture") }}</a>
   </div>
 </section>
+{% if invoices %}
+<section class="card" aria-labelledby="invoices-title">
+  <h2 class="card-title" id="invoices-title">{{ _("Factures") }} ({{ invoices | length }})</h2>
+  {% set changed = invoices | selectattr("changed") | list %}
+  {% if changed %}<p class="error-box" role="note">{{ ngettext("%(num)d facture ne correspond plus aux ventes : une vente a changé depuis (prix, billets, annulation). Ouvrez-la pour voir ce qui diffère.", "%(num)d factures ne correspondent plus aux ventes : une vente a changé depuis (prix, billets, annulation). Ouvrez-les pour voir ce qui diffère.", changed | length) }}</p>{% endif %}
+  <ul class="list-plain">
+  {% for v in invoices %}
+    <li><a class="num" href="/client-invoices/{{ v.invoice.id }}">{{ v.invoice.number }}</a> — {{ v.invoice.issued_on | date_fr }} — <span class="num">{{ v.invoice.total | money_fr }} MRU</span>{% if v.live %} — {{ _("reste aujourd'hui %(amount)s MRU, échéance %(day)s", amount=v.remaining_today | money_fr, day=v.invoice.due_on | date_fr) }}{% endif %} {{ status_pills(v, labels, today) }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% if acc.voided %}
 <section class="card" aria-labelledby="voided-title">
   <h2 class="card-title" id="voided-title">{{ _("Ventes annulées payées au comptoir") }}</h2>

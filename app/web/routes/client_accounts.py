@@ -25,6 +25,7 @@ from starlette.datastructures import FormData
 from starlette.responses import RedirectResponse, Response
 
 from app import client_accounts as ca
+from app import client_invoices as ci
 from app import client_links, permissions
 from app.auth import ratelimit
 from app.client_accounts import (
@@ -128,7 +129,7 @@ def _list_page(
         query=query,
         today=clock().date(),
         waiting=waiting,
-        approvals=len(ca.waiting_items(db, auth.user)),
+        approvals=len(ca.waiting_items(db, auth.user)) + len(ci.waiting_requests(db, auth.user)),
     )
 
 
@@ -168,13 +169,16 @@ def _waiting_page(
     status_code: int = 200,
 ) -> Response:
     items = ca.waiting_items(db, auth.user, explain=True)
+    notes = ci.waiting_requests(db, auth.user)
+    authors = {i.created_by_user_id for i in items} | {n.request.created_by_user_id for n in notes}
     return page(
         "client_accounts/waiting.html",
         status_code=status_code,
         headers=NO_STORE,
         **shell_context(db, auth, ACTIVE_CLIENTS),
         items=items,
-        names=ca.user_names(db, auth.user.agency_id, {i.created_by_user_id for i in items}),
+        notes=notes,
+        names=ca.user_names(db, auth.user.agency_id, authors),
         payments=sale_forms.PAYMENT_NAME,
         can_decide=permissions.can_approve_client_correction(auth.user),
         me=auth.user.id,
@@ -241,6 +245,8 @@ def _account_page(
         acc=acc,
         names=ca.user_names(db, auth.user.agency_id, ids),
         elsewhere=ca.client_codes(db, auth.user.agency_id, elsewhere),
+        invoices=ci.invoices_of(db, auth.user, acc),
+        labels=ci.STATUS_LABELS,
         methods=ca.METHOD_LABELS,
         payments=sale_forms.PAYMENT_NAME,
         newest=list(reversed(acc.sales)),
@@ -297,9 +303,15 @@ def _fresh_key_if_stale(exc: Exception, form: dict[str, str]) -> None:
         form["request_key"] = new_key()
 
 
-def _chosen(posted: FormData) -> list[int]:
-    ids = [parse_db_id(v) for v in posted.getlist("sale")[: ca.MAX_CHOSEN + 1]]
+def _chosen_ids(posted: FormData, limit: int) -> list[int]:
+    """The sales ticked (``sale``), one more than ``limit`` at most so that the service says
+    there are too many."""
+    ids = [parse_db_id(v) for v in posted.getlist("sale")[: limit + 1]]
     return [i for i in ids if i is not None]
+
+
+def _chosen(posted: FormData) -> list[int]:
+    return _chosen_ids(posted, ca.MAX_CHOSEN)
 
 
 @router.get("/{client_id}/payments/new")

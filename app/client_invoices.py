@@ -124,6 +124,13 @@ STATUS_CANCEL_PENDING = "cancel_pending"
 STATUS_PAID = "paid"
 STATUS_PARTLY = "partly"
 STATUS_UNPAID = "unpaid"
+STATUS_LABELS = {
+    STATUS_CANCELLED: "Annulée",
+    STATUS_CANCEL_PENDING: "Annulation en attente du gérant",
+    STATUS_PAID: "Payée",
+    STATUS_PARTLY: "Payée en partie",
+    STATUS_UNPAID: "Impayée",
+}
 
 NOTHING_PICKED = "Cochez au moins une vente à facturer."
 TOO_MANY = f"Cochez au plus {MAX_INVOICE_SALES} ventes pour une facture."
@@ -519,18 +526,27 @@ def _client_roots(db: Session, agency_id: int, client_ids: Collection[int]) -> d
     }
 
 
-def _credit_notes(db: Session, agency_id: int, ids: Any) -> dict[int, ClientCreditNote]:
+def _of(column: Any, ids: Sequence[int] | None) -> Any:
+    """``column IN ids``; ``None``: every invoice of the agency (« Factures »)."""
+    return column.is_not(None) if ids is None else column.in_(ids)
+
+
+def _credit_notes(
+    db: Session, agency_id: int, ids: Sequence[int] | None
+) -> dict[int, ClientCreditNote]:
     return {
         n.invoice_id: n
         for n in db.scalars(
             select(ClientCreditNote).where(
-                ClientCreditNote.agency_id == agency_id, ClientCreditNote.invoice_id.in_(ids)
+                ClientCreditNote.agency_id == agency_id, _of(ClientCreditNote.invoice_id, ids)
             )
         )
     }
 
 
-def _pending(db: Session, agency_id: int, ids: Any) -> dict[int, ClientCreditNoteRequest]:
+def _pending(
+    db: Session, agency_id: int, ids: Sequence[int] | None
+) -> dict[int, ClientCreditNoteRequest]:
     rows = db.scalars(
         select(ClientCreditNoteRequest)
         .outerjoin(
@@ -542,7 +558,7 @@ def _pending(db: Session, agency_id: int, ids: Any) -> dict[int, ClientCreditNot
         )
         .where(
             ClientCreditNoteRequest.agency_id == agency_id,
-            ClientCreditNoteRequest.invoice_id.in_(ids),
+            _of(ClientCreditNoteRequest.invoice_id, ids),
             ClientCreditNoteRequest.needs_approval.is_(True),
             ClientCreditNoteDecision.id.is_(None),
         )
@@ -550,13 +566,13 @@ def _pending(db: Session, agency_id: int, ids: Any) -> dict[int, ClientCreditNot
     return {r.invoice_id: r for r in rows}
 
 
-def _holds(db: Session, agency_id: int, ids: Any) -> dict[int, list[int]]:
+def _holds(db: Session, agency_id: int, ids: Sequence[int] | None) -> dict[int, list[int]]:
     out: dict[int, list[int]] = defaultdict(list)
     for invoice_id, sale_id in db.execute(
         select(ClientInvoiceSale.invoice_id, ClientInvoiceSale.sale_id)
         .where(
             ClientInvoiceSale.agency_id == agency_id,
-            ClientInvoiceSale.invoice_id.in_(ids),
+            _of(ClientInvoiceSale.invoice_id, ids),
             ClientInvoiceSale.released_at.is_(None),
         )
         .order_by(ClientInvoiceSale.sale_id)
@@ -652,11 +668,14 @@ def _views(
     invoices: Sequence[ClientInvoice],
     accounts: Mapping[int, AccountTotals],
     owners: Mapping[int, int],
+    *,
+    every: bool = False,
 ) -> list[InvoiceView]:
-    """The invoices with their state today (no lines): three queries."""
+    """The invoices with their state today (no lines): three queries. ``every``: they are
+    every invoice of the agency (or a part of them), read without a list of ids."""
     if not invoices:
         return []
-    ids = [i.id for i in invoices]
+    ids = None if every else [i.id for i in invoices]
     notes = _credit_notes(db, agency_id, ids)
     pending = _pending(db, agency_id, ids)
     holds = _holds(db, agency_id, ids)
@@ -829,7 +848,7 @@ def invoice_list(
             [p for p in loaded.payments if p.owner == owner],
             [r for r in loaded.refunds if r.owner == owner],
         )
-    views = sorted(_views(db, agency_id, invoices, accounts, owners), key=_rank(day))
+    views = sorted(_views(db, agency_id, invoices, accounts, owners, every=True), key=_rank(day))
     number = max(1, page)
     shown = _detailed(db, agency_id, views[(number - 1) * PAGE_SIZE : number * PAGE_SIZE])
     ids = {v.owner for v in shown}

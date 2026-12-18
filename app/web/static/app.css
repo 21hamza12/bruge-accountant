@@ -1951,3 +1951,178 @@ details.field summary {
 .shot-pasted:empty {
   display: none;
 }
+
+/* --- Printable documents (G3): an invoice or a credit note on A4, printed or saved as PDF from
+   the browser. No script, nothing inline. Arabic names: each name sets its own direction
+   (dir="auto" in the page), and the fonts fall back to the system's Arabic ones. --- */
+.doc-body {
+  background: var(--surface);
+}
+
+.doc {
+  max-inline-size: 48rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  font-family:
+    "Geist", "Segoe UI", Tahoma, "Noto Sans Arabic", "Noto Naskh Arabic", "Arial", sans-serif;
+  font-size: 0.8125rem;
+  color: var(--text);
+}
+
+.doc [dir="auto"] {
+  unicode-bidi: plaintext;
+}
+
+.doc-ar {
+  font-family: "Noto Naskh Arabic", "Noto Sans Arabic", "Segoe UI", Tahoma, "Arial", sans-serif;
+  font-size: 1rem;
+}
+
+.doc-tools {
+  max-inline-size: 48rem;
+  margin: 0 auto;
+  padding: 0.75rem 1.5rem 0;
+}
+
+.doc p,
+.doc h1,
+.doc h2 {
+  margin: 0;
+}
+
+.doc-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block-end: 0.75rem;
+  border-block-end: 2px solid var(--text);
+}
+
+.doc-agency-name {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.doc-title {
+  text-align: end;
+}
+
+.doc-title h1 {
+  font-size: 1.5rem;
+  letter-spacing: 0.08em;
+}
+
+.doc-kv,
+.doc-totals {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 0.125rem 1rem;
+  margin: 0.5rem 0 0;
+}
+
+.doc-kv dd,
+.doc-totals dd {
+  margin: 0;
+  text-align: end;
+}
+
+.doc-client {
+  margin-block: 1rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+}
+
+.doc-client h2,
+.doc-pay h2 {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.doc-client-name {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.doc-note {
+  margin-block: 0.75rem;
+}
+
+.doc-cancelled {
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--text);
+  font-weight: 700;
+}
+
+.doc-lines {
+  inline-size: 100%;
+  border-collapse: collapse;
+  margin-block: 0.75rem;
+}
+
+.doc-lines thead {
+  display: table-header-group; /* repeated on every printed page */
+}
+
+.doc-lines th,
+.doc-lines td {
+  padding: 0.25rem 0.375rem;
+  border-block-end: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.doc-lines th {
+  border-block-end: 1px solid var(--text);
+}
+
+.doc-lines .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.doc-lines tr {
+  break-inside: avoid;
+}
+
+.doc-totals {
+  margin-inline-start: auto;
+  inline-size: fit-content;
+}
+
+.doc-due {
+  font-weight: 700;
+  font-size: 0.9375rem;
+}
+
+.doc-pay {
+  margin-block-start: 1rem;
+  break-inside: avoid;
+}
+
+@page {
+  size: A4;
+  margin: 15mm 12mm 18mm;
+
+  @bottom-center {
+    content: "Page " counter(page) " / " counter(pages);
+    font-size: 8pt;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none;
+  }
+
+  .doc-body {
+    background: none;
+  }
+
+  .doc {
+    max-inline-size: none;
+    padding: 0;
+  }
+}

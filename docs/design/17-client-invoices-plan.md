@@ -581,8 +581,11 @@ No new permission: `can_record_client_payment` (manager, accountant) issues and 
 - **An invoice to cancel** (`InvoiceView.to_cancel`, status « À annuler par un avoir », amber,
   never « Payée »): a live invoice holding a sale that no longer counts on the client's account
   today (voided, turned partner, waiting for its price after a cancelled ticket, or off the
-  account), **or** whose sales are fully paid today for less than it printed (printed 5 000,
-  P.B lowered to 3 000, 3 000 paid: nothing is owed, the document asks for 5 000). The same
+  account), **or** whose sales ask today for less than it printed: paid today plus remaining
+  today below its total (printed 5 000, P.B lowered to 3 000: the document asks for 5 000,
+  whether nothing, 1 000 or 3 000 is paid; G4 review: a part-paid or unpaid invoice was missed
+  before). A normal invoice keeps `paid + remaining == total` however much is paid, and a
+  price raised or a counter debt only adds: never caught (tested). The same
   status for both, the simplest: one flag, computed in `_views` from the account already read
   (no query more), so « Factures » ranks it with the unpaid (before the paid ones) on every
   page. A price raised then paid stays « Payée » with « ne correspond plus aux ventes ». A
@@ -623,8 +626,7 @@ each live invoice from the account; « Factures impayées », « Situation de cl
 reminders read them (and `Line.said_paid` and `provisional`). **`InvoiceView.to_cancel`**: the
 invoice asks for what its sales no longer owe (above); a reminder must leave it out, or show it
 apart as « À annuler par un avoir », until its credit note. Its `remaining_today` counts only
-the sales that still count. Not covered by it: a price lowered and only partly paid (« Payée en
-partie » with « ne correspond plus aux ventes »; `remaining_today` is the true figure). G5's opening balances are
+the sales that still count (a price lowered and only partly paid is covered since G4). G5's opening balances are
 `openings` of `compute_account`: never invoiced here (`invoice_figures` takes sale lines only).
 
 **For the owner to decide.** Whether a said-paid sale should rather be invoiceable with a

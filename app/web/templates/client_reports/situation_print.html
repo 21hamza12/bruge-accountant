@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+{% from "client_reports/_parts.html" import situation_table, balance_words, invoices_list %}
+{% set s = found.situation %}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ _("Situation %(code)s", code=found.client.code) }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="doc-body">
+<p class="doc-tools no-print"><a href="/client-reports/clients/{{ found.client.id }}/situation?{{ query }}">{{ _("Retour à la situation") }}</a> · {{ _("Pour imprimer ou enregistrer en PDF : menu du navigateur « Imprimer » (Ctrl+P), format A4.") }}</p>
+<main class="doc">
+  <header class="doc-head">
+    <div class="doc-agency">
+      <p class="doc-agency-name" dir="auto">{{ block.name }}</p>
+      {% if block.name_ar %}<p class="doc-agency-name doc-ar" lang="ar" dir="rtl">{{ block.name_ar }}</p>{% endif %}
+      {% if block.address %}<p dir="auto">{{ block.address }}</p>{% endif %}
+      {% if block.phones %}<p>{{ _("Tél. : %(phones)s", phones=block.phones) }}</p>{% endif %}
+      {% if block.email %}<p>{{ _("E-mail : %(email)s", email=block.email) }}</p>{% endif %}
+      {% if block.nif %}<p>{{ _("NIF : %(nif)s", nif=block.nif) }}</p>{% endif %}
+    </div>
+    <div class="doc-title">
+      <h1 id="doc-title">{{ _("SITUATION DE CLIENT") }}</h1>
+      <dl class="doc-kv">
+        <dt>{{ _("Période") }}</dt><dd>{{ _("du %(start)s au %(end)s", start=s.start | date_fr, end=s.end | date_fr) }}</dd>
+        <dt>{{ _("Édité le") }}</dt><dd>{{ found.today | date_fr }}</dd>
+      </dl>
+    </div>
+  </header>
+  <section class="doc-client" aria-labelledby="doc-client-title">
+    <h2 id="doc-client-title">{{ _("Client") }}</h2>
+    <p class="doc-client-name" dir="auto">{{ found.client.name }}</p>
+    <p>{{ _("Code client : %(code)s", code=found.client.code) }}{% if found.client.phone %} · {{ _("Tél. : %(phone)s", phone=found.client.phone) }}{% endif %}</p>
+  </section>
+  <p class="doc-note">{{ _("Montants en MRU. Débit : ce qui s'ajoute à ce que doit le client ; crédit : ce qu'il a payé.") }} {{ _("Les périodes passées sont recalculées à partir des ventes telles qu'elles sont aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les périodes d'avant.") }}</p>
+  {{ situation_table(found, lines, "doc-title") }}
+  <dl class="doc-totals">
+    <dt class="doc-due">{{ _("Solde au %(day)s", day=s.end | date_fr) }}</dt><dd class="num doc-due">{{ balance_words(s.closing) }}</dd>
+  </dl>
+  {% if found.invoices %}
+  <section class="doc-apart" aria-labelledby="doc-invoices-title">
+    <h2 id="doc-invoices-title">{{ _("Factures en cours") }}</h2>
+    {{ invoices_list(found, labels, found.today) }}
+  </section>
+  {% endif %}
+</main>
+</body>
+</html>

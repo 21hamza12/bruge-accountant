@@ -237,6 +237,11 @@ def _account_page(
     ids |= {c.row.created_by_user_id for p in acc.payments for c in p.cancellations}
     ids |= {r.row.created_by_user_id for r in acc.refunds}
     elsewhere = {c for s in acc.sales for c in s.given_elsewhere(acc.client.id)}
+    invoices = ci.invoices_of(db, auth.user, acc)
+    # a sale kept on this client by a live tick or a live invoice while another name or phone
+    # is typed on it: « client changé sur la vente » (the sweep leaves a frozen link as it was)
+    frozen = {i for p in acc.payments if p.counted for i in p.chosen}
+    frozen |= {i for v in invoices if v.live for i in v.sale_ids}
     return page(
         "client_accounts/account.html",
         status_code=status_code,
@@ -245,7 +250,8 @@ def _account_page(
         acc=acc,
         names=ca.user_names(db, auth.user.agency_id, ids),
         elsewhere=ca.client_codes(db, auth.user.agency_id, elsewhere),
-        invoices=ci.invoices_of(db, auth.user, acc),
+        invoices=invoices,
+        changed={s.sale_id for s in acc.sales if s.client_changed and s.sale_id in frozen},
         labels=ci.STATUS_LABELS,
         methods=ca.METHOD_LABELS,
         payments=sale_forms.PAYMENT_NAME,

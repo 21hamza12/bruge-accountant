@@ -142,10 +142,16 @@ Menu « Équipe ».
 - « feuille du 19 septembre » : lien vers le TJQ APRES de ce jour ;
 - « qu'est-ce qui bloque ? » : les écarts ouverts, **avec le nombre par agent** (par signe) ;
 - « billets de 0004SV », « billets du 19/09 », « billet 3940299439 », « billets non envoyés » ;
+- comptes clients (comptable et gérant) : « solde du client Nom Client » (ce qu'il doit, son plus
+  ancien impayé, ses factures impayées), « factures impayées » ou « factures en retard »,
+  « situation de Nom Client » (soldes et liens vers la page et l'Excel) ; « impayés » seul
+  reste la liste des partenaires ;
 - « aide » : la liste complète.
 
 Les questions libres sont lues par une IA qui **ne fait que chercher** dans l'application : elle
 ne donne jamais de prix et n'enregistre rien. Ne tapez pas le téléphone ou l'e-mail d'un client.
+Les messages auxquels l'application répond seule (« solde du client Nom Client », « aide »…) ne
+sont jamais envoyés à l'IA, même plus tard comme contexte.
 
 ## 9. Pendant la période d'essai (2 à 4 semaines)
 
@@ -313,11 +319,67 @@ Sur le compte d'un client, bouton **Créer une facture** ; la liste de toutes le
   Pour remettre au client un document juste, annulez-la par un avoir et faites une nouvelle
   facture.
 - **À annuler par un avoir** : une facture dont une vente ne compte plus (annulée, passée en
-  vente partenaire, billet annulé en attente de son prix) ou dont les ventes sont payées pour
-  moins que ce qu'elle demande (prix baissé depuis) n'est jamais « Payée » : elle s'affiche « À
-  annuler par un avoir », en tête de « Factures » avec les impayées. Annulez-la par un avoir
-  avant de refacturer le billet.
+  vente partenaire, billet annulé en attente de son prix) ou dont les ventes demandent
+  aujourd'hui moins que ce qu'elle a imprimé (prix baissé depuis, payée en tout, en partie ou pas
+  du tout) n'est jamais « Payée » : elle s'affiche « À annuler par un avoir », en tête de
+  « Factures » avec les impayées. Annulez-la par un avoir avant de refacturer le billet.
+- **Un billet déjà sur une autre facture** (une vente annulée puis saisie de nouveau) :
+  « Créer une facture » le dit en nommant l'autre facture. Vérifiez que le client ne le paiera
+  pas deux fois (annulez l'autre facture par un avoir si elle est fausse), puis cochez « Je
+  confirme facturer ce billet de nouveau » pour continuer.
+- **« client changé sur la vente »** sur le compte : une vente retenue sur ce client par un
+  paiement coché ou une facture porte maintenant un autre nom ou téléphone. Elle reste sur ce
+  compte tant que le choix ou la facture compte ; retirez le choix (ou annulez la facture par
+  un avoir) pour qu'elle aille au bon client.
 - **Annuler par un avoir** : sur la page de la facture, avec un motif (imprimé sur l'avoir).
   L'avoir annule toute la facture (numéro `AV<aamm>-<numéro>`) et libère ses ventes. Celui de
   la comptable attend le gérant dans **À approuver** ; celui du gérant compte tout de suite.
   L'avoir ne change pas ce que le client doit. Il s'imprime comme une facture.
+
+## 13. Factures impayées, situation de client, alertes
+
+Comptable et gérant ; les agents ne voient rien.
+
+- **Factures impayées** (depuis « Comptes clients » ou « Factures ») : les factures encore dues
+  aujourd'hui, **par client**, avec la date, l'échéance, le total, ce qui est **payé
+  aujourd'hui**, ce qui **reste aujourd'hui** et les jours de retard, un total par client et le
+  total général. « Reste aujourd'hui » vient du compte du client (un paiement reçu depuis la
+  facture est déduit), jamais du total imprimé. Une vente encore en attente de vérification
+  (« Ventes sans client ») n'y compte pas. Une vente **dite payée au comptoir** sans paiement
+  enregistré porte la mention. Si une facture demande aujourd'hui **plus** que ce qu'elle
+  affichait comme reste, sa ligne porte « reste plus élevé que sur la facture » : le total suit
+  le chiffre d'aujourd'hui. Les raisons possibles : un prix augmenté depuis, un paiement annulé
+  depuis, ou une vente à crédit plus ancienne rattachée au client depuis, qui a pris le paiement
+  (les paiements vont d'abord aux ventes les plus anciennes). Quand c'est le prix d'une vente
+  de la facture qui a changé, la ligne porte aussi « prix modifié ». Une ligne dit aussi
+  combien de ventes en attente de vérification ne sont pas comptées. Les factures **à annuler par un avoir**, ou
+  dont l'annulation attend le gérant, sont à part, sous leur propre titre, hors des totaux : ne
+  les envoyez pas en relance. Version à imprimer (A4) et fichier Excel.
+- **Situation de client** (bouton sur le compte du client) : sur la période choisie (par défaut
+  tout le compte jusqu'à aujourd'hui), le solde au début, chaque vente, paiement, remboursement
+  et annulation de paiement dans l'ordre des dates avec le solde après chaque ligne, le solde à
+  la fin, puis les factures en cours. Le solde est toujours celui du compte à la même date :
+  aujourd'hui, celui de la page du compte. Une vente payée au comptoir apparaît deux fois (la
+  vente, puis « Payé au comptoir le jour de la vente »). Un client fusionné : tout son groupe.
+  Une vente avec un billet annulé n'y figure pas tant que son prix n'est pas corrigé. Un
+  remboursement ou une annulation de paiement qui attendait le gérant est daté du **jour de sa
+  validation** ; un remboursement saisi par le gérant avec une date passée est daté du **jour
+  où il a été saisi** (comme une annulation de paiement), pour ne pas changer une période déjà
+  imprimée. La page du compte, elle, le compte à la date saisie. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
+  aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les
+  périodes d'avant (la page, l'A4 et l'Excel le disent). Une situation compte au plus
+  **2 000 lignes** : au-delà, choisissez une période plus courte (sans dates, la page commence
+  assez tard pour les montrer et le dit ; sa version A4 et son Excel montrent la même
+  période). Une période qui finit avant le 1er janvier 2020
+  est refusée. Sur la page, une vente **provisoire** (en attente de vérification) montre ses billets ; sur la
+  version A4 et l'Excel, que le client peut recevoir, elle garde son montant mais montre
+  « vente à vérifier » à la place des billets et des passagers. Dans l'Excel, les factures en
+  cours ont une colonne « Statut ». Version à imprimer (A4) et fichier Excel ; les noms en arabe
+  s'affichent dans leur sens.
+- **Alertes** sur le tableau de bord : le nombre de factures **échues**, à **échéance dans 3
+  jours**, **à annuler par un avoir**, et de remboursements, annulations de paiement et avoirs
+  **en attente du gérant**. Les chiffres seulement ; les noms sont sur les pages. Si un compte
+  client ne peut pas être calculé, ou si la base de données refuse la lecture, le tableau de
+  bord s'ouvre quand même, sans ces alertes.
+- **Les relances ne sont pas encore préparées** par l'application : utilisez « Factures
+  impayées » (sans la partie « à annuler ») pour savoir qui relancer.

@@ -23,6 +23,7 @@
     <a class="btn btn-primary" href="/client-accounts/{{ acc.client.id }}/payments/new">{{ _("Enregistrer un paiement") }}</a>
     <a class="btn" href="/client-accounts/{{ acc.client.id }}/refunds/new">{{ _("Rembourser") }}</a>
     <a class="btn" href="/client-invoices/clients/{{ acc.client.id }}/new">{{ _("Créer une facture") }}</a>
+    <a class="btn" href="/client-reports/clients/{{ acc.client.id }}/situation">{{ _("Situation de client") }}</a>
   </div>
 </section>
 {% if invoices %}
@@ -70,7 +71,7 @@
       {% for sale in newest %}{% set line = acc.line(sale.sale_id) %}
         <tr>
           <td><a href="/sales/{{ sale.sale_id }}">{{ sale.day | date_fr }}</a></td>
-          <td>{{ tickets(sale) }}{% if sale.waiting == "former" %} <span class="pill pill-neutral">{{ _("En attente de vérification : compte ici jusque-là (provisoire)") }}</span>{% elif sale.waiting == "suggested" %} <span class="pill pill-neutral">{{ _("En attente : client proposé (provisoire)") }}</span>{% endif %}</td>
+          <td>{{ tickets(sale) }}{% if sale.waiting == "former" %} <span class="pill pill-neutral">{{ _("En attente de vérification : compte ici jusque-là (provisoire)") }}</span>{% elif sale.waiting == "suggested" %} <span class="pill pill-neutral">{{ _("En attente : client proposé (provisoire)") }}</span>{% endif %}{% if sale.sale_id in changed %} <span class="pill pill-amber">{{ _("client changé sur la vente (un autre nom ou téléphone) : elle reste sur ce compte tant que le paiement coché ou la facture compte") }}</span>{% endif %}</td>
           <td>{{ payments.get(sale.payment_method, sale.payment_method) }}</td>
           <td class="num">{{ sale.pb | money_fr }}</td>
           {% if line.counted %}

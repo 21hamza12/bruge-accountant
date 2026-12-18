@@ -61,8 +61,9 @@ row-level security. Functions never commit, except the audit row of a refusal.
 
 **An invoice to cancel** (``InvoiceView.to_cancel``): a live invoice holding a sale that no
 longer counts on the client's account (voided, turned partner, waiting for its price after a
-cancelled ticket, or off the account), or whose sales are paid today for less than it printed
-(its P.B lowered since). Its status is « À annuler par un avoir » (a pending cancellation keeps
+cancelled ticket, or off the account), or whose sales ask today for less than it printed (paid
+plus remaining below its total: a P.B lowered since, paid in full, in part or not at all). Its
+status is « À annuler par un avoir » (a pending cancellation keeps
 « Annulation en attente du gérant »), never « Payée », and « Factures » lists it with the unpaid.
 
 For G4 (« Factures impayées », « Situation de client », reminders): ``InvoiceView`` gives each
@@ -164,6 +165,15 @@ COUNTER_DEBT = (
     "de l'argent a été rendu au comptoir sur cette vente au-delà de ce qu'elle permet : ce "
     "n'est pas le prix d'un billet ; il reste dû sur le compte, sans facture."
 )
+DUPLICATE = (
+    "Le billet {doc} est déjà sur la facture {number}, pour une autre vente (une vente annulée "
+    "puis saisie de nouveau ?)."
+)
+CONFIRM_DUPLICATE = (
+    "{found} Vérifiez que le client ne paiera pas ce billet deux fois (annulez l'autre facture "
+    "par un avoir si elle est fausse), puis cochez « Je confirme facturer ce billet de "
+    "nouveau »."
+)
 ALREADY_CANCELLED = "Cette facture est déjà annulée par un avoir."
 CANCEL_PENDING = "Une annulation de cette facture attend déjà l'approbation du gérant."
 ALREADY_DECIDED = "Cette demande a déjà été traitée."
@@ -191,21 +201,29 @@ DIFF_SAID_PAID = "dite payée au comptoir depuis la facture (aucun paiement enre
 @dataclass(frozen=True)
 class Candidate:
     """A sale of the account that owes something, and why it may not go on an invoice (None:
-    it may)."""
+    it may). ``duplicates``: (ticket number, invoice number) of its tickets already printed on
+    another live invoice (a voided sale entered again as a new sale): a warning, the person
+    confirms."""
 
     sale: SaleRow
     line: Line
     refusal: str | None = None
+    duplicates: tuple[tuple[str, str], ...] = ()
 
     @property
     def ok(self) -> bool:
         return self.refusal is None
 
 
-def candidates(acc: ca.ClientAccount, held: Mapping[int, str]) -> list[Candidate]:
+def candidates(
+    acc: ca.ClientAccount,
+    held: Mapping[int, str],
+    printed: Mapping[str, Sequence[tuple[int, str]]] | None = None,
+) -> list[Candidate]:
     """The sales of the account an invoice could name, oldest first: those that still owe
     something, and the credit sales whose price waits (shown, refused). ``held``: ``{sale id:
-    number}`` of the live invoices holding some of them."""
+    number}`` of the live invoices holding some of them; ``printed``: ``{ticket number: [(sale
+    id, invoice number)]}`` of the tickets on a live invoice (``printed_tickets``)."""
     out: list[Candidate] = []
     for sale in acc.sales:
         line = acc.line(sale.sale_id)
@@ -214,7 +232,52 @@ def candidates(acc: ca.ClientAccount, held: Mapping[int, str]) -> list[Candidate
         owes = line.counted and line.remaining > 0
         if not owes and not (not line.counted and sale.credit_sale):
             continue
-        out.append(Candidate(sale, line, _refusal(sale, line, held)))
+        twins = tuple(
+            (doc, number)
+            for doc in dict.fromkeys(_cut(d, MAX_DOC_NUMBER) or "" for d, _p in sale.tickets)
+            if doc
+            for other, number in (printed or {}).get(doc, ())
+            if other != sale.sale_id
+        )
+        out.append(Candidate(sale, line, _refusal(sale, line, held), twins))
+    return out
+
+
+def printed_tickets(
+    db: Session, agency_id: int, sales: Sequence[SaleRow]
+) -> dict[str, list[tuple[int, str]]]:
+    """``{ticket number: [(sale id, invoice number)]}`` for the tickets of ``sales`` printed on
+    a live invoice (no credit note), whatever sale they were printed for. One query (none
+    without a ticket)."""
+    docs = sorted({d for s in sales for t, _p in s.tickets if (d := _cut(t, MAX_DOC_NUMBER))})
+    if not docs:
+        return {}
+    rows = db.execute(
+        select(ClientInvoiceLine.doc_number, ClientInvoiceLine.sale_id, ClientInvoice.number)
+        .join(
+            ClientInvoice,
+            and_(
+                ClientInvoice.agency_id == ClientInvoiceLine.agency_id,
+                ClientInvoice.id == ClientInvoiceLine.invoice_id,
+            ),
+        )
+        .outerjoin(
+            ClientCreditNote,
+            and_(
+                ClientCreditNote.agency_id == ClientInvoice.agency_id,
+                ClientCreditNote.invoice_id == ClientInvoice.id,
+            ),
+        )
+        .where(
+            ClientInvoiceLine.agency_id == agency_id,
+            ClientInvoiceLine.doc_number.in_(docs),
+            ClientCreditNote.id.is_(None),
+        )
+        .order_by(ClientInvoice.seq)
+    )
+    out: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    for doc, sale_id, number in rows:
+        out[str(doc)].append((int(sale_id), str(number)))
     return out
 
 
@@ -286,11 +349,24 @@ class NewInvoice:
     def refused(self) -> tuple[Candidate, ...]:
         return tuple(c for c in self.candidates if not c.ok)
 
+    @property
+    def duplicates(self) -> tuple[Candidate, ...]:
+        """The sales that may be invoiced, one of whose tickets is on another live invoice."""
+        return tuple(c for c in self.ok if c.duplicates)
+
 
 def new_invoice(db: Session, actor: User, client_id: int) -> NewInvoice:
     acc = ca.get_account(db, actor, client_id)
     held = live_holds(db, actor.agency_id, [s.sale_id for s in acc.sales])
-    return NewInvoice(acc, tuple(candidates(acc, held)), held)
+    printed = printed_tickets(db, actor.agency_id, acc.sales)
+    return NewInvoice(acc, tuple(candidates(acc, held, printed)), held)
+
+
+def duplicate_text(candidate: Candidate) -> str:
+    """« Le billet … est déjà sur la facture … » for each ticket of the sale already printed."""
+    return " ".join(
+        DUPLICATE.format(doc=doc, number=number) for doc, number in candidate.duplicates
+    )
 
 
 # --- creating one -----------------------------------------------------------------------------
@@ -354,11 +430,14 @@ def create_invoice(
     *,
     sale_ids: Sequence[int],
     request_key: str,
+    confirm_duplicates: bool = False,
     now: datetime | None = None,
     ip: str | None = None,
 ) -> Written:
     """« Créer une facture »: an invoice of the sales ``sale_ids`` of the client's account, as
-    the account says them now. The same form posted twice returns the invoice already issued."""
+    the account says them now. The same form posted twice returns the invoice already issued.
+    A ticket already printed on another live invoice (``printed_tickets``) is refused unless
+    ``confirm_duplicates`` (« Je confirme facturer ce billet de nouveau »)."""
     moment = now or utc_now()
     ca._require(db, actor, "create_client_invoice", moment, ip)
     key = ca.check_request_key(request_key)
@@ -404,7 +483,9 @@ def create_invoice(
     client = ca._active_client(db, agency_id, client_id)
     acc = ca._account(db, agency_id, client)
     held = live_holds(db, agency_id, picked)
-    by_sale = {c.sale.sale_id: c for c in candidates(acc, held)}
+    wanted = [s for s in acc.sales if s.sale_id in set(picked)]
+    printed = printed_tickets(db, agency_id, wanted)
+    by_sale = {c.sale.sale_id: c for c in candidates(acc, held, printed)}
     for sale_id in picked:
         candidate = by_sale.get(sale_id)
         if candidate is None:
@@ -416,6 +497,10 @@ def create_invoice(
                     why=candidate.refusal,
                 )
             )  # fmt: skip
+    twins = [by_sale[i] for i in picked if by_sale[i].duplicates]
+    if twins and not confirm_duplicates:
+        named = " ".join(duplicate_text(c) for c in twins)
+        raise AccountConflict(CONFIRM_DUPLICATE.format(found=named))
     figures = invoice_figures(acc.totals, picked)
     rows = {c.sale.sale_id: c.sale for c in by_sale.values()}
     tickets = _versions(db, agency_id, [rows[i] for i in picked])
@@ -461,6 +546,7 @@ def create_invoice(
         invoice_id=invoice.id, number=number, sale_ids=picked, total=str(figures.total),
         paid=str(figures.paid), remaining=str(figures.remaining),
         issued_on=issued.isoformat(),
+        **({"duplicate_sale_ids": [c.sale.sale_id for c in twins]} if twins else {}),
     )  # fmt: skip
     return Written(invoice, True)
 
@@ -490,8 +576,9 @@ class InvoiceView:
     lines: tuple[ClientInvoiceLine, ...] = ()  # loaded for the invoice and the pages' rows
     today: Mapping[int, SaleToday] = field(default_factory=dict)
     # live, and it asks for what its sales no longer owe: one of them does not count on the
-    # account today (voided, partner, its price waiting, off the account), or they are paid
-    # today for less than it printed. « À annuler par un avoir »; G4 leaves it out of reminders
+    # account today (voided, partner, its price waiting, off the account), or what they ask
+    # today (paid plus remaining) is less than it printed (a price lowered, paid or not).
+    # « À annuler par un avoir »; G4 leaves it out of reminders
     to_cancel: bool = False
 
     @property
@@ -683,8 +770,12 @@ def _today(
             continue
         paid += line.at_sale + line.paid
         remaining += line.remaining
-    paid_less = remaining == 0 and paid < invoice.total
-    return paid, remaining, bool(sale_ids) and (gone or paid_less)
+    # Its sales ask today for less than it printed: a price lowered since, paid in full, in
+    # part or not at all (« ne correspond plus aux ventes » alone would let a reminder ask for
+    # the printed total). A normal invoice has ``paid + remaining == total`` (paid since or
+    # not), a price raised more, a counter debt more: never less.
+    asks_less = paid + remaining < invoice.total
+    return paid, remaining, bool(sale_ids) and (gone or asks_less)
 
 
 def _views(
@@ -842,6 +933,91 @@ def _rank(today: date) -> Any:
     return key
 
 
+def _states(
+    db: Session, agency_id: int, rows: Sequence[Any], *, roots: Any | None = None
+) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
+    """The invoices of ``rows`` (``(invoice, its client's root)``, every invoice of the agency
+    or a part of them) with their state today, and the account of each of their clients: the
+    accounts read as « Comptes clients » does, then three queries. ``roots``: a SQL selection
+    of the clients of ``rows`` (their roots); only their accounts are read (their groups, as
+    each account page reads its own), not the whole agency's, and never through a list of ids
+    that would grow with the agency's history."""
+    invoices = [inv for inv, _r in rows]
+    owners = {inv.client_id: int(r) for inv, r in rows}
+    wanted_owners = set(owners.values())
+    if not invoices:
+        loaded = ca._Loaded()
+    elif roots is not None:
+        members = select(Client.id).where(
+            Client.agency_id == agency_id,
+            or_(Client.id.in_(roots), Client.merged_into_id.in_(roots)),
+        )
+        loaded = ca._load(db, agency_id, members)
+    else:
+        loaded = ca._load(db, agency_id, None)
+    sales_of: dict[int, list[SaleRow]] = defaultdict(list)
+    for s in loaded.sales:
+        if s.owner in wanted_owners:
+            sales_of[s.owner].append(s)
+    payments_of: dict[int, list[ca.Payment]] = defaultdict(list)
+    for p in loaded.payments:
+        payments_of[p.owner].append(p)
+    refunds_of: dict[int, list[ca.Refund]] = defaultdict(list)
+    for r in loaded.refunds:
+        refunds_of[r.owner].append(r)
+    accounts = {
+        owner: ca._compute(sales_of[owner], payments_of[owner], refunds_of[owner])
+        for owner in wanted_owners
+    }
+    return _views(db, agency_id, invoices, accounts, owners, every=True), accounts
+
+
+def agency_invoices(
+    db: Session, agency_id: int, *, live_only: bool = False
+) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
+    """Every invoice of the agency with its state today (no lines), and the accounts of their
+    clients (G4: « Factures impayées », the home page alerts, the chat). ``live_only``: the
+    invoices without a credit note, and only the accounts of their clients (the home page reads
+    them on every view: never the agency's whole client accounts). A fixed number of queries,
+    whatever the number of invoices and clients; one when there is no invoice."""
+    member = aliased(Client)
+    wanted = [ClientInvoice.agency_id == agency_id]
+    if live_only:
+        wanted.append(_live(agency_id))
+    rows = db.execute(
+        select(ClientInvoice, root_id(member))
+        .join(
+            member,
+            and_(member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id),
+        )
+        .where(*wanted)
+        .order_by(ClientInvoice.seq)
+    )
+    return _states(db, agency_id, list(rows), roots=live_owners(agency_id) if live_only else None)
+
+
+def _live(agency_id: int) -> Any:
+    """SQL condition on ``ClientInvoice``: no credit note cancels it."""
+    cancelled = select(ClientCreditNote.invoice_id).where(ClientCreditNote.agency_id == agency_id)
+    return ClientInvoice.id.not_in(cancelled)
+
+
+def live_owners(agency_id: int) -> Any:
+    """SQL: the active clients (roots) that have a live invoice in the agency, the clients of
+    ``agency_invoices(live_only=True)``: a selection, never a list of ids (it would grow with
+    the agency's history; Postgres refuses more than 65 535 bound values in a statement)."""
+    member = aliased(Client)
+    return (
+        select(root_id(member))
+        .select_from(ClientInvoice)
+        .join(
+            member,
+            and_(member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id),
+        )
+        .where(ClientInvoice.agency_id == agency_id, _live(agency_id))
+    )
+
+
 def invoice_list(
     db: Session, actor: User, query: str = "", page: int = 1, *, today: date | None = None
 ) -> InvoiceList:
@@ -871,26 +1047,8 @@ def invoice_list(
         if roots is not None:
             either.append(root_id(member).in_(roots))
         wanted.append(or_(*either))
-    rows = list(db.execute(found.where(*wanted)))
-    invoices = [inv for inv, _r in rows]
-    owners = {inv.client_id: int(r) for inv, r in rows}
-    loaded = ca._load(db, agency_id, None) if invoices else ca._Loaded()
-    wanted_owners = set(owners.values())
-    sales_of: dict[int, list[SaleRow]] = defaultdict(list)
-    for s in loaded.sales:
-        if s.owner in wanted_owners:
-            sales_of[s.owner].append(s)
-    payments_of: dict[int, list[ca.Payment]] = defaultdict(list)
-    for p in loaded.payments:
-        payments_of[p.owner].append(p)
-    refunds_of: dict[int, list[ca.Refund]] = defaultdict(list)
-    for r in loaded.refunds:
-        refunds_of[r.owner].append(r)
-    accounts = {
-        owner: ca._compute(sales_of[owner], payments_of[owner], refunds_of[owner])
-        for owner in wanted_owners
-    }
-    views = sorted(_views(db, agency_id, invoices, accounts, owners, every=True), key=_rank(day))
+    views, _accounts = _states(db, agency_id, list(db.execute(found.where(*wanted))))
+    views = sorted(views, key=_rank(day))
     number = max(1, page)
     shown = _detailed(db, agency_id, views[(number - 1) * PAGE_SIZE : number * PAGE_SIZE])
     ids = {v.owner for v in shown}
@@ -1172,10 +1330,13 @@ __all__ = [
     "NewInvoice",
     "SaleToday",
     "WaitingNote",
+    "agency_invoices",
+    "live_owners",
     "candidates",
     "create_invoice",
     "decide_credit_note",
     "differences",
+    "duplicate_text",
     "get_credit_note",
     "get_invoice",
     "invoice_list",
@@ -1184,6 +1345,7 @@ __all__ = [
     "live_holds",
     "new_invoice",
     "printed_block",
+    "printed_tickets",
     "request_credit_note",
     "waiting_requests",
 ]

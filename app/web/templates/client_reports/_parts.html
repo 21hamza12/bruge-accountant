@@ -1,0 +1,100 @@
+{# G4: the tables of « Factures impayées » and « Situation de client », shared by the page and its printable version (``link``: the screen's links). #}
+{% macro late(days) -%}
+{% if days > 0 %}{{ ngettext("%(num)d jour", "%(num)d jours", days) }}{% else %}-{% endif %}
+{%- endmacro %}
+
+{% macro invoice_number(row, link) -%}
+{% if link %}<a class="num" href="/client-invoices/{{ row.invoice.id }}">{{ row.invoice.number }}</a>{% else %}<span class="num">{{ row.invoice.number }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro unpaid_table(found, title_id, link=false) %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Factures impayées (défilement horizontal)') }}">
+  <table class="{{ 'table' if link else 'doc-lines' }}" aria-labelledby="{{ title_id }}">
+    <thead>
+      <tr><th scope="col">{{ _("Facture") }}</th><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Échéance") }}</th><th scope="col" class="num">{{ _("Total") }}</th><th scope="col" class="num">{{ _("Payé aujourd'hui") }}</th><th scope="col" class="num">{{ _("Reste aujourd'hui") }}</th><th scope="col">{{ _("Retard") }}</th></tr>
+    </thead>
+    {% for group in found.groups %}
+    <tbody>
+      <tr><th scope="rowgroup" colspan="7">{% if link %}<a href="/client-accounts/{{ group.client.id }}" dir="auto">{{ group.client.name }}</a>{% else %}<span dir="auto">{{ group.client.name }}</span>{% endif %} (<span class="num">{{ group.client.code }}</span>){% if group.client.phone %} · <span class="num">{{ group.client.phone }}</span>{% endif %}</th></tr>
+      {% for r in group.rows %}
+      <tr>
+        <td>{{ invoice_number(r, link) }}{% if r.said_paid %} <span class="pill pill-amber">{{ _("Dite payée au comptoir : enregistrez le paiement reçu") }}</span>{% endif %}{% if r.owes_more %} <span class="pill pill-amber">{{ _("reste plus élevé que sur la facture") }}</span>{% endif %}{% if r.price_changed %} <span class="pill pill-amber">{{ _("prix modifié") }}</span>{% endif %}{% if r.provisional %} <span class="pill pill-amber">{{ ngettext("%(num)d vente en attente de vérification non comptée", "%(num)d ventes en attente de vérification non comptées", r.provisional) }}</span>{% endif %}</td>
+        <td>{{ r.invoice.issued_on | date_fr }}</td>
+        <td>{{ r.invoice.due_on | date_fr }}</td>
+        <td class="num">{{ r.invoice.total | money_fr }}</td>
+        <td class="num">{{ r.paid | money_fr }}</td>
+        <td class="num">{{ r.remaining | money_fr }}</td>
+        <td>{% if r.days_overdue %}<span class="pill pill-red">{{ late(r.days_overdue) }}</span>{% else %}-{% endif %}</td>
+      </tr>
+      {% endfor %}
+      <tr><th scope="row" colspan="3">{{ _("Total du client") }}</th><td class="num">{{ group.total | money_fr }}</td><td class="num">{{ group.paid | money_fr }}</td><td class="num"><strong>{{ group.remaining | money_fr }}</strong></td><td></td></tr>
+    </tbody>
+    {% endfor %}
+    <tfoot>
+      <tr><th scope="row" colspan="3">{{ _("Total (MRU)") }}</th><td class="num">{{ found.total | money_fr }}</td><td class="num">{{ found.paid | money_fr }}</td><td class="num"><strong>{{ found.remaining | money_fr }}</strong></td><td></td></tr>
+    </tfoot>
+  </table>
+</div>
+{% endmacro %}
+
+{% macro apart_table(found, labels, title_id, link=false) %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Factures à annuler (défilement horizontal)') }}">
+  <table class="{{ 'table' if link else 'doc-lines' }}" aria-labelledby="{{ title_id }}">
+    <thead>
+      <tr><th scope="col">{{ _("Facture") }}</th><th scope="col">{{ _("Client") }}</th><th scope="col">{{ _("Date") }}</th><th scope="col" class="num">{{ _("Total imprimé") }}</th><th scope="col" class="num">{{ _("Reste aujourd'hui") }}</th><th scope="col">{{ _("Statut") }}</th></tr>
+    </thead>
+    <tbody>
+    {% for r, client in found.apart %}
+      <tr>
+        <td>{{ invoice_number(r, link) }}</td>
+        <td><span dir="auto">{{ client.name }}</span> (<span class="num">{{ client.code }}</span>)</td>
+        <td>{{ r.invoice.issued_on | date_fr }}</td>
+        <td class="num">{{ r.invoice.total | money_fr }}</td>
+        <td class="num">{{ r.remaining | money_fr }}</td>
+        <td><span class="pill pill-amber">{{ _(labels[r.view.status]) }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+
+{% macro situation_table(found, lines, title_id, link=false) %}
+{% set s = found.situation %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Situation du client (défilement horizontal)') }}">
+  <table class="{{ 'table' if link else 'doc-lines' }}" aria-labelledby="{{ title_id }}">
+    <thead>
+      <tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Opération") }}</th><th scope="col">{{ _("Billets et passagers") }}</th><th scope="col" class="num">{{ _("Débit") }}</th><th scope="col" class="num">{{ _("Crédit") }}</th><th scope="col" class="num">{{ _("Solde") }}</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>{{ s.start | date_fr }}</td><th scope="row" colspan="4">{{ _("Solde au début de la période") }}</th><td class="num"><strong>{{ s.opening | money_fr }}</strong></td></tr>
+      {% for line in lines %}{% set m = line.move %}
+      <tr>
+        <td>{{ m.day | date_fr }}</td>
+        <td>{% if link and line.sale_id %}<a href="/sales/{{ line.sale_id }}">{{ _(line.label) }}</a>{% else %}{{ _(line.label) }}{% endif %}{% if line.reference %} <span class="muted" dir="auto">{{ line.reference }}</span>{% endif %}{% for note in line.notes %} <span class="pill pill-amber">{{ _(note) }}</span>{% endfor %}</td>
+        <td>{% if line.to_check %}{{ _("vente à vérifier") }}{% else %}{% for doc, pax in line.tickets %}<span class="num">{{ doc }}</span> <span dir="auto">{{ pax }}</span>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
+        <td class="num">{% if m.debit %}{{ m.debit | money_fr }}{% endif %}</td>
+        <td class="num">{% if m.credit %}{{ m.credit | money_fr }}{% endif %}</td>
+        <td class="num">{{ m.balance | money_fr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><th scope="row" colspan="3">{{ _("Total de la période") }}</th><td class="num">{{ s.debits | money_fr }}</td><td class="num">{{ s.credits | money_fr }}</td><td></td></tr>
+      <tr><td>{{ s.end | date_fr }}</td><th scope="row" colspan="4">{{ _("Solde à la fin de la période") }}</th><td class="num"><strong>{{ s.closing | money_fr }}</strong></td></tr>
+    </tfoot>
+  </table>
+</div>
+{% endmacro %}
+
+{% macro balance_words(amount) -%}
+{% if amount > 0 %}{{ _("Le client doit %(amount)s MRU", amount=amount | money_fr) }}{% elif amount < 0 %}{{ _("Crédit du client : %(amount)s MRU", amount=(-amount) | money_fr) }}{% else %}{{ _("Compte soldé") }}{% endif %}
+{%- endmacro %}
+
+{% macro invoices_list(found, labels, today, link=false) %}
+<ul class="list-plain">
+{% for v in found.invoices %}
+  <li>{% if link %}<a class="num" href="/client-invoices/{{ v.invoice.id }}">{{ v.invoice.number }}</a>{% else %}<span class="num">{{ v.invoice.number }}</span>{% endif %} — {{ v.invoice.issued_on | date_fr }} — {{ _("total %(total)s MRU, reste aujourd'hui %(amount)s MRU, échéance %(day)s", total=v.invoice.total | money_fr, amount=v.remaining_today | money_fr, day=v.invoice.due_on | date_fr) }} — {{ _(labels[v.status]) }}{% if v.overdue(today) %} — {{ _("Échue") }}{% endif %}</li>
+{% endfor %}
+</ul>
+{% endmacro %}

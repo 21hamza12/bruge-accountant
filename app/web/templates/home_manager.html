@@ -6,6 +6,7 @@
 {% if shell.can_chat %}<p class="chat-entry"><a class="card-link" href="/chat">{{ icon("chat", small=true) }}{{ _("Discussion") }}</a></p>{% endif %}
 {% if shell.can_see_sales_report %}<p><a class="card-link" href="/sales-report">{{ icon("trend", small=true) }}{{ _("Bilan des ventes") }}</a></p>{% endif %}
 {% include "_partner_alerts.html" %}
+{% include "_client_alerts.html" %}
 {% if day is none %}
 <section class="card empty" aria-labelledby="empty-title">
   <h2 class="empty-title" id="empty-title">{{ _("Aucun rapport n'a encore été envoyé.") }}</h2>

@@ -1,0 +1,20 @@
+{# Client invoices on the manager / accountant home page (phase G4): app/client_alerts.py. Counts only. #}
+{% if client_alerts and client_alerts.any %}
+<section class="card" aria-labelledby="client-alerts-title" id="client-alerts">
+  <div class="card-head">
+    <h2 class="card-title" id="client-alerts-title">{{ _("Factures clients") }}</h2>
+    <a class="card-link card-link-next" href="/client-reports/unpaid">{{ _("Factures impayées") }}</a>
+  </div>
+  <div class="mini-tiles" aria-label="{{ _('Chiffres des factures clients') }}">
+    <div class="card mini-tile"><span class="mini-label">{{ _("Échues") }}</span><span class="mini-value" id="client-overdue-count">{{ client_alerts.overdue }}</span></div>
+    <div class="card mini-tile"><span class="mini-label">{{ _("Échéance dans 3 jours") }}</span><span class="mini-value" id="client-due-soon-count">{{ client_alerts.due_soon }}</span></div>
+    <div class="card mini-tile"><span class="mini-label">{{ _("À annuler par un avoir") }}</span><span class="mini-value" id="client-to-cancel-count">{{ client_alerts.to_cancel }}</span></div>
+    <div class="card mini-tile"><span class="mini-label">{{ _("En attente du gérant") }}</span><span class="mini-value" id="client-waiting-count">{{ client_alerts.waiting }}</span></div>
+  </div>
+  {% if client_alerts.overdue %}<p class="help">{{ _("Reste dû sur les factures échues : %(amount)s MRU.", amount=client_alerts.overdue_amount | money_fr) }}</p>{% endif %}
+  <div class="actions">
+    {% if client_alerts.waiting %}<a class="btn" href="/client-accounts/waiting">{{ _("À approuver") }}</a>{% endif %}
+    <a class="btn" href="/client-invoices">{{ _("Factures") }}</a>
+  </div>
+</section>
+{% endif %}

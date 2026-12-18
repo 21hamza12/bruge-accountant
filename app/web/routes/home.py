@@ -9,7 +9,10 @@ from the session, never from the request.
 
 The manager and the accountant also get the partner accounts that are overdue or due soon and the
 refunds proposed from the Amadeus report waiting for a decision (``app.partner_alerts``, phase F4:
-a constant number of queries whatever the number of partners). Staff never get them.
+a constant number of queries whatever the number of partners), and the client invoices overdue,
+due within three days or to cancel, and what waits for the manager on the client accounts
+(``app.client_alerts``, phase G4: counts only, a constant number of queries). Staff never get
+them.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from app import partner_alerts, sales
+from app import client_alerts, partner_alerts, sales
 from app.clock import Clock
 from app.comparison import normalise_doc
 from app.dashboard import chart_bars, is_cancelled, summarize
@@ -45,6 +48,7 @@ def _manager_context(db: Session, shell: Shell, day: date | None, today: date) -
         "bars": chart_bars(summary.airlines) if summary else (),
         "owners": shell.owners,
         "partner_alerts": partner_alerts.partner_alerts(db, shell.user, today),
+        "client_alerts": client_alerts.client_alerts(db, shell.user, today),
     }
 
 

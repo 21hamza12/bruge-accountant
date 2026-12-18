@@ -3,6 +3,7 @@ privacy between people, escaping, the paste hand-off, history and the query budg
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -866,20 +867,35 @@ def test_the_history_sent_is_the_persons_own_messages_of_today_only(env: Env) ->
     say(c, "cinquième message libre")
     turn = fake.requests[-1].messages[0]["content"][0]["text"]
     assert "- troisième message libre" in turn and "- quatrième message libre" in turn
-    assert "- aide" in turn  # the latest three of the person's own, whoever answered them
-    assert "deuxième message libre" not in turn and "du gérant" not in turn
+    assert "- deuxième message libre" in turn  # the latest three the model was asked about
+    assert "aide" not in turn  # answered by the rules: never context (G4 review)
+    assert "premier message libre" not in turn and "du gérant" not in turn
     assert "Voici ce que je sais faire" not in turn and "Texte Amadeus" not in turn
     assert turn.endswith("Message : cinquième message libre") and turn.count("\n- ") == 3
 
 
-def test_a_typed_message_answered_by_the_rules_is_still_context(env: Env) -> None:
+def test_a_typed_message_answered_by_the_rules_is_not_context(env: Env) -> None:
     fake = with_chat_ai(env, lambda request: fake_text("Oui."))
     c = env.staff_a()
     say(c, "aide")
     say(c, PNR)
     say(c, "une question libre")
     turn = fake.requests[-1].messages[0]["content"][0]["text"]
-    assert "- aide" in turn and "Texte Amadeus" not in turn and turn.count("\n- ") == 1
+    assert "aide" not in turn and "Texte Amadeus" not in turn and "\n- " not in turn
+
+
+def test_a_client_named_in_a_lookup_never_reaches_the_model(env: Env) -> None:
+    """« solde du client … » is answered by the rules, with a client's name in it: a free
+    question asked after it does not send that text to the model as context."""
+    fake = with_chat_ai(env, lambda request: fake_text("Oui."))
+    m = env.manager_a()
+    say(m, "solde du client Zeta Synthétique")
+    say(m, "combien doit le client Zeta Synthétique")
+    say(m, "une question libre sur la journée")
+    [request] = fake.requests
+    turn = request.messages[0]["content"][0]["text"]
+    assert "Zeta" not in turn and "\n- " not in turn
+    assert "Zeta" not in json.dumps(request.messages, ensure_ascii=False)
 
 
 def test_the_hourly_limit_of_free_questions_is_a_normal_answer(

@@ -110,6 +110,7 @@ def _new_page(
     form: dict[str, str] | None,
     *,
     chosen: set[int] | None = None,
+    confirm_duplicate: bool = False,
     error: str | None = None,
     status_code: int = 200,
 ) -> Response:
@@ -128,6 +129,7 @@ def _new_page(
         form=form or {"request_key": new_key()},
         # every sale that may go on an invoice is ticked at first, oldest first
         chosen={c.sale.sale_id for c in new.ok} if chosen is None else chosen,
+        confirm_duplicate=confirm_duplicate,
         today=clock().date(),
         waiting=waiting,
         error=error,
@@ -147,18 +149,19 @@ def invoice_add(
     _write(db, request, auth, clock)
     form = {"request_key": _text(posted, "request_key")}
     chosen = _chosen_ids(posted, ci.MAX_INVOICE_SALES)
+    confirm = _text(posted, "confirm_duplicate") == "1"
     try:
         written = ci.create_invoice(
             db, auth.user, client_id, sale_ids=chosen, request_key=form["request_key"],
-            now=clock(), ip=client_ip(request),
+            confirm_duplicates=confirm, now=clock(), ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
         status, message = _status(db, exc)
         _fresh_key_if_stale(exc, form)
         return _new_page(
-            db, auth, clock, client_id, form, chosen=set(chosen), error=message,
-            status_code=status,
+            db, auth, clock, client_id, form, chosen=set(chosen), confirm_duplicate=confirm,
+            error=message, status_code=status,
         )  # fmt: skip
     done = "facture" if written.created else "deja"
     return RedirectResponse(f"/client-invoices/{written.row.id}?fait={done}", status_code=303)

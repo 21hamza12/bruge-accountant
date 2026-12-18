@@ -17,10 +17,21 @@
       {% for c in new.ok %}
       <div class="field-check">
         <input id="sale-{{ c.sale.sale_id }}" name="sale" type="checkbox" value="{{ c.sale.sale_id }}"{% if c.sale.sale_id in chosen %} checked{% endif %}{% if error %} aria-describedby="form-error"{% endif %}>
-        <label for="sale-{{ c.sale.sale_id }}">{{ c.sale.day | date_fr }} — {% for doc, pax in c.sale.tickets %}<span class="num">{{ doc }}</span> <span dir="auto">{{ pax }}</span>{% if not loop.last %}, {% endif %}{% endfor %} — {{ _("P.B %(pb)s MRU, déjà payé %(paid)s MRU, reste %(remaining)s MRU", pb=c.line.price | money_fr, paid=(c.line.at_sale + c.line.paid) | money_fr, remaining=c.line.remaining | money_fr) }}</label>
+        <label for="sale-{{ c.sale.sale_id }}">{{ c.sale.day | date_fr }} — {% for doc, pax in c.sale.tickets %}<span class="num">{{ doc }}</span> <span dir="auto">{{ pax }}</span>{% if not loop.last %}, {% endif %}{% endfor %} — {{ _("P.B %(pb)s MRU, déjà payé %(paid)s MRU, reste %(remaining)s MRU", pb=c.line.price | money_fr, paid=(c.line.at_sale + c.line.paid) | money_fr, remaining=c.line.remaining | money_fr) }}{% if c.duplicates %} <span class="pill pill-amber">{{ _("billet déjà facturé") }}</span>{% endif %}</label>
       </div>
       {% endfor %}
     </fieldset>
+    {% if new.duplicates %}
+    <div class="error-box" role="note" id="duplicate-note">
+      <p><strong>{{ _("Billet déjà sur une autre facture :") }}</strong></p>
+      <ul>{% for c in new.duplicates %}{% for doc, number in c.duplicates %}<li>{{ _("Le billet %(doc)s est déjà sur la facture %(number)s, pour une autre vente (une vente annulée puis saisie de nouveau ?).", doc=doc, number=number) }}</li>{% endfor %}{% endfor %}</ul>
+      <p>{{ _("Vérifiez que le client ne paiera pas ce billet deux fois : si l'autre facture est fausse, annulez-la par un avoir.") }}</p>
+    </div>
+    <div class="field-check">
+      <input id="confirm-duplicate" name="confirm_duplicate" type="checkbox" value="1"{% if confirm_duplicate %} checked{% endif %} aria-describedby="duplicate-note">
+      <label for="confirm-duplicate">{{ _("Je confirme facturer ce billet de nouveau") }}</label>
+    </div>
+    {% endif %}
     <button class="btn btn-primary" type="submit">{{ _("Créer la facture") }}</button>
   </form>
   {% else %}

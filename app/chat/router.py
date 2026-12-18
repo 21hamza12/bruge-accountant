@@ -7,6 +7,11 @@ a ten-digit number, a staff sign and, for the partner accounts (phase F4), a par
 the folded words of the message (letters and digits only), which the tool matches in Python
 against the agency's partners and aliases.
 
+Client accounts (phase G4): « factures impayées » / « factures en retard »
+(``client_unpaid_invoices``), « situation de <client> » (``client_statement``), « solde du
+client <client> » (``client_balance``); they are looked at before the partner phrases, so
+« factures impayées » is about clients and « impayés » alone stays about partners.
+
 Partner accounts: « solde de <partenaire> » (``partner_balance``), « qui doit de l'argent ? » or
 « impayés » (``partners_owing``) and « relevé <partenaire> [<période>] » (``partner_statement``,
 the period as « 1-15 octobre », « 16 au 31 oct 2026 », a date, or nothing for the latest closed
@@ -80,6 +85,11 @@ UNPAID = frozenset({"impaye", "impayes", "impayee", "impayees"})
 NAME_FILLER = frozenset(
     {"de", "du", "d", "des", "pour", "chez", "le", "la", "l", "les", "au", "a", "mon", "notre"}
 )
+# Client accounts (G4).
+INVOICES = frozenset({"facture", "factures"})
+LATE = frozenset({"retard", "echue", "echues", "echu", "echus"})
+SITUATION = frozenset({"situation"})
+CLIENT = frozenset({"client"})
 # Words that end a partner's name: the period that follows it.
 NAME_END = frozenset({"du", "au", "periode", "quinzaine", "hier", "aujourd", "aujourdhui"})
 _HALF_MONTH = re.compile(
@@ -96,6 +106,9 @@ VOID_TOOL = "void_link"
 BALANCE_TOOL = "partner_balance"
 OWING_TOOL = "partners_owing"
 STATEMENT_TOOL = "partner_statement"
+CLIENT_BALANCE_TOOL = "client_balance"
+CLIENT_UNPAID_TOOL = "client_unpaid_invoices"
+CLIENT_STATEMENT_TOOL = "client_statement"
 UNKNOWN_TEXT = "Je n'ai pas compris votre demande."
 
 
@@ -239,6 +252,23 @@ def _owing(found: list[str], present: set[str]) -> bool:
     return "retard" in present and bool(present & {"partenaire", "partenaires"})
 
 
+def _client_intent(found: list[str], present: set[str]) -> Intent | None:
+    """Client accounts (G4): « factures impayées » or « factures en retard »
+    (``client_unpaid_invoices``, the late ones only when « retard » or « échue » is said),
+    « situation de <client> » (``client_statement``), « solde du client <client> » or « combien
+    doit le client <client> » (``client_balance``). The client's name is the folded words after
+    the keyword, as for a partner."""
+    if present & INVOICES and present & (UNPAID | LATE):
+        return Intent(CLIENT_UNPAID_TOOL, {"late": True} if present & LATE else {})
+    if present & SITUATION:
+        name = _partner_after(found, SITUATION, until_period=True).removeprefix("client ")
+        return Intent(CLIENT_STATEMENT_TOOL, {"client": name} if name else {})
+    if present & CLIENT and present & (BALANCE | OWE):
+        name = _partner_after(found, CLIENT, until_period=False)
+        return Intent(CLIENT_BALANCE_TOOL, {"client": name} if name else {})
+    return None
+
+
 def parse_message(text: str, today: date) -> Intent:
     """What the message asks for. Order matters: the more specific wins. A pasted screen first;
     then a ticket number (it decides the request on its own: a status, or a void when an
@@ -257,6 +287,9 @@ def parse_message(text: str, today: date) -> Intent:
         return Intent(HELP_TOOL)
     if _cancels(text, present):
         return Intent(VOID_TOOL)
+    client = _client_intent(found, present)
+    if client is not None:
+        return client
     if present & STATEMENT:
         return _statement(text, found, today)
     if present & BALANCE:

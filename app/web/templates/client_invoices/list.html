@@ -3,7 +3,7 @@
 {% from "client_invoices/_parts.html" import status_pills %}
 {% block title %}{{ _("Factures") }}{% endblock %}
 {% block content %}
-<p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a></p>
+<p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a> · <a class="card-link" href="/client-reports/unpaid">{{ _("Factures impayées") }}</a></p>
 {{ waiting_note(waiting) }}
 <section class="card" aria-labelledby="invoices-title">
   <h2 class="card-title" id="invoices-title">{{ _("Factures") }}</h2>

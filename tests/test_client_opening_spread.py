@@ -315,3 +315,65 @@ def test_an_opening_balance_without_a_moment_is_paid_by_every_payment() -> None:
     )
     assert totals.line(KIND_OPENING, 1).remaining == 0  # type: ignore[union-attr]
     assert totals.line(KIND_SALE, 1).remaining == D("9000")  # type: ignore[union-attr]
+
+
+# --- « Situation de client »: dated on the day it started to count ------------------------------
+
+
+def _statement(
+    w: Office, client_id: int, start: date | None = None, end: date | None = None
+) -> tuple[Any, list[Any]]:
+    page = client_reports.client_situation(w.db, w.accountant, client_id, start=start, end=end)
+    s = page.situation
+    assert s.opening + s.debits - s.credits == s.closing
+    lines = client_reports.statement_lines(page)
+    return s, [(x.move.day, x.move.kind, x.label, x.move.debit, x.move.balance) for x in lines]
+
+
+def test_a_past_statement_reads_the_same_after_a_backdated_opening_is_approved(
+    office: Office,
+) -> None:
+    def sell(day: date, pb: str) -> int:
+        from app import sales
+        from tests.client_support import sale_data
+
+        made = sales.create_sale(
+            office.db, office.manager, sale_data("Alpha Client", P1, pb=pb), day=day, now=NOW
+        )
+        office.db.commit()
+        office.sweep()
+        return int(made.sale.id)
+
+    first = sell(date(2026, 3, 1), "10000")
+    client = office.client_of(first).id
+    sell(date(2026, 6, 10), "2000")
+    pay(office, client, "3000", 0, paid_on="2026-03-01")
+    pay(office, client, "4000", 0, paid_on="2026-07-01")
+    opening = enter(office, client, "5000", 1, who=office.accountant, as_of="2026-03-01")
+    spring = (date(2026, 1, 1), date(2026, 6, 30))
+    before = _statement(office, client, *spring)
+    approved = at(6 * 60)  # later that day (the clock of the run must not be before)
+    co.decide_opening(office.db, office.manager, opening.id, decision="approve", now=approved)
+    office.db.commit()
+    assert _statement(office, client, *spring) == before  # the past period does not change
+    whole, lines = _statement(office, client)
+    [line] = [x for x in lines if x[1] == "opening"]
+    assert line[0] == approved.date() and line[2] == "Solde d'ouverture au 1 mars 2026"
+    assert line[3] == D("5000")
+    assert whole.closing == account(office, client).balance == D("10000.00")
+    # the age of the debt stays its own date
+    acc = account(office, client)
+    assert acc.totals.oldest_unpaid == date(2026, 3, 1)
+    [debt] = co.opening_debts(office.db, office.accountant).rows
+    assert debt.as_of == date(2026, 3, 1)
+    # cancelled later: on the day of the cancellation, after it counted
+    cancelled = approved + timedelta(hours=2)
+    co.cancel_opening(
+        office.db, office.manager, opening.id, reason="saisi par erreur", now=cancelled
+    )
+    office.db.commit()
+    after, lines = _statement(office, client)
+    kinds = [(x[0], x[1]) for x in lines if x[1].startswith("opening")]
+    assert kinds == [(approved.date(), "opening"), (cancelled.date(), "opening_cancelled")]
+    assert after.closing == D("5000.00") == account(office, client).balance
+    assert _statement(office, client, *spring) == before

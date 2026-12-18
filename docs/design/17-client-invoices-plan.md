@@ -960,9 +960,11 @@ of four counts). « Situation de client » (screen, A4, Excel): « Solde d'ouver
 its day, the first line of that day; a period starting after it carries it in « Solde au début »
 (never twice); a cancellation is « Annulation du solde d'ouverture … » on the day it was made, so
 a period printed before it does not change. The note is on the screen only, never on the A4
-page or the Excel file. **It is dated `as_of`, not the day of the approval**: a period that
-holds `as_of`, printed before the manager approved, reads differently afterwards (owner question
-below). « Factures impayées » (screen, A4, Excel): a part « Soldes d'ouverture (hors factures) »:
+page or the Excel file. **Since the fix round (19 Dec) the line is dated on the day it
+started to count** (`Opening.counted_on`: the manager's entry or approval, never before
+`as_of`; `OpeningEntry.day`, as `RefundEntry.day` for a refund), labelled « Solde d'ouverture au
+<as_of> »: a period printed before the approval reads the same afterwards. The age of the debt
+(oldest unpaid, « Factures impayées ») stays `as_of`. « Factures impayées » (screen, A4, Excel): a part « Soldes d'ouverture (hors factures) »:
 the client, the date, the amount typed and what remains today; out of the invoices' totals.
 The reminder (G5): its invoice list and text do not change; « outside these invoices » includes
 it and the page says « Dont le solde d'ouverture : … ».
@@ -992,9 +994,8 @@ allocation.
 **For the owner to decide.** (1) A payment recorded before an opening balance counted keeps
 paying the sales, and its leftover credit stays beside the opening balance (the balance nets
 them; nothing is given back while the opening balance is owed): is that right, or should such
-a credit pay the opening balance? (2) Should an accountant's opening balance count from its own date (now) or from
-the day the manager approves it, so that statements printed before the approval never change?
-(3) A client who owed money before but has no sale in the application has no account: clients
+a credit pay the opening balance? (2) Answered in the fix round: the statement dates it on the day it started to
+count. (3) A client who owed money before but has no sale in the application has no account: clients
 are only created from sales today. Should the accountant be able to create a client by hand on
 the first day?
 

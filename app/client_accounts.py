@@ -612,8 +612,9 @@ class Opening:
     @property
     def counts_from(self) -> datetime | None:
         """The moment it started to count (UTC): its entry when it needed no approval, else the
-        manager's approval. None while it does not count."""
-        if not self.counted:
+        manager's approval (also once cancelled: it had counted). None while it waits or once
+        refused."""
+        if self.state not in (STATE_COUNTED, STATE_CANCELLED):
             return None
         if self.decision is None:
             return self.row.created_at
@@ -623,7 +624,7 @@ class Opening:
     def counted_on(self) -> date | None:
         """The day (UTC) it started to count, never before ``as_of`` (« Situation de client »
         dates it there, as a refund: a period already printed never changes). None while it
-        does not count."""
+        waits or once refused."""
         moment = self.counts_from
         return None if moment is None else max(self.row.as_of, _utc_day(moment))
 

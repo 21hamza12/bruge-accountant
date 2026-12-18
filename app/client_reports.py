@@ -323,7 +323,8 @@ def _cancelled_on(payment: ca.Payment) -> date | None:
 def entries_of(acc: ca.ClientAccount) -> Entries:
     """The account as ``client_situation`` reads it: the very items of ``compute_account``."""
     payments = tuple(
-        PaymentEntry(PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted),
+        PaymentEntry(PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted,
+                                 p.row.created_at),
                      _cancelled_on(p))
         for p in acc.payments
     )  # fmt: skip
@@ -335,7 +336,7 @@ def entries_of(acc: ca.ClientAccount) -> Entries:
             for r, item in zip(acc.refunds, ca._refund_items(acc.refunds), strict=True)
         ),
         openings=tuple(
-            OpeningEntry(o.item(), o.cancelled_on)
+            OpeningEntry(o.item(), o.cancelled_on, o.counted_on or o.row.as_of)
             for o in acc.openings
             if o.state in (STATE_COUNTED, STATE_CANCELLED)  # a cancelled one had counted
         ),

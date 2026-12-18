@@ -30,7 +30,10 @@ its own amount:
 * money **given back from the credit** (debit), on the day it counted;
 * a **payment** (credit), and its **cancellation** on the day it counted (debit);
 * an **opening balance** (G6, decision 32: what the client owed before the application, one
-  total) on its own day ``as_of`` (debit), the first line of that day; when the manager cancels
+  total; « Solde d'ouverture au <as_of> ») on the day it started to count (debit), never before
+  ``as_of``: the manager's entry, or the manager's approval of the accountant's, as a refund
+  (``OpeningEntry.day``), so a period already printed never changes when it is approved; the
+  first line of that day; when the manager cancels
   it, « Annulation du solde d'ouverture » on the day of the cancellation (credit), the last line
   of that day. A period starting after ``as_of`` carries it in the balance before, like any
   other line, so it is never counted twice. Only an opening balance that counts or counted is
@@ -105,11 +108,18 @@ class RefundEntry:
 
 @dataclass(frozen=True)
 class OpeningEntry:
-    """An opening balance that counts or counted, and the day its cancellation counted (None:
-    it counts today)."""
+    """An opening balance that counts or counted, the day its cancellation counted (None: it
+    counts today) and the day it started to count (``client_accounts.Opening.counted_on``;
+    None: its own day ``as_of``). Its debt keeps the age of ``as_of`` everywhere else."""
 
     item: OpeningItem
     cancelled_on: date | None = None
+    counted_on: date | None = None
+
+    @property
+    def day(self) -> date:
+        """The day it counts from on the statement (never before ``as_of``)."""
+        return max(self.counted_on or self.item.day, self.item.day)
 
 
 @dataclass(frozen=True)
@@ -177,7 +187,7 @@ def openings_as_of(entries: Entries, day: date) -> list[OpeningItem]:
     return [
         o.item
         for o in entries.openings
-        if o.item.day <= day and (o.cancelled_on is None or o.cancelled_on > day)
+        if o.day <= day and (o.cancelled_on is None or o.cancelled_on > day)
     ]
 
 
@@ -220,9 +230,9 @@ def movements(entries: Entries) -> list[Movement]:
         if r.item.counted and not r.item.at_counter:
             out.append(Movement(r.day, MOVE_REFUND, r.item.refund_id, debit=r.item.amount))
     for o in entries.openings:
-        out.append(Movement(o.item.day, MOVE_OPENING, o.item.opening_id, debit=o.item.amount))
+        out.append(Movement(o.day, MOVE_OPENING, o.item.opening_id, debit=o.item.amount))
         if o.cancelled_on is not None:
-            day = max(o.cancelled_on, o.item.day)
+            day = max(o.cancelled_on, o.day)
             out.append(
                 Movement(day, MOVE_OPENING_CANCELLED, o.item.opening_id, credit=o.item.amount)
             )

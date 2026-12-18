@@ -430,8 +430,11 @@ liste de ses factures impayées.
   crédit ne peut pas être rendu tant que le solde d'ouverture n'est pas payé. Les paiements
   enregistrés **après** vont d'abord à lui (la dette la plus ancienne), puis aux ventes, même
   si on leur donne une date passée ; un paiement pour lequel on coche des ventes paie ces
-  ventes. Il apparaît en première ligne de la « Situation de client » (« Solde d'ouverture au
-  … ») ; une période qui commence après sa date le reprend dans « Solde au début ». Dans
+  ventes. Dans la « Situation de client », la ligne « Solde d'ouverture au … » (sa date) est placée
+  au jour où il a commencé à compter (saisi par le gérant, ou approuvé par lui), jamais avant :
+  une situation déjà imprimée pour une période passée reste la même après l'approbation. Une
+  période qui commence après ce jour le reprend dans « Solde au début ». Pour l'ancienneté de
+  la dette, c'est toujours sa date à lui qui compte. Dans
   « Factures impayées », il est à part (« Soldes d'ouverture (hors factures) ») : ce n'est pas
   une facture, il n'est ni dans le total des factures ni dans une relance (la page de la
   relance dit seulement combien il reste dû dessus). Il n'a ni coût ni bénéfice et n'entre

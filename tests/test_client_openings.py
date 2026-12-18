@@ -293,10 +293,17 @@ def test_the_statement_starts_with_the_opening_and_carries_it_forward(office: Of
     assert page.situation.opening == 0 and page.situation.closing == D("55000.00")
     printed = client_reports.statement_lines(page, for_client=True)
     assert printed[0].reference == ""  # the note is internal
-    later = client_reports.client_situation(
-        office.db, office.accountant, client, start=date(2026, 6, 1)
+    # dated on the day it started to count (its entry by the manager), never before: a period
+    # that ended before does not change; one starting after carries it
+    past = client_reports.client_situation(
+        office.db, office.accountant, client, start=date(2026, 1, 1), end=date(2026, 6, 30)
     )
-    assert later.situation.opening == D("45000.00")  # carried forward, not a line again
+    assert past.situation.closing == 0 and past.situation.movements == ()
+    assert lines[0].move.day == NOW.date()
+    later = client_reports.client_situation(
+        office.db, office.accountant, client, start=NOW.date() + timedelta(days=1)
+    )
+    assert later.situation.opening == D("55000.00")  # carried forward, not a line again
     assert all(m.kind != "opening" for m in later.situation.movements)
     assert later.situation.closing == D("55000.00")
     cancel(office, opening.id, who=office.manager)

@@ -21,7 +21,8 @@ from tests.page_support import DAY, Env
 from tests.web_support import WebDb
 
 FEW, MANY = 2, 20
-CEILING = 12  # today 7 to 9 per page (session, user, agency, signs, days, counts, tickets, ...)
+CEILING = 20  # 7 to 10 per page (session, user, agency, signs, days, counts, tickets, ...); the
+# manager home adds up to 9 for « Résumé du matin » (H3: the sales report of yesterday, and counts)
 
 
 @pytest.fixture

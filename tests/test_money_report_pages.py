@@ -14,10 +14,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.auth import ratelimit
+from app.sales import SaleInput
 from tests.client_support import P1, P2, sale_data
 from tests.page_support import Env, fr
 from tests.test_client_pages import ACCOUNTANT_PHONE, env, store  # noqa: F401
 from tests.test_query_counts import statements
+from tests.test_sale_pages import make_partner
 from tests.web_support import PASSWORD_S, add_user, audit_events
 
 __all__ = ["env"]
@@ -135,8 +137,13 @@ def test_another_agencys_clients_never_appear(env: Env) -> None:
         assert all("Omega" not in str(v) for v in cells(c.get(OWED_X).content))
 
 
+def partner_sale(pid: int) -> SaleInput:
+    return sale_data(None, ag_kind="partner", partner_id=pid, pb=None)
+
+
 def test_the_pages_send_a_fixed_number_of_statements(env: Env) -> None:
     some_sales(env)
+    store(env, partner_sale(make_partner(env, "Partenaire Un")))
     with env.manager_a() as c:
         c.get("/clients")
         paths = [OWED, f"{RECEIVED}?period=month"]
@@ -145,6 +152,7 @@ def test_the_pages_send_a_fixed_number_of_statements(env: Env) -> None:
             env,
             *(sale_data(f"Client {n}", f"+2223100{n:04d}", pb="1000") for n in range(6)),
             *(sale_data(None, pb="2000", payment_method="cash") for _ in range(4)),
+            *(partner_sale(make_partner(env, f"Partenaire {n}")) for n in range(2, 6)),
         )
         c.get("/clients")
         assert {p: len(statements(env, c, p)) for p in paths} == few

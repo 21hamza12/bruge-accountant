@@ -93,6 +93,11 @@ CLIENT_CHOICE_WITHDRAWN = "client_payment_choice_withdrawn"
 CLIENT_REFUND_ENTERED = "client_refund_entered"
 CLIENT_CANCELLATION_ENTERED = "client_payment_cancellation_entered"
 CLIENT_ACCOUNT_DECIDED = "client_account_decided"
+# Client invoices (phase G3): ids, numbers, amounts and dates, never a name, phone or reason.
+CLIENT_INVOICE_ISSUED = "client_invoice_issued"
+CLIENT_CREDIT_NOTE_REQUESTED = "client_credit_note_requested"
+CLIENT_CREDIT_NOTE_DECIDED = "client_credit_note_decided"
+CLIENT_CREDIT_NOTE_ISSUED = "client_credit_note_issued"
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

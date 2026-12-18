@@ -102,6 +102,11 @@ FROZEN = (
     "Un paiement a été mis sur cette vente ({numbers}) : elle reste à ce client. Ouvrez le "
     "compte du client et cliquez sur « Retirer ce choix » sous ce paiement, puis recommencez."
 )
+FROZEN_INVOICE = (
+    "Cette vente est sur la facture {numbers} : elle reste à ce client tant que la facture "
+    "existe. Si elle n'est pas à ce client, ouvrez la facture et cliquez sur « Annuler par un "
+    "avoir » (avec le motif), puis recommencez, et faites une nouvelle facture s'il le faut."
+)
 NOTHING_CHOSEN = "Aucune vente choisie."
 PHONE_TAKEN = (
     "Ce numéro est déjà celui du client {code}. Fusionnez les deux clients s'il s'agit de la "
@@ -684,7 +689,11 @@ def _attach(
 
 
 def _frozen(db: Session, agency_id: int, sale_id: int) -> str:
-    """Why the client of a sale may not change, and how to undo it (G2: a ticked payment)."""
+    """Why the client of a sale may not change, and how to undo it (G2: a ticked payment; G3:
+    a live invoice)."""
+    invoices = client_links.invoiced_by(db, agency_id, sale_id)
+    if invoices:
+        return FROZEN_INVOICE.format(numbers=", ".join(invoices))
     numbers = ", ".join(client_links.frozen_by(db, agency_id, sale_id)) or "-"
     return FROZEN.format(numbers=numbers)
 

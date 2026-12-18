@@ -497,3 +497,64 @@ def _totals(
         oldest_unpaid=min(unpaid) if unpaid else None,
     )
 
+
+# --- an invoice (G3) ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class InvoiceLine:
+    """One sale of an invoice, at the moment of issue: its P.B, what was paid on it (at the sale
+    and by payments since) and what remained (``paid + remaining == amount``)."""
+
+    sale_id: int
+    day: date
+    amount: Decimal
+    paid: Decimal
+    remaining: Decimal
+
+
+@dataclass(frozen=True)
+class InvoiceFigures:
+    lines: tuple[InvoiceLine, ...]  # oldest first, as on the account
+    total: Decimal
+    paid: Decimal
+    remaining: Decimal
+
+
+def invoice_figures(totals: AccountTotals, sale_ids: Iterable[int]) -> InvoiceFigures:
+    """What an invoice of the sales ``sale_ids`` says, read from the account ``totals`` at the
+    moment of issue: the same lines, so the invoice and the account always agree. Every sale
+    must be a counted sale line of the account that still owes something and carries no counter
+    debt (cash given back is not a ticket's price): anything else raises ``ValueError`` (the
+    service says why before, in French). An invoice never moves the account: nothing here is
+    fed back into ``compute_account``."""
+    wanted = list(sale_ids)
+    _unique(wanted, "the sale")
+    if not wanted:
+        raise ValueError("an invoice needs a sale")
+    found: list[InvoiceLine] = []
+    for x in totals.lines:
+        if x.kind != KIND_SALE or x.item_id not in wanted:
+            continue
+        if not x.counted or x.counter_owed > 0 or x.remaining <= 0:
+            raise ValueError(f"the sale {x.item_id} cannot be invoiced")
+        paid = x.at_sale + x.paid
+        if paid + x.remaining != x.price:
+            raise ValueError("an invoice line does not add up")  # a bug, never a wrong invoice
+        found.append(InvoiceLine(x.item_id, x.day, x.price, paid, x.remaining))
+    if len(found) != len(wanted):
+        raise ValueError("a sale is not on the account")
+    lines = tuple(found)
+    total = sum((x.amount for x in lines), ZERO).quantize(ZERO)
+    paid = sum((x.paid for x in lines), ZERO).quantize(ZERO)
+    remaining = sum((x.remaining for x in lines), ZERO).quantize(ZERO)
+    if paid + remaining != total:
+        raise ValueError("the invoice does not add up")
+    return InvoiceFigures(lines, total, paid, remaining)
+
+
+def share(amount: Decimal, tickets: int) -> tuple[Decimal, ...]:
+    """A sale's one price on its tickets (decision 21): all of it on the first, 0 on the
+    others; one line even without a ticket."""
+    _money(amount, "a price")
+    return (amount, *(ZERO for _ in range(max(0, tickets - 1))))

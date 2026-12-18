@@ -39,6 +39,9 @@ from app.models import (
     ClientInvoiceLine,
     ClientInvoiceSale,
     ClientMerge,
+    ClientOpeningBalance,
+    ClientOpeningBalanceCancellation,
+    ClientOpeningBalanceDecision,
     ClientPayment,
     ClientPaymentCancellation,
     ClientPaymentChoice,
@@ -529,6 +532,24 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
             agency_block={},
             issued_by_user_id=b.user_id,
         ),
+        # Phase G6: as for G2, the ids pointed at need not exist.
+        "client_opening_balances": ClientOpeningBalance(
+            agency_id=b.agency_id,
+            client_id=b.client_id,
+            as_of=date(2026, 1, 1),
+            amount=Decimal("1.00"),
+            needs_approval=True,
+            created_by_user_id=b.user_id,
+        ),
+        "client_opening_balance_decisions": ClientOpeningBalanceDecision(
+            agency_id=b.agency_id, opening_id=1, decision="approve", decided_by_user_id=b.user_id
+        ),
+        "client_opening_balance_cancellations": ClientOpeningBalanceCancellation(
+            agency_id=b.agency_id,
+            opening_id=1,
+            reason="forged cancellation",
+            cancelled_by_user_id=b.user_id,
+        ),
         "uploads": Upload(
             agency_id=b.agency_id,
             filename="x.xlsx",
@@ -587,6 +608,9 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "client_credit_note_requests",
         "client_credit_note_decisions",
         "client_credit_notes",
+        "client_opening_balances",
+        "client_opening_balance_decisions",
+        "client_opening_balance_cancellations",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -880,6 +904,9 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("client_credit_note_requests", {"SELECT", "INSERT"}),
         ("client_credit_note_decisions", {"SELECT", "INSERT"}),
         ("client_credit_notes", {"SELECT", "INSERT"}),
+        ("client_opening_balances", {"SELECT", "INSERT"}),
+        ("client_opening_balance_decisions", {"SELECT", "INSERT"}),
+        ("client_opening_balance_cancellations", {"SELECT", "INSERT"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:
@@ -1803,6 +1830,12 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("client_credit_note_decisions", "tenant_insert", "INSERT"),
         ("client_credit_notes", "tenant_read", "SELECT"),
         ("client_credit_notes", "tenant_insert", "INSERT"),
+        ("client_opening_balances", "tenant_read", "SELECT"),
+        ("client_opening_balances", "tenant_insert", "INSERT"),
+        ("client_opening_balance_decisions", "tenant_read", "SELECT"),
+        ("client_opening_balance_decisions", "tenant_insert", "INSERT"),
+        ("client_opening_balance_cancellations", "tenant_read", "SELECT"),
+        ("client_opening_balance_cancellations", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_read", "SELECT"),
         ("partner_periods", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_update", "UPDATE"),

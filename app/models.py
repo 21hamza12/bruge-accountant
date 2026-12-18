@@ -2771,3 +2771,129 @@ class ClientCreditNote(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
+
+
+# --- Phase G6: client opening balances (migration 0024) -------------------------------------
+
+MAX_OPENING_NOTE = 200
+
+
+class ClientOpeningBalance(Base):
+    """Append-only: what a client still owed before the application started, typed once as one
+    total (« Solde d'ouverture »): an amount and the day it stood (``as_of``), with an optional
+    note; no invoice detail (decision 32). ``needs_approval``: the accountant entered it and it
+    counts only once the manager approves it (``client_opening_balance_decisions``); the
+    manager's own counts at once. A mistake is cancelled by the manager
+    (``client_opening_balance_cancellations``), never edited. At most one live per client
+    (pending or counted): checked by the service under the clients' lock (the state is in the
+    other two tables, so no index can say it)."""
+
+    __tablename__ = "client_opening_balances"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_client_opening_balances_agency_id_id"),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_opening_balances_agency_client",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("created_by_user_id", "fk_client_opening_balances_agency_created_by"),
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint(f"as_of >= '{CLIENT_DATE_FLOOR}'", name="as_of_floor"),
+        CheckConstraint(
+            f"note IS NULL OR length(trim(note)) BETWEEN 1 AND {MAX_OPENING_NOTE}",
+            name="note_length",
+        ),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        Index("ix_client_opening_balances_agency_client", "agency_id", "client_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    client_id: Mapped[int] = mapped_column(BigIntType)
+    as_of: Mapped[date] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    note: Mapped[str | None] = mapped_column(Text)
+    needs_approval: Mapped[bool] = mapped_column(Boolean)
+    created_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_opening_balances_request_key",
+    ClientOpeningBalance.agency_id,
+    ClientOpeningBalance.request_key,
+    unique=True,
+    sqlite_where=ClientOpeningBalance.request_key.is_not(None),
+    postgresql_where=ClientOpeningBalance.request_key.is_not(None),
+)
+
+
+class ClientOpeningBalanceDecision(Base):
+    """Append-only: the manager's one decision on an opening balance the accountant entered (a
+    refusal says why). Unique per opening balance: decided once, never changed."""
+
+    __tablename__ = "client_opening_balance_decisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "agency_id", "opening_id", name="uq_client_opening_balance_decisions_opening"
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "opening_id"],
+            ["client_opening_balances.agency_id", "client_opening_balances.id"],
+            name="fk_client_opening_balance_decisions_agency_opening",
+            ondelete="RESTRICT",
+        ),
+        _users_fk("decided_by_user_id", "fk_client_opening_balance_decisions_agency_decided_by"),
+        CheckConstraint(_in_list("decision", CLIENT_DECISIONS), name="decision"),
+        CheckConstraint(
+            f"note IS NULL OR length(trim(note)) >= {MIN_REASON_LENGTH}", name="note_length"
+        ),
+        CheckConstraint(
+            f"decision <> '{DECISION_REJECT}' OR note IS NOT NULL", name="reject_has_note"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    opening_id: Mapped[int] = mapped_column(BigIntType)
+    decision: Mapped[str] = mapped_column(String(8))
+    decided_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+class ClientOpeningBalanceCancellation(Base):
+    """Append-only: the manager cancels an opening balance that counts, with a reason (a
+    reversal: the opening balance row never changes). Once per opening balance."""
+
+    __tablename__ = "client_opening_balance_cancellations"
+    __table_args__ = (
+        UniqueConstraint(
+            "agency_id", "opening_id", name="uq_client_opening_balance_cancellations_opening"
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "opening_id"],
+            ["client_opening_balances.agency_id", "client_opening_balances.id"],
+            name="fk_client_opening_balance_cancellations_agency_opening",
+            ondelete="RESTRICT",
+        ),
+        _users_fk(
+            "cancelled_by_user_id", "fk_client_opening_balance_cancellations_agency_cancelled_by"
+        ),
+        CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    opening_id: Mapped[int] = mapped_column(BigIntType)
+    reason: Mapped[str] = mapped_column(Text)
+    cancelled_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )

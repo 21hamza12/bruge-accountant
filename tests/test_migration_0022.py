@@ -19,19 +19,16 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CheckConstraint, ForeignKeyConstraint, UniqueConstraint
 
-from app import client_ledger, client_links
+from app import client_links
 from app.db import Base, make_engine, make_session_factory
 from app.db_roles import GRANTS
 from app.models import (
     CHOICE_REASONS,
     CLIENT_DATE_FLOOR,
     CLIENT_DECISIONS,
-    COUNTER_ANSWERS,
-    COUNTER_DOUBTS,
     MIN_REASON_LENGTH,
     PARTNER_PAYMENT_METHODS,
     ClientAccountDecision,
-    ClientCounterAnswer,
     ClientPayment,
     ClientPaymentCancellation,
     ClientPaymentChoice,
@@ -43,7 +40,7 @@ from tests.conftest import alembic_config, migrate
 
 TABLES = (
     "client_payments", "client_payment_choices", "client_refunds",
-    "client_payment_cancellations", "client_account_decisions", "client_counter_answers",
+    "client_payment_cancellations", "client_account_decisions",
 )  # fmt: skip
 
 
@@ -91,7 +88,6 @@ def test_grants_follow_the_design() -> None:
     for table in ("client_payments", "client_refunds", "client_payment_cancellations"):
         assert GRANTS[table] == "SELECT, INSERT"
     assert GRANTS["client_account_decisions"] == "SELECT, INSERT"
-    assert GRANTS["client_counter_answers"] == "SELECT, INSERT"
     assert GRANTS["client_payment_choices"] == "SELECT, INSERT, UPDATE"
 
 
@@ -100,9 +96,6 @@ def test_the_frozen_copies_match_the_models() -> None:
     assert ", ".join(f"'{m}'" for m in PARTNER_PAYMENT_METHODS) == module.METHODS
     assert ", ".join(f"'{r}'" for r in CHOICE_REASONS) == module.CHOICE_REASONS
     assert ", ".join(f"'{d}'" for d in CLIENT_DECISIONS) == module.DECISION_VALUES
-    assert ", ".join(f"'{d}'" for d in COUNTER_DOUBTS) == module.DOUBT_VALUES
-    assert ", ".join(f"'{a}'" for a in COUNTER_ANSWERS) == module.ANSWER_VALUES
-    assert (COUNTER_DOUBTS, COUNTER_ANSWERS) == (client_ledger.DOUBTS, client_ledger.ANSWERS)
     assert module.MIN_REASON == MIN_REASON_LENGTH and module.DATE_FLOOR == CLIENT_DATE_FLOOR
     assert tuple(module.TABLES) == TABLES
 
@@ -185,7 +178,7 @@ def test_the_postgres_statements_use_the_models_names() -> None:
         assert f"ck_{name}_ck_" not in sql
     for name in (
         "client_payments", "client_refunds", "client_payment_cancellations",
-        "client_account_decisions", "client_counter_answers",
+        "client_account_decisions",
     ):  # fmt: skip
         assert f"CREATE POLICY tenant_update ON {name}" not in sql
         assert f"CREATE TRIGGER trg_{name}_append_only BEFORE UPDATE OR DELETE ON {name}" in sql
@@ -245,7 +238,7 @@ def test_the_payment_checks(office: Office, bad: dict[str, Any]) -> None:
 
 
 def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
-    sale, client = _linked(office)
+    _sale, client = _linked(office)
     pay = _payment(office, client)
     office.db.add(pay)
     office.db.commit()
@@ -266,13 +259,6 @@ def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
             decided_by_user_id=office.manager.id,
         )
     )  # fmt: skip
-    office.db.add(
-        ClientCounterAnswer(
-            agency_id=office.agency_id, client_id=client, sale_id=sale, version_no=1,
-            doubt="credit", answer="received", received=10, given_back=0, pb=10,
-            answered_by_user_id=office.accountant.id,
-        )
-    )  # fmt: skip
     office.db.commit()
     for statement in (
         "UPDATE client_payments SET amount = 5",
@@ -282,8 +268,6 @@ def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
         "UPDATE client_payment_cancellations SET reason = 'autre motif'",
         "DELETE FROM client_account_decisions",
         "UPDATE client_account_decisions SET decision = 'reject'",
-        "UPDATE client_counter_answers SET answer = 'owed'",
-        "DELETE FROM client_counter_answers",
     ):
         with pytest.raises(IntegrityError):
             office.db.execute(text(statement))
@@ -315,18 +299,16 @@ def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
     with pytest.raises(IntegrityError):  # at the counter names a sale
         office.db.commit()
     office.db.rollback()
-    for bad_answer in ({"doubt": "maybe"}, {"answer": "perhaps"}, {"version_no": 0}, {"pb": -1}):
-        fields: dict[str, Any] = {
-            "agency_id": office.agency_id, "client_id": client, "sale_id": sale,
-            "version_no": 1, "doubt": "credit", "answer": "owed", "received": 10,
-            "given_back": 0, "pb": 10, "answered_by_user_id": office.accountant.id,
-            **bad_answer,
-        }  # fmt: skip
-        office.db.add(ClientCounterAnswer(**fields))
-        with pytest.raises(IntegrityError):
-            office.db.commit()
-        office.db.rollback()
-        rebind_tenant(office.db, office.agency_id)
+    office.db.add(
+        ClientRefund(
+            agency_id=office.agency_id, client_id=client, refunded_on=NOW.date(), amount=10,
+            method="cash", reason="au-delà", needs_approval=False, beyond_limit=True,
+            created_by_user_id=office.manager.id,
+        )
+    )  # fmt: skip
+    with pytest.raises(IntegrityError):  # beyond the limit only at the counter
+        office.db.commit()
+    office.db.rollback()
 
 
 def test_a_ticked_sale_is_only_withdrawn_once(office: Office) -> None:

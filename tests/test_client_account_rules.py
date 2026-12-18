@@ -1,6 +1,8 @@
 """Client accounts (phase G2): the rules that keep money from being given back twice or kept on
 the wrong person, through the real services on the database of the run (SQLite locally,
-Postgres in CI). Each test is a way the first G2 lost money. Every name is invented."""
+Postgres in CI). Each test is a way an earlier G2 lost money (the third review's sequences p1 to
+p11 among them, with the true figures), or an honest case that must keep working. Every name is
+invented."""
 
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from sqlalchemy import select
 
 from app import client_accounts as ca
 from app import client_links, clients, sales
-from app.client_accounts import AccountConflict, AccountForbidden
+from app.client_accounts import AccountConflict
 from app.db import make_engine, make_session_factory
 from app.models import LINK_LINKED, LINK_NOT_DIRECT, AuditEvent
 from app.sales import TicketInput
@@ -81,19 +83,6 @@ def ticket(n: int, trnc: str = "TKTT") -> TicketInput:
     )  # fmt: skip
 
 
-def answer(w: Office, client_id: int, sale_id: int, said: str, who: Any = None, **kw: Any) -> Any:
-    """A person's answer on a sale whose counter history contradicts itself, on the doubt the
-    account shows."""
-    line = account(w, client_id).line(sale_id)
-    assert line is not None and line.counter_doubt is not None
-    written = ca.answer_counter(
-        w.db, who or w.accountant, client_id, sale_id, answer=said, seen=line.counter_doubt.seen,
-        request_key=kw.pop("request_key", None) or key(), now=NOW, **kw,
-    )  # fmt: skip
-    w.db.commit()
-    return written
-
-
 def with_cancelled_ticket() -> tuple[TicketInput, ...]:
     return (
         TicketInput(
@@ -146,147 +135,14 @@ def test_a_counter_refund_is_checked_again_when_the_manager_approves(office: Off
         approve(office, asked.row.id)
     office.db.rollback()
     assert account(office, cid).balance == D("7000.00")  # owes it, and got nothing back
-    # the P.B put back up while paid at the counter: nothing is due back any more either
-    office.edit(a, cash("7000"))
+    # back to « Espèces »: it was on « Crédit » once, so it stays a credit sale, owed
+    office.edit(a, cash("0.01"))
     office.sweep()
-    with pytest.raises(AccountConflict, match="cette vente : 0 MRU"):
+    with pytest.raises(AccountConflict, match="a été à crédit"):
         approve(office, asked.row.id)
     office.db.rollback()
-
-
-def test_cash_given_back_then_the_price_raised_again_is_a_doubt_not_a_debt(
-    office: Office,
-) -> None:
-    """Review 2, C (and the old « owed again » rule): 4 000 went back once the P.B was 3 000,
-    then the P.B is put back to 7 000, still paid at the counter. Either the client paid the
-    4 000 again at the counter (nothing owed) or it did not (4 000 owed): the app does not
-    know, so it owes nothing plainly, shows the doubt, and a person answers."""
-    a = office.swept("Alpha Client", P1, pb="7000", payment_method="cash")
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    office.edit(a, cash("3000"))
-    office.sweep()
-    refund(office, cid, "4000", who=office.manager, sale_id=a)
-    assert account(office, cid).balance == 0
-    office.edit(a, cash("7000"))  # the correction was wrong: 7 000 after all
-    office.sweep()
-    acc = account(office, cid)
-    line = acc.line(a)
-    assert line is not None and line.provisional and line.counter_excess == 0
-    assert acc.balance == 0
-    doubt = line.counter_doubt
-    assert doubt is not None and (doubt.kind, doubt.excess, doubt.answer) == (
-        "raised",
-        D(4000),
-        None,
-    )
-    answer(office, cid, a, "owed")
-    acc = account(office, cid)
-    line = acc.line(a)
-    assert acc.balance == D("4000.00") and line is not None and not line.provisional
-    assert line.counter_excess == D("4000")
-    answer(office, cid, a, "received", who=office.manager)  # a later answer replaces it
-    assert account(office, cid).balance == 0
-
-
-def test_a_ticket_added_after_a_counter_refund_is_a_doubt_not_a_debt(office: Office) -> None:
-    """Review 2, C: 1 000 cash for two tickets; one cancelled, P.B 500, 500 given back; then a
-    ticket is added to the same sale, P.B 1 100, paid in cash. The truth is nothing owed."""
-    a = office.swept(
-        "Alpha Client", P1, pb="1000", payment_method="cash", tickets=(ticket(11), ticket(12))
-    )
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    office.edit(a, cash("500", tickets=(ticket(11),)))
-    office.sweep()
-    refund(office, cid, "500", who=office.manager, sale_id=a)
-    office.edit(a, cash("1100", tickets=(ticket(11), ticket(13))))
-    office.sweep()
-    acc = account(office, cid)
-    line = acc.line(a)
-    assert acc.balance == 0 and line is not None and line.provisional
-    assert line.counter_doubt is not None and line.counter_doubt.excess == D(500)
-    [row] = ca.account_list(office.db, office.accountant).rows
-    assert row.doubts == 1
-    answer(office, cid, a, "received")  # the new price was paid at the counter
-    acc = account(office, cid)
-    assert acc.balance == 0 and not acc.line(a).provisional  # type: ignore[union-attr]
-    assert ca.account_list(office.db, office.accountant).rows == []
-
-
-def test_a_sale_paid_at_the_counter_then_put_on_credit_waits_for_a_persons_answer(
-    office: Office,
-) -> None:
-    """Review 2, A: 1 000 paid in cash; P.B corrected to 600 and 400 given back; then the sale
-    goes to « Crédit » at 800. 200 is owed if the cash was real, 1 200 if not. Until a person
-    says which, the app counts what the sale says now (800), never turns the 400 into a debt,
-    and leaves the line out of reminders."""
-    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    office.edit(a, cash("600"))
-    office.sweep()
-    refund(office, cid, "400", who=office.manager, sale_id=a)
-    office.edit(a, sale_data("Alpha Client", P1, pb="800", payment_method="credit"))
-    office.sweep()
-    acc = account(office, cid)
-    line = acc.line(a)
-    assert acc.balance == D("800.00") and line is not None and line.provisional
-    doubt = line.counter_doubt
-    assert doubt is not None
-    assert (doubt.kind, doubt.received, doubt.given, doubt.answer) == (
-        "credit", D(1000), D(400), None,
-    )  # fmt: skip
-    assert not [x for x in acc.totals.lines if x.kind == "refund"]
-    [row] = ca.account_list(office.db, office.accountant).rows
-    assert row.doubts == 1
-    answer(office, cid, a, "received")  # the accountant: the 1 000 was really received
-    acc = account(office, cid)
-    line = acc.line(a)
-    assert acc.balance == D("200.00") and line is not None and not line.provisional
-    assert ca.account_list(office.db, office.accountant).rows[0].doubts == 0
-    answer(office, cid, a, "owed", who=office.manager)  # nothing was received after all
-    acc = account(office, cid)
-    assert acc.balance == D("1200.00") and not acc.line(a).provisional  # type: ignore[union-attr]
-    events = office.db.scalars(
-        select(AuditEvent).where(AuditEvent.event_type == "client_counter_answered")
-    ).all()
-    assert len(events) == 2 and events[0].details["sale_id"] == a
-    assert "Alpha" not in str([e.details for e in events])
-    # the sale changes again: the answer no longer covers it, the doubt is back
-    office.edit(a, sale_data("Alpha Client", P1, pb="900", payment_method="credit"))
-    office.sweep()
-    acc = account(office, cid)
-    assert acc.balance == D("900.00") and acc.line(a).provisional  # type: ignore[union-attr]
-
-
-def test_an_answer_needs_the_doubt_it_was_shown(office: Office) -> None:
-    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    with pytest.raises(AccountConflict, match="plus rien à vérifier"):
-        ca.answer_counter(
-            office.db, office.accountant, cid, a, answer="received", seen="credit:1000:0:1000",
-            request_key=key(), now=NOW,
-        )  # fmt: skip
-    office.db.rollback()
-    office.edit(a, sale_data("Alpha Client", P1, pb="1000", payment_method="credit"))
-    office.sweep()
-    seen = account(office, cid).line(a).counter_doubt.seen  # type: ignore[union-attr]
-    office.edit(a, sale_data("Alpha Client", P1, pb="1200", payment_method="credit"))
-    office.sweep()
-    with pytest.raises(AccountConflict, match="a changé"):
-        ca.answer_counter(
-            office.db, office.accountant, cid, a, answer="received", seen=seen,
-            request_key=key(), now=NOW,
-        )  # fmt: skip
-    office.db.rollback()
-    with pytest.raises(AccountForbidden):
-        ca.answer_counter(
-            office.db, office.staff, cid, a, answer="received", seen=seen, request_key=key(),
-            now=NOW,
-        )  # fmt: skip
-    office.db.rollback()
-    same = key()
-    first = answer(office, cid, a, "received", request_key=same)
-    again = answer(office, cid, a, "received", request_key=same)
-    assert first.created and not again.created and again.row.id == first.row.id
+    line = account(office, cid).line(a)
+    assert line is not None and line.said_paid and line.remaining == D("0.01")
 
 
 def test_cash_is_given_back_on_a_sale_whose_tickets_are_all_cancelled_then_voided(
@@ -467,71 +323,6 @@ def test_an_unchanged_ticked_sale_keeps_its_client_once_released(office: Office)
     assert office.link(a).client_id == cid
 
 
-# --- 4. a paid credit sale that moved ----------------------------------------------------------
-
-
-@pytest.mark.parametrize("how", ["method", "voided", "partner"])
-def test_a_paid_credit_sale_that_moved_shows_its_credit_and_needs_the_managers_word(
-    office: Office, how: str
-) -> None:
-    a = office.swept("Alpha Client", P1, pb="10000")
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    paid = pay(office, cid, "10000", a)
-    if how == "method":
-        office.edit(a, cash("10000"))
-    elif how == "voided":
-        sales.void_sale(office.db, office.manager, a, "annulée pour le test", now=NOW)
-        office.db.commit()
-    else:
-        ca.withdraw_choice(office.db, office.accountant, paid.row.id, a, now=NOW)
-        office.db.commit()
-        office.edit(a, office.partner_data())
-    office.sweep()
-    acc = account(office, cid)
-    assert acc.totals.credit == D("10000.00") and acc.moved_credit == D("10000.00")
-    [moved] = acc.moved
-    assert (moved.sale_id, moved.why) == (a, how)
-    assert acc.moved_on(paid.row.id) == [(moved, D("10000.00"))]
-    refused(office, "vient d'une vente à crédit déjà payée", cid, "10000")  # the accountant
-    refused(office, "en le confirmant", cid, "10000", who=office.manager)
-    done = refund(office, cid, "10000", who=office.manager, confirm_moved=True)
-    assert done.created and account(office, cid).balance == 0
-
-
-def test_a_waiting_credit_refund_needs_the_confirmation_if_a_sale_moved_since(
-    office: Office,
-) -> None:
-    a = office.swept("Alpha Client", P1, pb="10000")
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    pay(office, cid, "12000")
-    asked = refund(office, cid, "2000")
-    office.edit(a, cash("10000"))
-    office.sweep()
-    [item] = ca.waiting_items(office.db, office.manager, explain=True)
-    assert item.needs_confirm and item.blocked is None
-    with pytest.raises(AccountConflict, match="en le confirmant"):
-        approve(office, asked.row.id)
-    office.db.rollback()
-    approve(office, asked.row.id, confirm_moved=True)
-    assert account(office, cid).balance == D("-10000.00")
-
-
-def test_a_moved_credit_given_back_with_the_managers_word_stops_asking(office: Office) -> None:
-    a = office.swept("Alpha Client", P1, pb="10000")
-    cid = office.client_of(a).id  # type: ignore[union-attr]
-    pay(office, cid, "10000", a)
-    office.edit(a, cash("10000"))
-    office.sweep()
-    refund(office, cid, "6000", who=office.manager, confirm_moved=True)
-    assert account(office, cid).moved_credit == D("4000.00")  # the rest still asks
-    refund(office, cid, "4000", who=office.manager, confirm_moved=True)
-    pay(office, cid, "500")  # a new payment in excess: its own credit, nothing to confirm
-    acc = account(office, cid)
-    assert acc.totals.credit == D("500.00") and acc.moved_credit == 0
-    asked = refund(office, cid, "500")  # the accountant may give it back
-    assert asked.row.needs_approval
-
-
 # --- 5. what only waits is marked ---------------------------------------------------------------
 
 
@@ -571,3 +362,320 @@ def test_a_cancellation_says_when_its_money_was_already_given_back(office: Offic
     [item] = ca.waiting_items(office.db, office.manager, explain=True)
     assert item.kind == "cancellation" and item.owed_after == D("2000.00")
     assert client_links.may_change_client(office.db, office.agency_id, a)
+
+
+# --- 9. the third review's sequences: no more money leaves than is owed back -----------------
+
+
+def credit(pb: str, **kw: Any) -> Any:
+    return sale_data("Alpha Client", P1, pb=pb, payment_method="credit", **kw)
+
+
+def given_back(w: Office, client_id: int) -> tuple[Decimal, Decimal]:
+    """(from the credit, at the counter) counted on the account."""
+    acc = account(w, client_id)
+    rows = [r for r in acc.refunds if r.state == ca.STATE_COUNTED]
+    return (
+        sum((r.row.amount for r in rows if not r.row.at_counter), D(0)),
+        sum((r.row.amount for r in rows if r.row.at_counter), D(0)),
+    )
+
+
+def test_p1_a_paid_credit_sale_switched_to_cash_then_lowered_gives_back_once(
+    office: Office,
+) -> None:
+    """Credit 1 000 paid by RG 1 000; the agent switches it to cash, then lowers it to 400.
+    The client paid 1 000 for 300 + 400: 300 is owed back, once, from the credit. Before: 600
+    at the counter and 600 from the credit."""
+    office.swept("Alpha Client", P1, pb="300")  # on « Crédit »
+    a = office.swept("Alpha Client", P1, pb="1000")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    pay(office, cid, "1000", a)
+    office.edit(a, cash("1000"))
+    office.sweep()
+    acc = account(office, cid)
+    line = acc.line(a)
+    assert line is not None and line.said_paid and line.at_sale == 0  # its method is no money
+    assert acc.balance == D("300.00")
+    office.edit(a, cash("400"))
+    office.sweep()
+    refused(office, "a été à crédit", cid, "600", who=office.manager, sale_id=a)
+    refused(office, "a été à crédit", cid, "1", who=office.manager, sale_id=a, beyond_limit=True)
+    assert account(office, cid).available_credit == D("300.00")
+    refund(office, cid, "300", who=office.manager)
+    refused(office, "crédit du client", cid, "1", who=office.manager)
+    assert account(office, cid).balance == 0
+    assert given_back(office, cid) == (D(300), D(0))  # = 1 000 paid - (300 + 400) owed
+
+
+def test_p1b_a_paid_credit_sale_switched_to_cash_then_voided_gives_back_once(
+    office: Office,
+) -> None:
+    """Credit 1 000 paid by RG 1 000, switched to cash, then voided: the 1 000 paid is the
+    client's credit (700 once the other sale's 300 is paid); nothing at the counter."""
+    office.swept("Alpha Client", P1, pb="300")
+    a = office.swept("Alpha Client", P1, pb="1000")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    pay(office, cid, "1000", a)
+    office.edit(a, cash("1000"))
+    office.sweep()
+    sales.void_sale(office.db, office.manager, a, "annulée pour le test", now=NOW)
+    office.db.commit()
+    acc = account(office, cid)
+    assert acc.voided == () and acc.counter_sales == ()
+    refused(office, "a été à crédit", cid, "1000", who=office.manager, sale_id=a)
+    assert acc.available_credit == D("700.00")
+    refund(office, cid, "700", who=office.manager)
+    refused(office, "a été à crédit", cid, "1", who=office.manager, sale_id=a)
+    assert account(office, cid).balance == 0
+    assert given_back(office, cid) == (D(700), D(0))  # = 1 000 paid - 300 owed
+
+
+def test_p2_cash_corrected_to_credit_is_a_plain_debt_nobody_can_erase(office: Office) -> None:
+    """Cash typed by mistake, corrected to « Crédit »: a plain debt, not provisional; no
+    answer can turn it into a payment, and nothing goes back at the counter."""
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, credit("1000"))
+    office.sweep()
+    acc = account(office, cid)
+    line = acc.line(a)
+    assert acc.balance == D("1000.00") and line is not None
+    assert not line.provisional and not line.said_paid
+    office.edit(a, credit("600"))
+    office.sweep()
+    refused(office, "a été à crédit", cid, "400", sale_id=a)
+    refused(office, "a été à crédit", cid, "400", who=office.manager, sale_id=a)
+    acc = account(office, cid)
+    assert acc.balance == D("600.00") and acc.available_credit == 0
+    assert given_back(office, cid) == (D(0), D(0))
+
+
+def test_p3_cash_given_back_then_the_sale_moves_and_its_price_goes_up(office: Office) -> None:
+    """1 000 cash, lowered to 600, 400 given back on A; the sale moves to B and goes back to
+    1 000 cash, then to « Crédit »: what went back on A counts on B too (per sale, across the
+    agency), so nothing more leaves; on « Crédit » B owes it."""
+    office.swept("Alpha Client", P1, pb="300")
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    other = office.found("Beta Client", P2, pb="200")
+    office.edit(a, cash("600"))
+    office.sweep()
+    refund(office, cid, "400", who=office.manager, sale_id=a)
+    link = office.link(a)
+    clients.attach_sale(
+        office.db, office.accountant, a, other.id, seen_version=link.sale_version,
+        seen_client=cid, now=NOW,
+    )  # fmt: skip
+    office.db.commit()
+    office.edit(a, cash("1000"))
+    office.sweep()
+    assert office.client_of(a).id == other.id  # type: ignore[union-attr]
+    on_b = account(office, other.id)
+    assert on_b.counter_room(on_b.sale(a)) == 0  # type: ignore[arg-type]
+    refused(office, "cette vente : 0 MRU", other.id, "1", who=office.manager, sale_id=a)
+    refused(
+        office, "Même en le confirmant", other.id, "1", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    office.edit(a, credit("1000"))
+    office.sweep()
+    refused(office, "a été à crédit", other.id, "1", who=office.manager, sale_id=a)
+    assert account(office, other.id).balance == D("1200.00")
+    assert account(office, cid).balance == D("300.00")  # the 400 moved no balance
+    assert given_back(office, cid) == (D(0), D(400)) and given_back(office, other.id) == (
+        D(0),
+        D(0),
+    )
+
+
+def test_p6_a_typed_then_corrected_price_is_shown_and_goes_back_only_once(
+    office: Office,
+) -> None:
+    """10 000 cash typed, corrected to 1 000: the limit allows 9 000 (the sale said 10 000 was
+    received). Whoever decides sees both prices; once given, nothing more can go back, even
+    beyond the limit."""
+    office.swept("Alpha Client", P1, pb="300")
+    a = office.swept("Alpha Client", P1, pb="10000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("1000"))
+    office.sweep()
+    acc = account(office, cid)
+    sale = acc.sale(a)
+    assert sale is not None and acc.counter_room(sale) == D(9000)
+    assert [(v.pb, v.payment_method) for v in sale.history] == [
+        (D(10000), "cash"), (D(1000), "cash"),
+    ]  # fmt: skip
+    asked = refund(office, cid, "9000", sale_id=a)
+    [item] = ca.waiting_items(office.db, office.manager, explain=True)
+    assert [v.pb for v in item.history] == [D(10000), D(1000)] and item.blocked is None
+    approve(office, asked.row.id)
+    refused(office, "cette vente : 0 MRU", cid, "1", who=office.manager, sale_id=a)
+    refused(
+        office, "Même en le confirmant", cid, "1", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    assert given_back(office, cid) == (D(0), D(9000))
+
+
+def test_p10_a_counter_refund_then_credit_then_paid_gives_back_only_the_real_credit(
+    office: Office,
+) -> None:
+    """1 000 cash, lowered to 600, 400 given back; then « Crédit » at 600 (a plain debt);
+    1 000 paid; P.B 650. The credit is 1 000 - 650 = 350, and only that leaves; the 400 went
+    back while the sale said it was paid at the counter."""
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("600"))
+    office.sweep()
+    refund(office, cid, "400", who=office.manager, sale_id=a)
+    office.edit(a, credit("600"))
+    office.sweep()
+    line = account(office, cid).line(a)
+    assert line is not None and not line.provisional and account(office, cid).balance == 600
+    pay(office, cid, "1000")
+    office.edit(a, credit("650"))
+    office.sweep()
+    assert account(office, cid).available_credit == D("350.00")
+    asked = refund(office, cid, "350")
+    approve(office, asked.row.id)
+    refused(office, "crédit du client", cid, "1", who=office.manager)
+    refused(office, "a été à crédit", cid, "1", who=office.manager, sale_id=a)
+    assert account(office, cid).balance == 0
+    assert given_back(office, cid) == (D(350), D(400))
+
+
+def test_p11_a_price_raised_after_cash_went_back_then_a_payment(office: Office) -> None:
+    """1 000 cash, lowered to 600, 400 given back, raised to 1 000 cash again, then 500 paid
+    by RG: the 500 is the client's credit; nothing more at the counter (the highest P.B rule
+    and the rises cap both say 0: 1 000 + 400 rises - 1 000 kept - 400 given)."""
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("600"))
+    office.sweep()
+    refund(office, cid, "400", who=office.manager, sale_id=a)
+    office.edit(a, cash("1000"))
+    office.sweep()
+    pay(office, cid, "500")
+    acc = account(office, cid)
+    assert acc.balance == D("-500.00") and acc.available_credit == D("500.00")
+    assert not acc.line(a).provisional  # type: ignore[union-attr]
+    refused(office, "cette vente : 0 MRU", cid, "1", who=office.manager, sale_id=a)
+    refused(
+        office, "Même en le confirmant", cid, "1", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    refund(office, cid, "500", who=office.manager)
+    assert account(office, cid).balance == 0
+    assert given_back(office, cid) == (D(500), D(400))  # = 500 paid + 400 the price lost
+
+
+# --- 10. the honest cases ------------------------------------------------------------------
+
+
+def test_one_ticket_of_several_cancelled_price_corrected_difference_returned(
+    office: Office,
+) -> None:
+    a = office.swept(
+        "Alpha Client", P1, pb="1000", payment_method="cash", tickets=(ticket(31), ticket(32))
+    )
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("1000", tickets=(ticket(31), ticket(32, "CANX"))))
+    office.sweep()
+    refused(office, "cette vente : 0 MRU", cid, "500", sale_id=a)  # correct the price first
+    office.edit(a, cash("500", tickets=(ticket(31),)))
+    office.sweep()
+    refund(office, cid, "500", who=office.manager, sale_id=a)
+    acc = account(office, cid)
+    assert acc.balance == 0 and acc.totals.counter_refunds_total == D(500)
+
+
+def test_a_credit_sale_paid_later(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="1000")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    assert account(office, cid).balance == D("1000.00")
+    pay(office, cid, "1000", a)
+    acc = account(office, cid)
+    assert acc.balance == 0 and acc.line(a).paid == D(1000)  # type: ignore[union-attr]
+
+
+def test_a_credit_sale_said_paid_at_the_counter_is_settled_by_recording_the_payment(
+    office: Office,
+) -> None:
+    """Rule 2: on « Crédit », then « Espèces » with nothing recorded: still owed, flagged,
+    kept out of reminders; recording the payment settles it, no special button."""
+    a = office.swept("Alpha Client", P1, pb="1000")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("1000"))
+    office.sweep()
+    acc = account(office, cid)
+    line = acc.line(a)
+    assert acc.balance == D("1000.00") and line is not None
+    assert line.said_paid and line.provisional
+    [row] = ca.account_list(office.db, office.accountant).rows
+    assert row.said_paid == 1
+    pay(office, cid, "1000", a)
+    assert account(office, cid).balance == 0
+    assert ca.account_list(office.db, office.accountant).rows == []
+
+
+@pytest.mark.parametrize("how", ["voided", "partner"])
+def test_a_credit_sale_paid_then_voided_or_partner_gives_its_payments_back_as_credit(
+    office: Office, how: str
+) -> None:
+    """Its payments become the client's real credit: the accountant may give it back (with
+    the manager's approval)."""
+    a = office.swept("Alpha Client", P1, pb="1000")
+    office.swept("Alpha Client", P1, pb="300", payment_method="cash")  # keeps the client
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    paid = pay(office, cid, "1000", a)
+    if how == "voided":
+        sales.void_sale(office.db, office.manager, a, "annulée pour le test", now=NOW)
+        office.db.commit()
+    else:
+        ca.withdraw_choice(office.db, office.accountant, paid.row.id, a, now=NOW)
+        office.db.commit()
+        office.edit(a, office.partner_data())
+    office.sweep()
+    acc = account(office, cid)
+    assert acc.totals.credit == D("1000.00") and acc.available_credit == D("1000.00")
+    asked = refund(office, cid, "1000")
+    assert asked.row.needs_approval
+    approve(office, asked.row.id)
+    assert account(office, cid).balance == 0
+
+
+def test_the_manager_alone_goes_beyond_the_limit_up_to_the_price_rises(office: Office) -> None:
+    """1 000 cash, 600 (400 back), 1 000 again (the client paid the 400 again), 600 again: 400
+    is due back, beyond the highest P.B rule. Only the manager, ticking, with a reason."""
+    a = office.swept("Alpha Client", P1, pb="1000", payment_method="cash")
+    cid = office.client_of(a).id  # type: ignore[union-attr]
+    office.edit(a, cash("600"))
+    office.sweep()
+    refund(office, cid, "400", who=office.manager, sale_id=a)
+    office.edit(a, cash("1000"))
+    office.edit(a, cash("600"))
+    office.sweep()
+    refused(office, "Seul le gérant peut dépasser", cid, "400", sale_id=a)
+    refused(office, "Seul le gérant peut dépasser", cid, "400", sale_id=a, beyond_limit=True)
+    refused(office, "Seul le gérant peut dépasser", cid, "400", who=office.manager, sale_id=a)
+    refused(
+        office, "on ne peut rendre que 400 MRU", cid, "401", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    done = refund(office, cid, "400", who=office.manager, sale_id=a, beyond_limit=True)
+    assert done.row.beyond_limit and not done.row.needs_approval
+    [event] = [
+        e
+        for e in office.db.scalars(
+            select(AuditEvent).where(AuditEvent.event_type == "client_refund_entered")
+        )
+        if e.details["refund_id"] == done.row.id
+    ]
+    assert event.details["beyond_limit"] is True and "Alpha" not in str(event.details)
+    refused(
+        office, "Même en le confirmant", cid, "1", who=office.manager, sale_id=a,
+        beyond_limit=True,
+    )  # fmt: skip
+    assert account(office, cid).balance == 0
+    assert given_back(office, cid) == (D(0), D(800))  # = 1 400 rises - 600 kept

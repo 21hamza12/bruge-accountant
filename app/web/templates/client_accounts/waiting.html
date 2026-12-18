@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ _("À approuver") }}{% endblock %}
+{% from "clients/_parts.html" import price_history %}
 {% block content %}
 <p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a></p>
 {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
@@ -19,7 +20,7 @@
       <p class="muted">{{ _("Motif : %(reason)s", reason=item.reason) }} · {{ _("Saisi par %(who)s", who=names.get(item.created_by_user_id, "-")) }}</p>
       {% if item.owed_after %}<p class="error-box" role="note">{{ _("L'approuver laissera le client devoir %(amount)s MRU : l'argent de ce paiement lui a déjà été rendu sur son crédit.", amount=item.owed_after | money_fr) }}</p>{% endif %}
       {% if item.blocked %}<p class="error-box" role="note">{{ _("Elle ne peut plus être approuvée telle quelle :") }} {{ item.blocked }}</p>{% endif %}
-      {% if item.needs_confirm %}<p class="error-box" role="note">{{ _("Une partie du crédit de ce client vient d'une vente à crédit déjà payée qui n'est plus à crédit : vérifiez sur son compte que cet argent est vraiment à rendre.") }}</p>{% endif %}
+      {% if item.history %}<div role="note"><p>{{ _("Historique des prix de la vente (vérifiez qu'un prix plus haut n'était pas une faute de frappe) :") }}</p>{{ price_history(item.history, payments) }}</div>{% endif %}
       {% if can_decide and item.created_by_user_id != me %}
       <form class="form" method="post" action="/client-accounts/{{ 'refunds' if item.kind == 'refund' else 'cancellations' }}/{{ item.item_id }}/decision">
         {% include "_csrf.html" %}
@@ -28,7 +29,6 @@
           <label for="note-{{ item.kind }}-{{ item.item_id }}">{{ _("Motif (obligatoire pour rejeter)") }}</label>
           <input id="note-{{ item.kind }}-{{ item.item_id }}" name="note" type="text" maxlength="500">
         </div>
-        {% if item.needs_confirm %}<div class="field-check"><input id="confirm-{{ item.item_id }}" name="confirm_moved" type="checkbox" value="1"><label for="confirm-{{ item.item_id }}">{{ _("J'ai vérifié : ce crédit est vraiment à rendre au client") }}</label></div>{% endif %}
         <div class="actions">
           <button class="btn btn-primary" type="submit" name="decision" value="approve">{{ _("Approuver") }}</button>
           <button class="btn" type="submit" name="decision" value="reject">{{ _("Rejeter") }}</button>

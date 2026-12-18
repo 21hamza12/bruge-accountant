@@ -1,62 +1,47 @@
 """A client's account (phase G, slice G2): the arithmetic. Pure functions, no database.
 
-**What is owed** (plan 17, §3; positive = the client owes the agency):
+**Two kinds of sale**, decided from all its direct versions (``SaleItem.history``):
 
-* every counted **sale**, at its P.B. A sale whose payment method is not « Crédit » is paid in
-  full that day (``at_sale``): it never waits for money and never takes any;
-* an **opening line** (G5: the old software's unpaid invoices on the switch-over day), owed like
-  the oldest sale;
-* money **given back** to the client from the account (``RefundItem``, counted once approved):
-  it is owed back like a sale, so it takes the credit it gives back. Money given back **at the
-  counter** for a sale paid there (``at_counter``) moves nothing as long as it stays within what
-  was really received on that sale and is no longer due (``counter_room``).
+* **a counter sale**: never on « Crédit ». It is paid in full at the sale (``at_sale``): it never
+  waits for money and never takes any;
+* **a credit sale**: on « Crédit » in at least one version, whatever its method now. It is owed
+  at its current P.B and paid only by recorded payments: its method never counts as money. If
+  its method is now not « Crédit » (``SaleItem.said_paid``), the sale says it was paid at the
+  counter but nothing was recorded: its line is flagged and ``provisional`` (a reminder leaves
+  it out), and it still counts in the balance until a payment is recorded or the sale is
+  corrected.
 
-**When a sale's history contradicts itself** (review 2). The application does not know what
-cash really crossed the counter; it only knows what the sale said at each moment. Two cases
-(``counter_doubt``), shown with their amounts and never turned into a debt on their own:
-
-* ``DOUBT_CREDIT``: a sale now on « Crédit » that was paid at the counter before (a version of
-  it said so: ``SaleItem.counter_received``), with or without cash given back since;
-* ``DOUBT_RAISED``: a sale paid at the counter whose P.B went back up after cash was given back
-  on it, beyond what it says was received (``CounterDoubt.excess``).
-
-Until a person answers, the line counts what the sale says now (on « Crédit »: its whole P.B
-owed, nothing paid at the counter; paid at the counter: paid in full), what was given back is
-no debt, and the line is ``provisional`` (a reminder leaves it out). A person's answer
-(``CounterAnswer``, recorded and audited) settles it while the figures it was given on hold
-(the kind, what was received, what was given back, the P.B; anything else changed, the doubt is
-back): ``ANSWER_RECEIVED`` (the cash was received: on « Crédit » it counts as paid at the sale,
-less what was given back; a raised P.B was paid at the counter) or ``ANSWER_OWED`` (nothing
-was received: the P.B is owed, and what was given back is owed back, a refund line; a raised
-P.B is owed: ``Line.counter_excess``, taken off what was paid at the sale).
+**What is owed** (positive = the client owes the agency): every counted sale at its P.B; an
+**opening line** (G5: the old software's unpaid invoices on the switch-over day), owed like the
+oldest sale; money **given back from the credit** (``RefundItem``, counted once approved), owed
+back like a sale, so it takes the credit it gives back. Cash given back **at the counter** for a
+counter sale (``at_counter``) is a record: it moves no balance.
 
 **What may be given back** (checked when it is asked and again when the manager approves):
 
-* at the counter, for one sale: ``counter_room``, what the sale said was received at the
-  counter minus what it still keeps and what was given back. It keeps its P.B; nothing once
-  voided or once every ticket is cancelled (decision 31: the agency gives the money back); at
-  most its current P.B while its price waits with a live ticket left (the share of the live
-  tickets is unknown, never more than the P.B that covers them all). A sale on « Crédit »
-  gives nothing back unless a person answered that its cash was received;
-* from the credit: ``refundable_credit``, the credit less the part a sale waiting for its price
-  could still take (``AccountTotals.held_for_prices``: the account computed with every such
-  sale counted at its P.B, since its corrected price is at most that).
+* at the counter, for a counter sale (``counter_room``): the highest P.B it ever had, minus
+  what it keeps (``SaleItem.keeps``: its current P.B; nothing once voided or once every ticket
+  is cancelled, decision 31), minus everything already given back on it or waiting. The manager
+  alone may go beyond, up to the sum of every price rise it ever had (``SaleItem.rises``: its
+  first P.B plus each later increase), for a price that went down, up and down again. A credit
+  sale gives nothing back at the counter;
+* from the credit (``refundable_credit``): the credit, less the refunds still waiting, less
+  what a credit sale waiting for its price could still take (``AccountTotals.held_for_prices``:
+  at most its P.B, since its corrected price is at most that).
 
 A sale counted on this account only because it **waits** for a person (its former or suggested
-client) is ``provisional``, and so is its line: it counts, but a reminder leaves it out.
+client) is ``provisional``, and so is its line.
 
 A **sale holding a cancelled ticket** (decision 31: the agency gives the client the money back,
-and one P.B covers every ticket, so the application cannot know what is still owed) is
-``to_correct``: it counts nothing at all (neither its P.B nor what was paid at the sale) until
-its price is corrected, and it is listed apart so it is never lost (``KEEP_PRICE_WITH_CANCELLED``
-is the one place of that rule).
+and one P.B covers every ticket) is ``to_correct``: it counts nothing at all until its price is
+corrected, and it is listed apart so it is never lost (``KEEP_PRICE_WITH_CANCELLED`` is the one
+place of that rule).
 
 **The spread.** Payments are taken in order (date, then id). First every payment pays the sales
 the accountant ticked on it (oldest first among them, each up to what it still owes); then
 whatever every payment has left pays the oldest unpaid lines first. What is left after that is
-the **credit**. So a choice only says which sales are paid first, never how much is paid; a
-sale corrected, voided or moved away rebalances the account by itself (a choice on a sale no
-longer counted is ignored), and a credit and a debt never stand side by side.
+the **credit**. So a choice only says which sales are paid first, never how much is paid, and a
+credit and a debt never stand side by side.
 
 The balance is ``owed - paid at the sale - payments``; it always equals the sum of what every
 line still owes minus the credit (checked: a mismatch raises, it would be a bug).
@@ -83,97 +68,57 @@ _RANK = {KIND_OPENING: 0, KIND_SALE: 1, KIND_REFUND: 2}  # the same day: oldest 
 # of the balance until its price is corrected (as the reports do); True would count its P.B as
 # typed.
 KEEP_PRICE_WITH_CANCELLED: Final = False
-DOUBT_CREDIT: Final = "credit"  # on « Crédit » now, paid at the counter before
-DOUBT_RAISED: Final = "raised"  # paid at the counter, P.B raised after cash went back
-DOUBTS: Final = (DOUBT_CREDIT, DOUBT_RAISED)
-ANSWER_RECEIVED: Final = "received"  # the cash was received / the new price was paid
-ANSWER_OWED: Final = "owed"  # nothing was received / the excess is really owed
-ANSWERS: Final = (ANSWER_RECEIVED, ANSWER_OWED)
-
-
-@dataclass(frozen=True)
-class CounterAnswer:
-    """A person's answer on a sale's counter doubt, with the figures it was given on: it holds
-    only while the doubt shows exactly these."""
-
-    answer: str  # ANSWER_RECEIVED or ANSWER_OWED
-    kind: str  # DOUBT_CREDIT or DOUBT_RAISED
-    received: Decimal
-    given: Decimal
-    pb: Decimal
-
-
-@dataclass(frozen=True)
-class CounterDoubt:
-    """What a sale's counter history leaves unknown, and the answer that holds (None: waits)."""
-
-    kind: str
-    received: Decimal  # what the sale said was received at the counter (its highest P.B there)
-    given: Decimal  # given back at the counter on it (counted)
-    pb: Decimal  # its P.B now
-    excess: Decimal  # what the answer ANSWER_OWED adds to what is owed
-    answer: str | None = None
-
-    @property
-    def seen(self) -> str:
-        """The figures a page showed, posted back with an answer (refused if they changed)."""
-        return f"{self.kind}:{self.received}:{self.given}:{self.pb}"
-
-    @property
-    def owed_if_received(self) -> Decimal:
-        """What the sale owes on the answer « the cash was received »."""
-        if self.kind == DOUBT_CREDIT:
-            return max(ZERO, self.pb - max(ZERO, self.received - self.given))
-        return ZERO
-
-    @property
-    def owed_if_not(self) -> Decimal:
-        """What the sale owes on the answer « nothing was received / it is owed »."""
-        return self.pb + self.given if self.kind == DOUBT_CREDIT else self.excess
-
-    def holds(self, answer: CounterAnswer) -> bool:
-        """Whether ``answer`` was given on exactly these figures."""
-        seen = (answer.kind, answer.received, answer.given, answer.pb)
-        return seen == (self.kind, self.received, self.given, self.pb)
 
 
 @dataclass(frozen=True)
 class SaleItem:
-    """An active direct sale of the account, its current version."""
+    """A direct sale of the account, its current version, and its earlier direct versions."""
 
     sale_id: int
     day: date
     pb: Decimal
-    on_credit: bool  # payment method « Crédit »: owed until paid
+    on_credit: bool  # its payment method now is « Crédit »
     to_correct: bool = False  # it holds a cancelled ticket (decision 31)
-    # the highest P.B of its versions that were direct and not on « Crédit » (paid at the
-    # counter); never taken below the current P.B of a sale paid at the counter
-    counter_received: Decimal = ZERO
     provisional: bool = False  # counted here only because it waits (former/suggested client)
     all_cancelled: bool = False  # every ticket of it is cancelled (decision 31)
     voided: bool = False  # for ``counter_room`` only: a voided sale is on no account
-    answer: CounterAnswer | None = None  # a person's last answer on its counter doubt
+    # (P.B, on « Crédit ») of each earlier version while it was direct, oldest first
+    before: tuple[tuple[Decimal, bool], ...] = ()
+
+    @property
+    def history(self) -> tuple[tuple[Decimal, bool], ...]:
+        return (*self.before, (self.pb, self.on_credit))
+
+    @property
+    def credit_sale(self) -> bool:
+        """On « Crédit » in at least one version: paid only by recorded payments."""
+        return any(on_credit for _pb, on_credit in self.history)
+
+    @property
+    def said_paid(self) -> bool:
+        """A credit sale whose method now says it was paid at the counter: nothing recorded."""
+        return self.credit_sale and not self.on_credit
 
     @property
     def counted(self) -> bool:
         return not self.voided and (KEEP_PRICE_WITH_CANCELLED or not self.to_correct)
 
     @property
-    def received_at_counter(self) -> Decimal:
-        """What was really received on it at the counter, at most."""
-        current = self.pb if not self.on_credit else ZERO
-        return max(self.counter_received, current)
+    def highest(self) -> Decimal:
+        """The highest P.B it ever had."""
+        return max(pb for pb, _c in self.history)
 
     @property
-    def kept_at_counter(self) -> Decimal:
-        """What the sale, as it is now, says was paid at the counter and is still due."""
-        return self.pb if self.counted and not self.on_credit else ZERO
+    def rises(self) -> Decimal:
+        """Its first P.B plus every later increase: the most it can ever have been paid."""
+        prices = [pb for pb, _c in self.history]
+        ups = (max(ZERO, b - a) for a, b in zip(prices, prices[1:], strict=False))
+        return prices[0] + sum(ups, ZERO)
 
     @property
     def keeps(self) -> Decimal:
-        """At most what the sale still keeps of what it received: nothing once voided or once
-        every ticket is cancelled, else its P.B (also while its price waits: the P.B covers
-        every ticket, so the live ones never take more)."""
+        """What it still keeps: nothing once voided or once every ticket is cancelled, else its
+        P.B (also while its price waits: the P.B covers every ticket)."""
         return ZERO if self.voided or self.all_cancelled else self.pb
 
 
@@ -201,7 +146,7 @@ class RefundItem:
     day: date
     amount: Decimal
     counted: bool = True  # False while it waits for the manager, or once rejected
-    at_counter: bool = False  # given back for a sale paid at the counter: moves nothing
+    at_counter: bool = False  # given back for a counter sale: moves nothing
     sale_id: int | None = None
 
 
@@ -219,12 +164,10 @@ class Line:
     remaining: Decimal
     counted: bool = True
     refunded_at_counter: Decimal = ZERO
-    # given back at the counter beyond what was received and no longer due: owed by the client
-    counter_excess: Decimal = ZERO
-    # counted here only because the sale waits for a person, or its counter history
-    # contradicts itself and nobody answered yet: a reminder leaves it out
+    # counted here only because the sale waits for a person, or it says it was paid at the
+    # counter while nothing was recorded: a reminder leaves it out
     provisional: bool = False
-    counter_doubt: CounterDoubt | None = None
+    said_paid: bool = False  # « Dite payée au comptoir : enregistrez le paiement reçu »
 
     @property
     def key(self) -> tuple[str, int]:
@@ -253,7 +196,7 @@ class AccountTotals:
     credit: Decimal = ZERO
     balance: Decimal = ZERO
     oldest_unpaid: date | None = None
-    # the part of the credit a sale waiting for its price could still take
+    # the part of the credit a credit sale waiting for its price could still take
     held_for_prices: Decimal = ZERO
 
     @property
@@ -261,11 +204,8 @@ class AccountTotals:
         return tuple(x for x in self.lines if not x.counted)
 
     @property
-    def doubts(self) -> tuple[Line, ...]:
-        """The lines whose counter doubt waits for a person's answer."""
-        return tuple(
-            x for x in self.lines if x.counter_doubt is not None and x.counter_doubt.answer is None
-        )
+    def said_paid(self) -> tuple[Line, ...]:
+        return tuple(x for x in self.lines if x.said_paid and x.counted)
 
     def line(self, kind: str, item_id: int) -> Line | None:
         return next((x for x in self.lines if x.key == (kind, item_id)), None)
@@ -281,9 +221,8 @@ class _Open:
     counted: bool
     paid: Decimal = ZERO
     counter: Decimal = ZERO
-    excess: Decimal = ZERO
     provisional: bool = False
-    doubt: CounterDoubt | None = None
+    said_paid: bool = False
 
     @property
     def remaining(self) -> Decimal:
@@ -308,99 +247,65 @@ def _positive(value: Decimal, what: str) -> Decimal:
     return value
 
 
-def counter_doubt(sale: SaleItem, given: Decimal) -> CounterDoubt | None:
-    """What ``sale``'s counter history leaves unknown once ``given`` (counted) went back at the
-    counter on it, with the answer that holds; None when its history is plain. Only a sale
-    counted on an account has one."""
-    _money(given, "what was given back")
-    if not sale.counted:
-        return None
-    received = sale.received_at_counter
-    if sale.on_credit:
-        if received <= 0 and given <= 0:
-            return None
-        doubt = CounterDoubt(DOUBT_CREDIT, received, given, sale.pb, given)
-    else:
-        excess = min(sale.pb, max(ZERO, given - (received - sale.pb)))
-        if excess <= 0:
-            return None
-        doubt = CounterDoubt(DOUBT_RAISED, received, given, sale.pb, excess)
-    said = sale.answer
-    if said is not None and doubt.holds(said):
-        return replace(doubt, answer=said.answer)
-    return doubt
+def _check_sale(sale: SaleItem) -> None:
+    for pb, _c in sale.history:
+        if _money(pb, "a sale's P.B") < 0:
+            raise ValueError("a sale's P.B cannot be negative")
 
 
-def counter_room(sale: SaleItem, given_back: Decimal, counted: Decimal | None = None) -> Decimal:
-    """What may still be given back at the counter for ``sale``, once ``given_back`` (counted
-    and waiting together; ``counted``: the counted part, for its answer, by default all) is:
-    what the sale said was received at the counter minus what it still keeps
-    (``SaleItem.keeps``) minus what was given back. A sale on « Crédit » says nothing was paid
-    at the counter: nothing, unless a person answered that its cash was received."""
+def counter_room(sale: SaleItem, given_back: Decimal, *, beyond: bool = False) -> Decimal:
+    """What may still be given back at the counter for ``sale`` once ``given_back`` (counted and
+    waiting together, on every account) is: its highest P.B minus what it keeps minus what was
+    given back; ``beyond`` (the manager, confirming): up to the sum of its price rises instead.
+    Nothing for a credit sale."""
     _money(given_back, "what was given back")
-    if sale.on_credit:
-        doubt = counter_doubt(sale, given_back if counted is None else counted)
-        if doubt is None or doubt.answer != ANSWER_RECEIVED:
-            return ZERO
-    return max(ZERO, sale.received_at_counter - sale.keeps - given_back)
+    _check_sale(sale)
+    if sale.credit_sale:
+        return ZERO
+    ceiling = sale.rises if beyond else sale.highest
+    return max(ZERO, ceiling - sale.keeps - given_back)
 
 
 def refundable_credit(totals: AccountTotals, waiting: Decimal) -> Decimal:
     """The credit that may be given back, once the refunds from the credit that ``waiting``
-    for the manager are counted, and less what a sale waiting for its price could still take
-    (``AccountTotals.held_for_prices``)."""
+    for the manager are counted, and less what a credit sale waiting for its price could still
+    take (``AccountTotals.held_for_prices``)."""
     _money(waiting, "what waits")
     return max(ZERO, totals.credit - totals.held_for_prices - waiting)
 
 
 def _lines(
-    sales: Iterable[SaleItem], openings: Iterable[OpeningItem], refunds: Iterable[RefundItem]
-) -> tuple[list[_Open], list[RefundItem]]:
-    sale_rows, opening_rows, refund_rows = list(sales), list(openings), list(refunds)
-    _unique((s.sale_id for s in sale_rows), "the sale")
-    _unique((o.opening_id for o in opening_rows), "the opening line")
-    _unique((r.refund_id for r in refund_rows), "the refund")
+    sales: list[SaleItem], openings: list[OpeningItem], refunds: list[RefundItem]
+) -> list[_Open]:
+    _unique((s.sale_id for s in sales), "the sale")
+    _unique((o.opening_id for o in openings), "the opening line")
+    _unique((r.refund_id for r in refunds), "the refund")
     given: dict[int, Decimal] = {}
-    for r in refund_rows:
+    for r in refunds:
         _positive(r.amount, "a refund")
         if r.counted and r.at_counter and r.sale_id is not None:
             given[r.sale_id] = given.get(r.sale_id, ZERO) + r.amount
     lines: list[_Open] = []
-    owed_back: set[int] = set()  # sales whose cash given back is owed (a person said so)
-    for s in sale_rows:
+    for s in sales:
         if s.voided:
             raise ValueError("a voided sale is on no account")
-        if _money(s.pb, "a sale's P.B") < 0:
-            raise ValueError("a sale's P.B cannot be negative")
-        if _money(s.counter_received, "what was received at the counter") < 0:
-            raise ValueError("what was received at the counter cannot be negative")
-        back = given.get(s.sale_id, ZERO)
-        doubt = counter_doubt(s, back)
-        answer = None if doubt is None else doubt.answer
-        at_sale, excess = s.kept_at_counter, ZERO
-        if doubt is not None and doubt.kind == DOUBT_CREDIT:
-            if answer == ANSWER_RECEIVED:  # paid at the counter after all, less what went back
-                at_sale = min(s.pb, max(ZERO, doubt.received - back))
-            elif answer == ANSWER_OWED:  # nothing was received: what went back is owed back
-                owed_back.add(s.sale_id)
-                excess = back
-        elif doubt is not None and answer == ANSWER_OWED:  # the raised P.B is really owed
-            at_sale, excess = s.pb - doubt.excess, doubt.excess
+        _check_sale(s)
+        at_sale = s.pb if s.counted and not s.credit_sale else ZERO
         lines.append(
             _Open(
-                KIND_SALE, s.sale_id, s.day, s.pb, at_sale, s.counted, counter=back,
-                excess=excess, provisional=s.provisional or (doubt is not None and answer is None),
-                doubt=doubt,
+                KIND_SALE, s.sale_id, s.day, s.pb, at_sale, s.counted,
+                counter=given.get(s.sale_id, ZERO), provisional=s.provisional or s.said_paid,
+                said_paid=s.said_paid,
             )
         )  # fmt: skip
-    for o in opening_rows:
+    for o in openings:
         amount = _positive(o.amount, "an opening line")
         lines.append(_Open(KIND_OPENING, o.opening_id, o.day, amount, ZERO, True))
-    for r in refund_rows:
-        if r.counted and (not r.at_counter or r.sale_id in owed_back):
+    for r in refunds:
+        if r.counted and not r.at_counter:
             lines.append(_Open(KIND_REFUND, r.refund_id, r.day, r.amount, ZERO, True))
     lines.sort(key=lambda x: x.order)
-    return lines, refund_rows
+    return lines
 
 
 def compute_account(
@@ -412,26 +317,8 @@ def compute_account(
 ) -> AccountTotals:
     """The account of one client (or of the clients merged into one): see the module docstring.
     The order of the rows given changes nothing."""
-    sale_rows, payment_rows, refund_rows, opening_rows = (
-        list(sales), list(payments), list(refunds), list(openings)
-    )  # fmt: skip
-    totals = _compute(sale_rows, payment_rows, refund_rows, opening_rows)
-    waits = [s for s in sale_rows if s.to_correct and not s.counted]
-    if not waits or totals.credit <= 0:
-        return totals
-    # Each sale waiting for its price counted at its P.B: the most it could still take.
-    priced = [replace(s, to_correct=False) if s in waits else s for s in sale_rows]
-    shadow = _compute(priced, payment_rows, refund_rows, opening_rows)
-    return replace(totals, held_for_prices=max(ZERO, totals.credit - shadow.credit))
-
-
-def _compute(
-    sales: list[SaleItem],
-    payment_rows: list[PaymentItem],
-    refunds: list[RefundItem],
-    openings: list[OpeningItem],
-) -> AccountTotals:
-    lines, refund_rows = _lines(sales, openings, refunds)
+    sale_rows, payment_rows, refund_rows = list(sales), list(payments), list(refunds)
+    lines = _lines(sale_rows, list(openings), refund_rows)
     by_key = {(x.kind, x.item_id): x for x in lines}
     counter_total = sum((r.amount for r in refund_rows if r.counted and r.at_counter), ZERO)
     _unique((p.payment_id for p in payment_rows), "the payment")
@@ -460,7 +347,10 @@ def _compute(
                 cursor += 1
                 continue
             take(p, lines[cursor], False)
-    return _totals(lines, allocations, left, counted, counter_total)
+    totals = _totals(lines, allocations, left, counted, counter_total)
+    # A credit sale waiting for its price may still take, once corrected, at most its P.B.
+    waits = sum((s.pb for s in sale_rows if s.credit_sale and not s.counted), ZERO)
+    return replace(totals, held_for_prices=min(totals.credit, waits).quantize(ZERO))
 
 
 def _totals(
@@ -483,7 +373,7 @@ def _totals(
         Line(
             kind=x.kind, item_id=x.item_id, day=x.day, price=x.price, at_sale=x.at_sale,
             paid=x.paid, remaining=x.remaining, counted=x.counted, refunded_at_counter=x.counter,
-            counter_excess=x.excess, provisional=x.provisional, counter_doubt=x.doubt,
+            provisional=x.provisional, said_paid=x.said_paid,
         )
         for x in lines
     )  # fmt: skip

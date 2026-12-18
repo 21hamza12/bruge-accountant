@@ -178,7 +178,6 @@ def test_an_agent_gets_a_403_everywhere_and_another_agency_a_404(env: Env) -> No
         f"/client-accounts/{eps}/payments",
         f"/client-accounts/{eps}/refunds",
         "/client-accounts/refunds/1/decision",
-        f"/client-accounts/{eps}/sales/1/counter-answer",
     ]
     with env.staff_a() as c:
         token = csrf_for(c)
@@ -243,31 +242,30 @@ def test_the_pages_warn_before_money_is_given_back_twice_or_moves(env: Env) -> N
             m.get(f"/clients/sales/{owing}/attach")
         )
         assert "change les deux comptes" in text(m.get(f"/clients/{kappa}"))
+        # the paid credit sale switched to cash: still a credit sale, its payment stays on it
         _edit(env, paid, sale_data("Kappa Un", P1, pb="10000", payment_method="cash"))
         account = text(m.get(f"/client-accounts/{kappa}"))
-        assert "Crédit à vérifier avant de le rendre" in account
-        assert "passée en paiement comptant" in account
+        assert "Dite payée au comptoir : enregistrez le paiement reçu" in account
+        assert f"Le client doit 3{NARROW_NBSP}000" in account
+        assert "1 vente dite payée au comptoir" in text(m.get("/client-accounts"))
         form = m.get(f"/client-accounts/{kappa}/refunds/new").text
-        assert 'name="confirm_moved"' in form
+        assert f'<option value="{paid}"' not in form and 'name="confirm_moved"' not in form
+        pay = {**form_of(m, f"/client-accounts/{kappa}/payments/new"), "amount": "5000",
+               "method": "cash", "received_by": who}  # fmt: skip
+        assert m.post(f"/client-accounts/{kappa}/payments", data=pay).status_code == 200
         back = {
             **form_of(m, f"/client-accounts/{kappa}/refunds/new"),
-            "amount": "7000", "method": "cash", "reason": "vente payée en espèces", "sale": "",
+            "amount": "2000", "method": "cash", "reason": "trop payé", "sale": "",
         }  # fmt: skip
-        no = m.post(f"/client-accounts/{kappa}/refunds", data=back)
-        assert no.status_code == 409 and "en le confirmant" in text(no)
-        back["confirm_moved"] = "1"
         ok = m.post(f"/client-accounts/{kappa}/refunds", data=back, follow_redirects=False)
         assert ok.status_code == 303 and ok.headers["location"].endswith("fait=rembourse")
         account = m.get(f"/client-accounts/{kappa}").text
-        payment = re.search(r'href="(/client-accounts/\d+/payments/\d+/cancel)"', account)
-        assert payment is not None
-        cancel = text(m.get(payment.group(1)))
-        assert f"le client devra 7{NARROW_NBSP}000 MRU" in cancel
+        cancels = re.findall(r'href="(/client-accounts/\d+/payments/\d+/cancel)"', account)
+        cancel = text(m.get(cancels[0]))  # the newest payment first
+        assert f"le client devra 2{NARROW_NBSP}000 MRU" in cancel
 
 
-def test_a_sale_paid_at_the_counter_then_put_on_credit_is_answered_on_the_account(
-    env: Env,
-) -> None:
+def test_the_refund_form_and_the_approvals_show_the_price_history(env: Env) -> None:
     [sale, voided] = store(
         env,
         sale_data("Lambda Un", P1, pb="1000", payment_method="cash"),
@@ -276,34 +274,7 @@ def test_a_sale_paid_at_the_counter_then_put_on_credit_is_answered_on_the_accoun
     with accountant(env) as c:
         c.get("/clients")
         lam = client_named(env, "Lambda Un")
-        _edit(env, sale, sale_data("Lambda Un", P1, pb="1000"))  # now « Crédit »
-        listing = text(c.get("/client-accounts"))
-        assert "1 vente payée au comptoir à vérifier" in listing
-        page = c.get(f"/client-accounts/{lam}")
-        account = text(page)
-        assert "Ventes payées au comptoir à vérifier" in account
-        assert "payée au comptoir : à vérifier (provisoire)" in account
-        assert f"Le client doit 1{NARROW_NBSP}000" in account
-        seen = re.search(r'name="seen" value="([^"]+)"', page.text)
-        assert seen is not None
-        answer = {
-            "csrf_token": csrf_for(c, f"/client-accounts/{lam}"),
-            "request_key": hidden(page.text, "request_key"), "seen": seen.group(1),
-            "answer": "received",
-        }  # fmt: skip
-        path = f"/client-accounts/{lam}/sales/{sale}/counter-answer"
-        done = c.post(path, data=answer, follow_redirects=False)
-        assert done.status_code == 303 and done.headers["location"].endswith("fait=reponse")
-        account = text(c.get(f"/client-accounts/{lam}"))
-        assert "Compte soldé" in account and "l'argent a été reçu au comptoir" in account
-        stale = {
-            **answer,
-            "request_key": hidden(c.get(f"/client-accounts/{lam}").text, "request_key"),
-        }
-        stale["answer"] = "owed"
-        stale["seen"] = "credit:1:0:1"
-        refused = c.post(path, data=stale)
-        assert refused.status_code == 409 and "a changé" in text(refused)
+        _edit(env, sale, sale_data("Lambda Un", P1, pb="600", payment_method="cash"))
         with owner_session(env.db.owner_url) as s:
             rebind_tenant(s, env.seeded.agency_a)
             user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
@@ -314,5 +285,18 @@ def test_a_sale_paid_at_the_counter_then_put_on_credit_is_answered_on_the_accoun
         assert f"/client-accounts/{lam}/refunds/new?vente={voided}" in account
         form = c.get(f"/client-accounts/{lam}/refunds/new?vente={voided}")
         assert f'<option value="{voided}" selected>' in form.text
-    events = audit_events(env.db.owner_url, env.seeded.agency_a, "client_counter_answered")
-    assert len(events) == 1
+        shown = text(form)
+        assert "Historique des prix" in shown
+        assert f"P.B 1{NARROW_NBSP}000 MRU, Espèces" in shown and "P.B 600 MRU, Espèces" in shown
+        assert 'name="beyond_limit"' not in form.text  # the manager's alone
+        back = {
+            **form_of(c, f"/client-accounts/{lam}/refunds/new"),
+            "amount": "400", "method": "cash", "reason": "billet annulé", "sale": str(sale),
+        }  # fmt: skip
+        done = c.post(f"/client-accounts/{lam}/refunds", data=back, follow_redirects=False)
+        assert done.headers["location"].endswith("fait=attente")
+    with env.manager_a() as m:
+        assert 'name="beyond_limit"' in m.get(f"/client-accounts/{lam}/refunds/new").text
+        waiting = text(m.get("/client-accounts/waiting"))
+        assert "Historique des prix de la vente" in waiting
+        assert f"P.B 1{NARROW_NBSP}000 MRU, Espèces" in waiting

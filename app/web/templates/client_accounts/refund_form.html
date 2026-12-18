@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ _("Rembourser") }}{% endblock %}
+{% from "clients/_parts.html" import price_history %}
 {% block content %}
 <p><a class="card-link card-link-back" href="/client-accounts/{{ acc.client.id }}">{{ _("Retour au compte") }}</a></p>
 {% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
@@ -12,11 +13,13 @@
     <ul>{% for line in acc.totals.to_correct %}<li><a href="/sales/{{ line.item_id }}">{{ _("Vente du %(day)s", day=line.day | date_fr) }}</a></li>{% endfor %}</ul>
   </div>
   {% endif %}
-  {% if acc.moved_credit %}
-  <div class="error-box" role="note">
-    <p>{{ _("%(amount)s MRU de ce crédit viennent d'une vente à crédit déjà payée qui n'est plus à crédit. Vérifiez que cet argent est vraiment à rendre (il a pu être rendu au comptoir, ou le partenaire paie la vente) :", amount=acc.moved_credit | money_fr) }}</p>
-    <ul>{% for m in acc.moved %}<li><a href="/sales/{{ m.sale_id }}">{{ m.label }}</a> : {{ _("%(amount)s MRU payés dessus", amount=m.amount | money_fr) }}</li>{% endfor %}</ul>
-    {% if not manager %}<p>{{ _("Seul le gérant peut rendre ce crédit.") }}</p>{% endif %}
+  {% if acc.counter_sales %}
+  <div class="card" role="note" aria-labelledby="history-title">
+    <h3 class="card-title" id="history-title">{{ _("Historique des prix des ventes payées au comptoir") }}</h3>
+    <p class="help">{{ _("Vérifiez qu'un prix plus haut n'était pas une faute de frappe corrigée ensuite : l'argent rendu doit avoir vraiment été reçu.") }}</p>
+    <ul class="list-plain">
+    {% for sale in acc.counter_sales %}<li><a href="/sales/{{ sale.sale_id }}">{{ _("Vente du %(day)s", day=sale.day | date_fr) }}</a>{% if sale.voided %} ({{ _("annulée") }}){% endif %}{{ price_history(sale.history, payments) }}</li>{% endfor %}
+    </ul>
   </div>
   {% endif %}
   <form class="form" method="post" action="/client-accounts/{{ acc.client.id }}/refunds">
@@ -28,7 +31,7 @@
         <option value="">{{ _("Le crédit du compte") }}</option>
         {% for sale in acc.counter_sales %}<option value="{{ sale.sale_id }}"{% if form.sale == sale.sale_id | string %} selected{% endif %}>{% if sale.voided %}{{ _("Vente annulée du %(day)s, payée au comptoir (peut encore être rendu : %(room)s)", day=sale.day | date_fr, room=acc.counter_room(sale) | money_fr) }}{% else %}{{ _("Vente payée au comptoir du %(day)s (P.B %(pb)s, peut encore être rendu : %(room)s)", day=sale.day | date_fr, pb=sale.pb | money_fr, room=acc.counter_room(sale) | money_fr) }}{% endif %}</option>{% endfor %}
       </select>
-      <p class="help">{{ _("Pour une vente payée au comptoir, on rend au plus le plus haut P.B payé au comptoir moins le P.B actuel : corrigez d'abord le P.B de la vente (billets annulés), puis rendez la différence. Une vente annulée, ou dont tous les billets sont annulés, ne garde rien : tout ce qu'elle a reçu au comptoir peut être rendu. L'argent rendu ne change pas le solde.") }}</p>
+      <p class="help">{{ _("Pour une vente payée au comptoir, on rend au plus son plus haut P.B moins son P.B actuel : corrigez d'abord le P.B de la vente (billets annulés), puis rendez la différence. Une vente annulée, ou dont tous les billets sont annulés, ne garde rien. L'argent rendu ne change pas le solde. Une vente qui a été à crédit n'est pas dans cette liste : rendez le crédit du compte.") }}</p>
     </div>
     <div class="field">
       <label for="amount">{{ _("Montant (MRU)") }}</label>
@@ -52,8 +55,9 @@
       <label for="reason">{{ _("Motif") }}</label>
       <textarea id="reason" name="reason" required minlength="5" maxlength="500">{{ form.reason or '' }}</textarea>
     </div>
-    {% if acc.moved_credit and manager %}
-    <div class="field-check"><input id="confirm_moved" name="confirm_moved" type="checkbox" value="1"{% if form.confirm_moved == "1" %} checked{% endif %}><label for="confirm_moved">{{ _("J'ai vérifié : ce crédit est vraiment à rendre au client") }}</label></div>
+    {% if manager and acc.counter_sales %}
+    <div class="field-check"><input id="beyond_limit" name="beyond_limit" type="checkbox" value="1"{% if form.beyond_limit == "1" %} checked{% endif %} aria-describedby="beyond-help"><label for="beyond_limit">{{ _("Je confirme rendre plus que la limite pour cette vente : son prix a baissé, remonté puis baissé de nouveau, et le client a bien payé chaque hausse") }}</label></div>
+    <p class="help" id="beyond-help">{{ _("Seulement pour une vente payée au comptoir, au plus la somme de ses hausses de prix. Expliquez-le dans le motif.") }}</p>
     {% endif %}
     <button class="btn btn-primary" type="submit">{{ _("Enregistrer le remboursement") }}</button>
   </form>

@@ -4,7 +4,7 @@ Revision ID: 0022
 Revises: 0021
 Create Date: 2026-12-18 12:00:00.000000
 
-EXPAND-ONLY: six new tables, nothing existing is touched, so the previous release keeps working
+EXPAND-ONLY: five new tables, nothing existing is touched, so the previous release keeps working
 on this database (it never reads them).
 
 * ``client_payments``: append-only. ``seq`` is one running number per agency and ``number``
@@ -18,12 +18,9 @@ on this database (it never reads them).
 * ``client_payment_cancellations``: append-only; a payment recorded by mistake, with a reason.
 * ``client_account_decisions``: append-only; the manager's one decision on a refund or a
   cancellation (exactly one of the two, unique per item).
-* ``client_counter_answers``: append-only; a person's answer on a sale whose counter history
-  contradicts itself (« the cash was received » or « it is owed »), with the figures it was
-  given on. The last one on a sale replaces the earlier ones. Not a payment: no number.
 
-``confirmed_moved`` (on a refund, and on the decision that approves one): the manager confirmed
-giving back a credit that came from a paid credit sale that moved, so it stops asking again.
+``beyond_limit`` (on a refund at the counter): the manager confirmed going beyond the sale's
+counter limit, up to the sum of its price rises.
 
 No row of these tables is ever deleted, and the append-only ones are never updated: triggers on
 both databases (plpgsql functions pin their ``search_path``), on top of the missing UPDATE and
@@ -33,7 +30,7 @@ Postgres: ENABLE and FORCE ROW LEVEL SECURITY; ``tenant_read`` and ``tenant_inse
 table, ``tenant_update`` on ``client_payment_choices`` only (to withdraw one). When APP_DB_ROLE
 names an existing role, the privileges of ``db_roles.GRANTS`` on these tables only are granted.
 
-THE DOWNGRADE IRREVERSIBLY DESTROYS every payment, refund, cancellation and answer recorded;
+THE DOWNGRADE IRREVERSIBLY DESTROYS every payment, refund and cancellation recorded;
 take a backup first. Sales and clients are not touched.
 """
 
@@ -63,16 +60,13 @@ CHOICES = "client_payment_choices"
 REFUNDS = "client_refunds"
 CANCELLATIONS = "client_payment_cancellations"
 DECISIONS = "client_account_decisions"
-ANSWERS = "client_counter_answers"
-TABLES = (PAYMENTS, CHOICES, REFUNDS, CANCELLATIONS, DECISIONS, ANSWERS)
-APPEND_ONLY = (PAYMENTS, REFUNDS, CANCELLATIONS, DECISIONS, ANSWERS)
+TABLES = (PAYMENTS, CHOICES, REFUNDS, CANCELLATIONS, DECISIONS)
+APPEND_ONLY = (PAYMENTS, REFUNDS, CANCELLATIONS, DECISIONS)
 UPDATABLE = (CHOICES,)
 # Frozen copies of app.models (tests/test_migration_0022.py compares them).
 METHODS = "'cash', 'bankily', 'masrvi', 'sedad', 'virement', 'cheque'"
 CHOICE_REASONS = "'undone', 'payment_cancelled'"
 DECISION_VALUES = "'approve', 'reject'"
-DOUBT_VALUES = "'credit', 'raised'"
-ANSWER_VALUES = "'received', 'owed'"
 MIN_REASON = 5
 DATE_FLOOR = "2020-01-01"
 INDEXES = {
@@ -81,13 +75,11 @@ INDEXES = {
     "ix_client_refunds_agency_client": (REFUNDS, ["agency_id", "client_id"]),
     "ix_client_refunds_agency_sale": (REFUNDS, ["agency_id", "sale_id"]),
     "ix_client_payment_cancellations_agency_payment": (CANCELLATIONS, ["agency_id", "payment_id"]),
-    "ix_client_counter_answers_agency_sale": (ANSWERS, ["agency_id", "sale_id"]),
 }
 KEYED = {
     "ix_client_payments_request_key": PAYMENTS,
     "ix_client_refunds_request_key": REFUNDS,
     "ix_client_payment_cancellations_request_key": CANCELLATIONS,
-    "ix_client_counter_answers_request_key": ANSWERS,
 }
 CHOICE_FIXED = ("id", "agency_id", "payment_id", "sale_id", "created_at")
 CHOICE_MESSAGE = "a ticked sale is only ever withdrawn, once"
@@ -285,13 +277,14 @@ def _create_refunds() -> None:
         sa.Column("sale_id", BIGINT_ID, nullable=True),
         sa.Column("at_counter", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("needs_approval", sa.Boolean(), nullable=False),
-        sa.Column("confirmed_moved", sa.Boolean(), server_default=sa.false(), nullable=False),
+        sa.Column("beyond_limit", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("created_by_user_id", BIGINT_ID, nullable=False),
         sa.Column("request_key", sa.String(length=64), nullable=True),
         _stamp("created_at"),
         *_money_checks(t, "refunded_on"),
         _check(t, "reason_length", f"length(trim(reason)) >= {MIN_REASON}"),
         _check(t, "counter_names_a_sale", "NOT at_counter OR sale_id IS NOT NULL"),
+        _check(t, "beyond_limit_at_counter", "NOT beyond_limit OR at_counter"),
         _key_check(t),
         _agency_fk(t),
         _fk("fk_client_refunds_agency_client", "client_id", "clients"),
@@ -337,7 +330,6 @@ def _create_decisions() -> None:
         sa.Column("decision", sa.String(length=8), nullable=False),
         sa.Column("decided_by_user_id", BIGINT_ID, nullable=False),
         sa.Column("note", sa.Text(), nullable=True),
-        sa.Column("confirmed_moved", sa.Boolean(), server_default=sa.false(), nullable=False),
         _stamp("created_at"),
         _check(t, "one_item", "(refund_id IS NULL) <> (cancellation_id IS NULL)"),
         _check(t, "decision", f"decision IN ({DECISION_VALUES})"),
@@ -355,43 +347,12 @@ def _create_decisions() -> None:
     )
 
 
-def _create_answers() -> None:
-    t = ANSWERS
-    op.create_table(
-        t,
-        sa.Column("id", BIGINT_ID, nullable=False),
-        sa.Column("agency_id", sa.Integer(), nullable=False),
-        sa.Column("client_id", BIGINT_ID, nullable=False),
-        sa.Column("sale_id", BIGINT_ID, nullable=False),
-        sa.Column("version_no", sa.Integer(), nullable=False),
-        sa.Column("doubt", sa.String(length=8), nullable=False),
-        sa.Column("answer", sa.String(length=8), nullable=False),
-        sa.Column("received", sa.Numeric(14, 2), nullable=False),
-        sa.Column("given_back", sa.Numeric(14, 2), nullable=False),
-        sa.Column("pb", sa.Numeric(14, 2), nullable=False),
-        sa.Column("answered_by_user_id", BIGINT_ID, nullable=False),
-        sa.Column("request_key", sa.String(length=64), nullable=True),
-        _stamp("created_at"),
-        _check(t, "doubt", f"doubt IN ({DOUBT_VALUES})"),
-        _check(t, "answer", f"answer IN ({ANSWER_VALUES})"),
-        _check(t, "version_positive", "version_no >= 1"),
-        _check(t, "amounts_not_negative", "received >= 0 AND given_back >= 0 AND pb >= 0"),
-        _key_check(t),
-        _agency_fk(t),
-        _fk("fk_client_counter_answers_agency_client", "client_id", "clients"),
-        _fk("fk_client_counter_answers_agency_sale", "sale_id", "sale_clients", "sale_id"),
-        _fk("fk_client_counter_answers_agency_answered_by", "answered_by_user_id", "users"),
-        sa.PrimaryKeyConstraint("id", name=op.f("pk_client_counter_answers")),
-    )
-
-
 def _create_tables() -> None:
     _create_payments()
     _create_choices()
     _create_refunds()
     _create_cancellations()
     _create_decisions()
-    _create_answers()
     for name, (table, columns) in INDEXES.items():
         op.create_index(name, table, columns)
     keyed = sa.column("request_key").is_not(None)

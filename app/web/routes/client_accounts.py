@@ -1,7 +1,6 @@
 """The client account pages (phase G, slice G2): « Comptes clients », « Dettes sans nom », one
 client's account, « Enregistrer un paiement », « Rembourser », « Annuler ce paiement »,
-« Retirer ce choix », « À approuver », and the answer on a sale paid at the counter whose
-history contradicts itself (« Ventes payées au comptoir à vérifier »).
+« Retirer ce choix » and « À approuver ».
 
 They sit beside G1's « Clients » pages (same menu entry, links both ways): a client's own page
 keeps its sales and its names; its account says what it owes. Manager and accountant only
@@ -62,7 +61,6 @@ DONE = {
     "annule": "Paiement annulé.",
     "retire": "Choix retiré : le paiement va maintenant aux ventes impayées les plus anciennes.",
     "decide": "Décision enregistrée.",
-    "reponse": "Réponse enregistrée : le compte en tient compte.",
 }
 Done = Annotated[str | None, Query(alias="fait", max_length=16)]
 
@@ -177,6 +175,7 @@ def _waiting_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         items=items,
         names=ca.user_names(db, auth.user.agency_id, {i.created_by_user_id for i in items}),
+        payments=sale_forms.PAYMENT_NAME,
         can_decide=permissions.can_approve_client_correction(auth.user),
         me=auth.user.id,
         key=new_key(),
@@ -204,8 +203,7 @@ def decide(
             db, auth.user, decision=_text(posted, "decision"),
             refund_id=item_id if kind == "refunds" else None,
             cancellation_id=item_id if kind == "cancellations" else None,
-            note=_text(posted, "note"), confirm_moved=_text(posted, "confirm_moved") == "1",
-            now=clock(), ip=client_ip(request),
+            note=_text(posted, "note"), now=clock(), ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -234,7 +232,6 @@ def _account_page(
     ids = {p.row.received_by_user_id for p in acc.payments}
     ids |= {c.row.created_by_user_id for p in acc.payments for c in p.cancellations}
     ids |= {r.row.created_by_user_id for r in acc.refunds}
-    ids |= {s.answer.answered_by_user_id for s, _d in acc.counter_doubts if s.answer is not None}
     return page(
         "client_accounts/account.html",
         status_code=status_code,
@@ -283,6 +280,7 @@ def _form_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         acc=acc,
         methods=[(m, ca.METHOD_LABELS[m]) for m in PARTNER_PAYMENT_METHODS],
+        payments=sale_forms.PAYMENT_NAME,
         receivers=ca.receivers(db, auth.user.agency_id),
         form=form or {"request_key": new_key(), "received_by": str(auth.user.id)},
         chosen=chosen or set(),
@@ -355,14 +353,14 @@ def refund_add(
     _write(db, request, auth, clock)
     fields = (
         "amount", "method", "refunded_on", "reference", "reason", "sale", "request_key",
-        "confirm_moved",
+        "beyond_limit",
     )  # fmt: skip
     form = {name: _text(posted, name) for name in fields}
     try:
         written = ca.request_refund(
             db, auth.user, client_id, amount=form["amount"], method=form["method"],
             refunded_on=form["refunded_on"], reference=form["reference"], reason=form["reason"],
-            sale_id=parse_db_id(form["sale"]), confirm_moved=form["confirm_moved"] == "1",
+            sale_id=parse_db_id(form["sale"]), beyond_limit=form["beyond_limit"] == "1",
             request_key=form["request_key"], now=clock(), ip=client_ip(request),
         )  # fmt: skip
         db.commit()
@@ -478,32 +476,3 @@ def withdraw(
         status, message = _status(db, exc)
         return _account_page(db, auth, clock, client_id, error=message, status_code=status)
     return _go(client_id, "retire")
-
-
-@router.post("/{client_id}/sales/{sale_id}/counter-answer")
-def counter_answer(
-    client_id: ClientId,
-    sale_id: DbId,
-    request: Request,
-    db: Db,
-    clock: Now,
-    auth: Auth,
-    posted: Posted,
-) -> Response:
-    """« L'argent a été reçu » / « Rien n'a été reçu » on a sale whose counter history
-    contradicts itself: counts at once, recorded and audited; a later answer replaces it."""
-    _write(db, request, auth, clock)
-    acc = _account_or_404(db, auth, client_id)
-    if isinstance(acc, Response):
-        return acc
-    try:
-        written = ca.answer_counter(
-            db, auth.user, client_id, sale_id, answer=_text(posted, "answer"),
-            seen=_text(posted, "seen"), request_key=_text(posted, "request_key"), now=clock(),
-            ip=client_ip(request),
-        )  # fmt: skip
-        db.commit()
-    except (ClientAccountError, DBAPIError) as exc:
-        status, message = _status(db, exc)
-        return _account_page(db, auth, clock, client_id, error=message, status_code=status)
-    return _go(client_id, "reponse" if written.created else "deja")

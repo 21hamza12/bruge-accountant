@@ -1,36 +1,31 @@
 """The arithmetic of a client's account (phase G, slice G2): pure, no database.
 
-Hand-checked examples first, then properties over random accounts: the parts always add up to
-the balance, nothing is paid twice, nothing is owed below zero, a credit and a debt never stand
-side by side, merging two accounts adds their balances, and the order the rows come in changes
-nothing."""
+Hand-checked examples first (the spread, the two kinds of sale, what may be given back), then
+properties: over random accounts the parts always add up to the balance, nothing is paid twice,
+nothing is owed below zero, a credit and a debt never stand side by side, merging two accounts
+adds their balances, the order the rows come in changes nothing; and over random histories of
+versions, payments, refunds and approvals, no more money is ever given back than the recorded
+payments plus what counter sales lost in price, and a credit sale is never paid by its method."""
 
 from __future__ import annotations
 
 import random
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 
 from app.client_ledger import (
-    ANSWER_OWED,
-    ANSWER_RECEIVED,
-    DOUBT_CREDIT,
-    DOUBT_RAISED,
     KIND_OPENING,
     KIND_REFUND,
     KIND_SALE,
     AccountTotals,
-    CounterAnswer,
-    CounterDoubt,
     OpeningItem,
     PaymentItem,
     RefundItem,
     SaleItem,
     compute_account,
-    counter_doubt,
     counter_room,
     refundable_credit,
 )
@@ -54,6 +49,16 @@ def pay(pid: int, n: int, amount: str, *chosen: int, counted: bool = True) -> Pa
 def line(acc: AccountTotals, sale_id: int) -> tuple[object, ...]:
     found = next(x for x in acc.lines if x.kind == KIND_SALE and x.item_id == sale_id)
     return found.price, found.at_sale + found.paid, found.remaining
+
+
+def versions(*steps: tuple[str, bool]) -> tuple[tuple[Decimal, bool], ...]:
+    return tuple((D(pb), on_credit) for pb, on_credit in steps)
+
+
+def history(sale_id: int, *steps: tuple[str, bool], **kw: object) -> SaleItem:
+    """A sale whose direct versions were ``steps`` (P.B, on « Crédit »), oldest first."""
+    *before, (pb, on_credit) = versions(*steps)
+    return SaleItem(sale_id, day(1), pb, on_credit, before=tuple(before), **kw)  # type: ignore[arg-type]
 
 
 # --- hand-checked examples --------------------------------------------------------------------
@@ -109,96 +114,79 @@ def test_a_refund_waiting_for_the_manager_counts_nothing() -> None:
     assert not any(x.kind == KIND_REFUND for x in acc.lines)
 
 
-def test_money_given_back_at_the_counter_for_a_sale_paid_there_moves_nothing() -> None:
+def test_money_given_back_at_the_counter_for_a_counter_sale_moves_nothing() -> None:
     """The cash was paid at the sale (10 000); the corrected P.B (7 000) says what is kept."""
-    corrected = (
-        SALES[0],
-        SALES[1],
-        SaleItem(C, day(3), D("7000"), False, counter_received=D(10000)),
-    )
+    corrected = (SALES[0], SALES[1], history(C, ("10000", False), ("7000", False)))
     refund = RefundItem(refund_id=1, day=day(4), amount=D("3000"), at_counter=True, sale_id=C)
     acc = compute_account(corrected, (), (refund,))
     assert acc.balance == D("15000.00")
     paid_at_counter = next(x for x in acc.lines if x.item_id == C)
-    assert paid_at_counter.refunded_at_counter == D("3000") and paid_at_counter.counter_excess == 0
+    assert paid_at_counter.refunded_at_counter == D("3000")
     assert acc.counter_refunds_total == D("3000.00")
+    assert [x.kind for x in acc.lines] == [KIND_SALE, KIND_SALE, KIND_SALE]  # never a debt
 
 
-def answered(item: SaleItem, said: str, given: str) -> SaleItem:
-    """``item`` with a person's answer on the doubt it shows once ``given`` went back."""
-    doubt = counter_doubt(item, D(given))
-    assert doubt is not None
-    return replace(
-        item, answer=CounterAnswer(said, doubt.kind, doubt.received, doubt.given, doubt.pb)
-    )
+def test_a_credit_sale_is_owed_whatever_its_method_now() -> None:
+    """Rule 2: once on « Crédit », a sale is paid only by recorded payments. Now « Espèces »,
+    it says it was paid at the counter: flagged, provisional, still owed."""
+    said = history(A, ("1000", True), ("1000", False))
+    acc = compute_account((said,), (), ())
+    found = acc.line(KIND_SALE, A)
+    assert found is not None and found.at_sale == 0 and found.remaining == D(1000)
+    assert found.said_paid and found.provisional and acc.balance == D("1000.00")
+    assert acc.said_paid == (found,)
+    paid = compute_account((said,), (pay(1, 2, "1000"),), ())  # a payment recorded: settled
+    assert paid.balance == 0 and paid.line(KIND_SALE, A).remaining == 0  # type: ignore[union-attr]
 
 
-def test_a_price_raised_after_cash_went_back_is_a_doubt_until_a_person_answers() -> None:
-    """3 000 went back once the P.B was 7 000; then the P.B is put back to 10 000, paid at the
-    counter. Either the client paid the 3 000 again (nothing owed) or not (3 000 owed): no
-    plain debt until a person says which."""
-    raised = SaleItem(C, day(3), D("10000"), False, counter_received=D(10000))
-    refund = RefundItem(refund_id=1, day=day(4), amount=D("3000"), at_counter=True, sale_id=C)
-    acc = compute_account((raised,), (), (refund,))
-    found = acc.line(KIND_SALE, C)
-    assert acc.balance == 0 and found is not None and found.provisional
-    assert found.counter_doubt == CounterDoubt(
-        DOUBT_RAISED, D(10000), D(3000), D(10000), D(3000), None
-    )
-    assert acc.doubts == (found,)
-    owed = compute_account((answered(raised, ANSWER_OWED, "3000"),), (), (refund,))
-    found = owed.line(KIND_SALE, C)
-    assert owed.balance == D("3000.00") and found is not None and not found.provisional
-    assert found.counter_excess == D("3000") and owed.doubts == ()
-    paid = compute_account((answered(raised, ANSWER_RECEIVED, "3000"),), (), (refund,))
-    assert paid.balance == 0 and not paid.lines[0].provisional
+def test_cash_typed_by_mistake_then_corrected_to_credit_is_a_plain_debt() -> None:
+    fixed = history(A, ("1000", False), ("1000", True))
+    acc = compute_account((fixed,), (), ())
+    found = acc.line(KIND_SALE, A)
+    assert acc.balance == D("1000.00") and found is not None
+    assert not found.provisional and not found.said_paid and found.at_sale == 0
 
 
-def test_a_sale_paid_at_the_counter_then_put_on_credit_is_a_doubt_until_a_person_answers() -> None:
-    """Review 2, A: 1 000 paid in cash, P.B corrected to 600 and 400 given back, then the sale
-    goes to « Crédit » at 800: 200 owed if the cash was real, 1 200 if not. Until a person
-    answers, what the sale says now (800), provisional, and the 400 is no debt."""
-    now_credit = SaleItem(C, day(3), D("800"), True, counter_received=D(1000))
-    refund = RefundItem(refund_id=1, day=day(4), amount=D("400"), at_counter=True, sale_id=C)
-    acc = compute_account((now_credit,), (), (refund,))
-    found = acc.line(KIND_SALE, C)
-    assert acc.balance == D("800.00") and found is not None and found.provisional
-    assert [x.kind for x in acc.lines] == [KIND_SALE]
-    assert found.counter_doubt == CounterDoubt(DOUBT_CREDIT, D(1000), D(400), D(800), D(400), None)
-    received = compute_account((answered(now_credit, ANSWER_RECEIVED, "400"),), (), (refund,))
-    found = received.line(KIND_SALE, C)
-    assert received.balance == D("200.00") and found is not None and not found.provisional
-    assert found.at_sale == D(600)
-    nothing = compute_account((answered(now_credit, ANSWER_OWED, "400"),), (), (refund,))
-    assert nothing.balance == D("1200.00") and [x.kind for x in nothing.lines] == [
-        KIND_SALE, KIND_REFUND,
-    ]  # fmt: skip
-    # the answer covers the figures it was given on: another P.B, the doubt is back
-    stale = replace(answered(now_credit, ANSWER_OWED, "400"), pb=D(900))
-    again = compute_account((stale,), (), (refund,))
-    assert again.balance == D("900.00") and again.lines[0].provisional
+def test_the_highest_price_and_the_price_rises() -> None:
+    down_up_down = history(C, ("1000", False), ("600", False), ("1000", False), ("600", False))
+    assert (down_up_down.highest, down_up_down.rises, down_up_down.keeps) == (
+        D(1000), D(1400), D(600),
+    )  # fmt: skip
+    assert history(C, ("500", False), ("800", False), ("700", False)).rises == D(800)
 
 
 def test_what_may_be_given_back_at_the_counter() -> None:
-    cash = SaleItem(C, day(3), D("7000"), False, counter_received=D(7000))
-    assert counter_room(cash, D(0)) == 0  # nothing is no longer due: correct the P.B first
-    corrected = SaleItem(C, day(3), D("3000"), False, counter_received=D(7000))
+    cash = history(C, ("7000", False))
+    assert counter_room(cash, D(0)) == 0  # it keeps all: correct the P.B first
+    corrected = history(C, ("7000", False), ("3000", False))
     assert counter_room(corrected, D(0)) == D(4000)
     assert counter_room(corrected, D(4000)) == 0  # counted and waiting together
-    on_credit = SaleItem(C, day(3), D("7000"), True, counter_received=D(7000))
-    assert counter_room(on_credit, D(0)) == 0  # nobody said yet the cash was received
-    paid_more = SaleItem(C, day(3), D("800"), True, counter_received=D(1000))
-    assert counter_room(answered(paid_more, ANSWER_RECEIVED, "0"), D(0)) == D(200)
-    assert counter_room(answered(paid_more, ANSWER_OWED, "0"), D(0)) == 0
-    # its price waits with a live ticket left: it keeps at most its current P.B
-    waits = SaleItem(C, day(3), D("3000"), False, to_correct=True, counter_received=D(7000))
+    # its price waits with a live ticket left: it keeps its current P.B
+    waits = replace(corrected, to_correct=True)
     assert counter_room(waits, D(0)) == D(4000)
     # every ticket cancelled, or the sale voided: it keeps nothing
-    cancelled = replace(waits, all_cancelled=True)
-    assert counter_room(cancelled, D(0)) == D(7000) and counter_room(cancelled, D(7000)) == 0
-    voided = replace(cash, voided=True)
-    assert counter_room(voided, D(2000)) == D(5000)
-    assert counter_room(replace(on_credit, voided=True), D(0)) == 0  # it said « Crédit »
+    assert counter_room(replace(cash, to_correct=True, all_cancelled=True), D(0)) == D(7000)
+    assert counter_room(replace(cash, voided=True), D(2000)) == D(5000)
+    # a credit sale, whatever its method now: nothing at the counter, even for the manager
+    for credit in (
+        history(C, ("7000", True)),
+        history(C, ("7000", False), ("3000", True)),
+        history(C, ("7000", True), ("3000", False)),
+        replace(history(C, ("7000", True), ("7000", False)), voided=True),
+    ):
+        assert counter_room(credit, D(0)) == 0 == counter_room(credit, D(0), beyond=True)
+
+
+def test_the_manager_may_go_beyond_the_limit_up_to_the_price_rises_only() -> None:
+    """1 000 cash, 600 (400 back), 1 000 again (the client paid 400 more), 600 again: 400 is
+    really due back, beyond the highest P.B rule; never more than the rises allow."""
+    sale_ = history(C, ("1000", False), ("600", False), ("1000", False), ("600", False))
+    assert counter_room(sale_, D(400)) == 0
+    assert counter_room(sale_, D(400), beyond=True) == D(400)
+    assert counter_room(sale_, D(800), beyond=True) == 0
+    typo = history(C, ("10000", False), ("1000", False))  # a typed-then-corrected price
+    assert counter_room(typo, D(0)) == D(9000) == counter_room(typo, D(0), beyond=True)
+    assert counter_room(typo, D(9000), beyond=True) == 0  # it can go back only once
 
 
 def test_a_price_waiting_holds_only_the_credit_its_pb_could_take() -> None:
@@ -213,6 +201,9 @@ def test_a_price_waiting_holds_only_the_credit_its_pb_could_take() -> None:
     assert refundable_credit(free, D(0)) == D(10000)
     assert refundable_credit(free, D(4000)) == D(6000)
     assert refundable_credit(free, D(12000)) == 0
+    # a counter sale waiting for its price takes no money: it holds nothing
+    cash = compute_account((sale(A, 1, "30000", credit=False, fix=True),), (pay(1, 2, "500"),), ())
+    assert cash.held_for_prices == 0 and refundable_credit(cash, D(0)) == D(500)
 
 
 def test_a_waiting_sale_is_marked_provisional() -> None:
@@ -285,7 +276,7 @@ def test_a_wrong_amount_or_a_repeated_row_raises(bad: object) -> None:
         bad()  # type: ignore[operator]
 
 
-# --- properties ------------------------------------------------------------------------------
+# --- properties over random accounts ---------------------------------------------------------
 
 
 def _amount(rng: random.Random, cents: bool) -> Decimal:
@@ -304,11 +295,13 @@ def _random_account(
             sale_id=start + i,
             day=day(rng.randint(1, 28)),
             pb=_amount(rng, cents),
-            on_credit=rng.random() < 0.7,
+            on_credit=rng.random() < 0.6,
             to_correct=rng.random() < 0.1,
-            counter_received=_amount(rng, cents) if rng.random() < 0.4 else D(0),
             provisional=rng.random() < 0.2,
             all_cancelled=rng.random() < 0.05,
+            before=tuple(
+                (_amount(rng, cents), rng.random() < 0.3) for _ in range(rng.randint(0, 3))
+            ),
         )
         for i in range(rng.randint(0, 12))
     ]
@@ -334,19 +327,6 @@ def _random_account(
         )
         for i in range(rng.randint(0, 3))
     ]
-    given: dict[int, Decimal] = {}
-    for r in refunds:
-        if r.counted and r.at_counter and r.sale_id is not None:
-            given[r.sale_id] = given.get(r.sale_id, D(0)) + r.amount
-    for i, s in enumerate(sales):
-        doubt = counter_doubt(s, given.get(s.sale_id, D(0)))
-        if doubt is not None and rng.random() < 0.5:
-            said = rng.choice([ANSWER_RECEIVED, ANSWER_OWED])
-            stale = rng.random() < 0.2  # an answer given on other figures counts nothing
-            pb = doubt.pb + 1 if stale else doubt.pb
-            sales[i] = replace(
-                s, answer=CounterAnswer(said, doubt.kind, doubt.received, doubt.given, pb)
-            )
     openings = (
         [OpeningItem(opening_id=start, day=day(1), amount=_amount(rng, cents))]
         if rng.random() < 0.2
@@ -384,10 +364,24 @@ def _check(acc: AccountTotals, payments: list[PaymentItem]) -> None:
     # a credit and a debt never stand side by side
     assert acc.credit == 0 or acc.remaining_total == 0
     assert acc.credit >= 0
+    assert 0 <= acc.held_for_prices <= acc.credit
     unpaid = [x.day for x in acc.lines if x.remaining > 0]
     assert acc.oldest_unpaid == (min(unpaid) if unpaid else None)
     for value in (acc.balance, acc.credit, acc.remaining_total):
         assert value == value.quantize(D("0.01"))
+
+
+def _check_kinds(acc: AccountTotals, sales: list[SaleItem]) -> None:
+    """A credit sale is never paid by its method; a counter sale is paid in full at the sale."""
+    for s in sales:
+        found = acc.line(KIND_SALE, s.sale_id)
+        assert found is not None
+        if s.credit_sale:
+            assert found.at_sale == 0
+            assert found.said_paid == (not s.on_credit)
+            assert found.provisional or not found.said_paid  # kept out of reminders
+        elif s.counted:
+            assert found.at_sale == found.price and found.remaining == 0 and not found.said_paid
 
 
 @pytest.mark.parametrize("seed", range(400))
@@ -396,6 +390,7 @@ def test_property_the_parts_always_add_up(seed: int) -> None:
     sales, payments, refunds, openings = _random_account(rng)
     acc = compute_account(sales, payments, refunds, openings=openings)
     _check(acc, payments)
+    _check_kinds(acc, sales)
     # the order rows come in changes nothing
     for items in (sales, payments, refunds):
         rng.shuffle(items)
@@ -430,104 +425,12 @@ def test_property_a_choice_changes_where_money_goes_never_how_much(seed: int) ->
 
 
 @pytest.mark.parametrize("seed", range(300))
-def test_property_given_back_at_the_counter_never_exceeds_what_was_received(seed: int) -> None:
-    """A sale goes through random versions (P.B, « Crédit » or not, a cancelled ticket or every
-    ticket cancelled, voided at the end or not, a person's answer or not); after each, a refund
-    at the counter of a random amount is asked and accepted only within ``counter_room`` (what
-    is counted and what waits together). At every step what was given back never exceeds what
-    the sale said was received at the counter, and the account never turns it into a debt
-    without a person's answer."""
-    rng = random.Random(30_000 + seed)  # noqa: S311 - test data, not security
-    highest = D(0)
-    given = D(0)
-    item = SaleItem(A, day(1), D(0), True)
-    for _ in range(rng.randint(1, 8)):
-        pb = _amount(rng, rng.random() < 0.3)
-        on_credit = rng.random() < 0.4
-        if not on_credit:
-            highest = max(highest, pb)
-        fix = rng.random() < 0.15
-        item = SaleItem(
-            A, day(1), pb, on_credit, to_correct=fix, counter_received=highest,
-            all_cancelled=fix and rng.random() < 0.5,
-        )  # fmt: skip
-        if rng.random() < 0.3 and counter_doubt(item, given) is not None:
-            item = answered(item, rng.choice([ANSWER_RECEIVED, ANSWER_OWED]), str(given))
-        asked = _amount(rng, False)
-        if asked <= counter_room(item, given):
-            given += asked
-        assert given <= highest  # never more than was received at the counter
-    if rng.random() < 0.2:
-        item = replace(item, voided=True)
-        asked = _amount(rng, False)
-        if asked <= counter_room(item, given):
-            given += asked
-        assert given <= highest
-        return
-    refund = RefundItem(1, day(2), given, at_counter=True, sale_id=A) if given else None
-    acc = compute_account((item,), (), (refund,) if refund else ())
-    found = acc.line(KIND_SALE, A)
-    assert found is not None
-    doubt = found.counter_doubt
-    if not item.counted:
-        assert found.at_sale == 0 and acc.balance == 0
-        return
-    if doubt is not None and doubt.answer is None:
-        # the sale's history contradicts itself: provisional, and what went back is no debt
-        assert found.provisional and found.counter_excess == 0
-        assert acc.balance == (item.pb if item.on_credit else 0)
-    elif doubt is not None and doubt.answer == ANSWER_OWED:
-        assert not found.provisional and found.counter_excess == doubt.excess
-        assert acc.balance == (item.pb + given if item.on_credit else doubt.excess)
-    elif doubt is not None:  # received: it counts as paid on that sale, less what went back
-        assert not found.provisional and found.counter_excess == 0
-        expected = max(D(0), item.pb - (highest - given)) if item.on_credit else D(0)
-        assert acc.balance == expected
-    else:  # no doubt: paid at the counter in full, or on credit and never paid there
-        assert not found.provisional and found.counter_excess == 0
-        assert acc.balance == (item.pb if item.on_credit else 0)
-
-
-@pytest.mark.parametrize("seed", range(300))
-def test_property_no_line_is_a_plain_debt_when_its_sale_may_have_been_paid(seed: int) -> None:
-    """Over random accounts: a line whose sale's counter history contradicts itself is
-    provisional until a person answers, and money given back at the counter is only ever
-    owed once a person answered that it is."""
-    rng = random.Random(50_000 + seed)  # noqa: S311 - test data, not security
-    sales, payments, refunds, openings = _random_account(rng)
-    acc = compute_account(sales, payments, refunds, openings=openings)
-    _check(acc, payments)
-    by_id = {s.sale_id: s for s in sales}
-    for x in acc.lines:
-        if x.kind == KIND_SALE and x.counter_doubt is not None and x.counter_doubt.answer is None:
-            assert x.provisional and x.counter_excess == 0
-        if x.kind == KIND_SALE and x.counter_excess > 0:
-            assert x.counter_doubt is not None and x.counter_doubt.answer == ANSWER_OWED
-    owed_back = {r.sale_id for r in refunds if r.at_counter and r.counted}
-    counter_lines = [
-        x for x in acc.lines
-        if x.kind == KIND_REFUND
-        and next(r for r in refunds if r.refund_id == x.item_id).at_counter
-    ]  # fmt: skip
-    for x in counter_lines:
-        refund = next(r for r in refunds if r.refund_id == x.item_id)
-        assert refund.sale_id in owed_back
-        line = acc.line(KIND_SALE, refund.sale_id or 0)
-        assert line is not None and line.counter_doubt is not None
-        assert line.counter_doubt.answer == ANSWER_OWED and by_id[refund.sale_id or 0].on_credit
-
-
-@pytest.mark.parametrize("seed", range(300))
 def test_property_a_price_waiting_holds_only_what_its_pb_could_take(seed: int) -> None:
     rng = random.Random(40_000 + seed)  # noqa: S311 - test data, not security
     sales, payments, refunds, openings = _random_account(rng)
     acc = compute_account(sales, payments, refunds, openings=openings)
-    waiting = _amount(rng, False) if rng.random() < 0.5 else D(0)
-    free = refundable_credit(acc, waiting)
-    assert 0 <= free <= acc.credit and 0 <= acc.held_for_prices <= acc.credit
-    assert free == max(D(0), acc.credit - acc.held_for_prices - waiting)
-    if not any(s.to_correct for s in sales):
-        assert acc.held_for_prices == 0
+    waits = sum((s.pb for s in sales if s.credit_sale and not s.counted), D(0))
+    assert acc.held_for_prices == min(acc.credit, waits)
     # whatever price each sale waiting is corrected to (at most its P.B), the credit left is
     # never less than what may be given back now
     fixed = [
@@ -537,4 +440,169 @@ def test_property_a_price_waiting_holds_only_what_its_pb_could_take(seed: int) -
         for s in sales
     ]
     after = compute_account(fixed, payments, refunds, openings=openings)
-    assert after.credit >= acc.credit - acc.held_for_prices
+    assert after.credit >= refundable_credit(acc, D(0))
+
+
+# --- properties over random histories ---------------------------------------------------------
+
+PENDING, COUNTED, REJECTED = "pending", "counted", "rejected"
+PRICES = [D(p) for p in ("0", "100", "300", "400", "600", "1000", "2500", "999.99")]
+
+
+@dataclass
+class _Sale:
+    sale_id: int
+    versions: list[tuple[Decimal, bool]]
+    to_correct: bool = False
+    all_cancelled: bool = False
+    voided: bool = False
+    lost: Decimal = D(0)  # the most it ever lost in price while a counter sale
+
+    def item(self) -> SaleItem:
+        *before, (pb, on_credit) = self.versions
+        return SaleItem(
+            self.sale_id, day(1), pb, on_credit, to_correct=self.to_correct,
+            all_cancelled=self.all_cancelled, voided=self.voided, before=tuple(before),
+        )  # fmt: skip
+
+
+@dataclass
+class _Refund:
+    refund_id: int
+    amount: Decimal
+    sale_id: int | None
+    state: str
+
+
+@dataclass
+class _World:
+    rng: random.Random
+    sales: dict[int, _Sale] = field(default_factory=dict)
+    payments: list[PaymentItem] = field(default_factory=list)
+    refunds: list[_Refund] = field(default_factory=list)
+    recorded: Decimal = D(0)  # every payment ever recorded, cancelled ones included
+
+    def items(self) -> list[SaleItem]:
+        return [s.item() for s in self.sales.values() if not s.voided]
+
+    def totals(self) -> AccountTotals:
+        refunds = [
+            RefundItem(r.refund_id, day(2), r.amount, r.state == COUNTED, r.sale_id is not None,
+                       r.sale_id)
+            for r in self.refunds
+        ]  # fmt: skip
+        return compute_account(self.items(), self.payments, refunds)
+
+    def given(self, sale_id: int, besides: int | None = None) -> Decimal:
+        return sum(
+            (
+                r.amount
+                for r in self.refunds
+                if r.sale_id == sale_id and r.state != REJECTED and r.refund_id != besides
+            ),
+            D(0),
+        )
+
+    def waiting(self, besides: int | None = None) -> Decimal:
+        return sum(
+            (
+                r.amount
+                for r in self.refunds
+                if r.sale_id is None and r.state == PENDING and r.refund_id != besides
+            ),
+            D(0),
+        )
+
+    def note_losses(self) -> None:
+        for s in self.sales.values():
+            item = s.item()
+            if not item.credit_sale:
+                s.lost = max(s.lost, item.rises - item.keeps)
+
+    def allowed(self, r: _Refund, *, beyond: bool, besides: int | None = None) -> bool:
+        if r.sale_id is not None:
+            item = self.sales[r.sale_id].item()
+            return r.amount <= counter_room(item, self.given(r.sale_id, besides), beyond=beyond)
+        return r.amount <= refundable_credit(self.totals(), self.waiting(besides))
+
+    def counted(self, r: _Refund) -> None:
+        """What must hold the moment money leaves."""
+        if r.sale_id is None:  # all of it was the client's: no refund line left unpaid
+            assert self.totals().remaining_total == 0
+            return
+        s = self.sales[r.sale_id]
+        assert not s.item().credit_sale
+        assert self.given(r.sale_id) <= s.lost
+
+
+def _step(w: _World, n: int) -> None:
+    rng = w.rng
+    live = [s for s in w.sales.values() if not s.voided]
+    what = rng.random()
+    if what < 0.15 or not w.sales:
+        w.sales[n] = _Sale(n, [(rng.choice(PRICES), rng.random() < 0.4)])
+    elif what < 0.40 and live:
+        s = rng.choice(live)
+        on_credit = s.versions[-1][1] if rng.random() < 0.8 else not s.versions[-1][1]
+        s.versions.append((rng.choice(PRICES), on_credit))
+    elif what < 0.45 and live:
+        s = rng.choice(live)
+        s.to_correct = not s.to_correct
+        s.all_cancelled = s.to_correct and rng.random() < 0.5
+    elif what < 0.50 and live:
+        rng.choice(live).voided = True
+    elif what < 0.62:
+        amount = rng.choice(PRICES[1:])
+        chosen = (rng.choice(live).sale_id,) if live and rng.random() < 0.3 else ()
+        w.payments.append(PaymentItem(n, day(rng.randint(1, 3)), amount, chosen))
+        w.recorded += amount
+    elif what < 0.65 and w.payments:
+        i = rng.randrange(len(w.payments))
+        w.payments[i] = replace(w.payments[i], counted=False)
+    elif what < 0.90:
+        manager = rng.random() < 0.5
+        sale_id = rng.choice(list(w.sales)) if rng.random() < 0.6 else None
+        r = _Refund(n, rng.choice(PRICES[1:]), sale_id, COUNTED if manager else PENDING)
+        beyond = manager and sale_id is not None and rng.random() < 0.3
+        if w.allowed(r, beyond=beyond):
+            w.refunds.append(r)
+            if manager:
+                w.counted(r)
+    else:
+        waiting = [r for r in w.refunds if r.state == PENDING]
+        if waiting:
+            r = rng.choice(waiting)
+            if rng.random() < 0.2:
+                r.state = REJECTED
+            elif w.allowed(r, beyond=False, besides=r.refund_id):
+                r.state = COUNTED
+                w.counted(r)
+    w.note_losses()
+
+
+@pytest.mark.parametrize("seed", range(500))
+def test_property_no_more_money_leaves_than_payments_and_what_counter_sales_lost(
+    seed: int,
+) -> None:
+    """Random histories of versions (price and method changes, cancelled tickets, voids),
+    payments and their cancellations, refunds asked by the accountant or the manager (the
+    manager sometimes beyond the limit), approvals and rejections, each refund accepted only by
+    the rules (``counter_room``, ``refundable_credit``, checked again on approval). The moment
+    money leaves, all of it was the client's; at the end, everything given back never exceeds
+    the payments recorded plus what the counter sales lost in price; a credit sale is never
+    paid by its method; the parts add up; no debt beside a credit."""
+    w = _World(random.Random(60_000 + seed))  # noqa: S311 - test data, not security
+    for n in range(1, w.rng.randint(5, 40)):
+        _step(w, n)
+    given = sum((r.amount for r in w.refunds if r.state == COUNTED), D(0))
+    lost = sum((s.lost for s in w.sales.values()), D(0))
+    assert given <= w.recorded + lost
+    by_sale: dict[int, Decimal] = {}
+    for r in w.refunds:
+        if r.sale_id is not None and r.state != REJECTED:
+            by_sale[r.sale_id] = by_sale.get(r.sale_id, D(0)) + r.amount
+    for sale_id, amount in by_sale.items():
+        assert amount <= w.sales[sale_id].lost
+    acc = w.totals()
+    _check(acc, w.payments)
+    _check_kinds(acc, w.items())

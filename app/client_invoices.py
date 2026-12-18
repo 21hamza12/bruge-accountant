@@ -934,6 +934,54 @@ def _rank(today: date) -> Any:
     return key
 
 
+def _states(
+    db: Session, agency_id: int, rows: Sequence[Any]
+) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
+    """The invoices of ``rows`` (``(invoice, its client's root)``, every invoice of the agency
+    or a part of them) with their state today, and the account of each of their clients: the
+    accounts read as « Comptes clients » does, then three queries."""
+    invoices = [inv for inv, _r in rows]
+    owners = {inv.client_id: int(r) for inv, r in rows}
+    loaded = ca._load(db, agency_id, None) if invoices else ca._Loaded()
+    wanted_owners = set(owners.values())
+    sales_of: dict[int, list[SaleRow]] = defaultdict(list)
+    for s in loaded.sales:
+        if s.owner in wanted_owners:
+            sales_of[s.owner].append(s)
+    payments_of: dict[int, list[ca.Payment]] = defaultdict(list)
+    for p in loaded.payments:
+        payments_of[p.owner].append(p)
+    refunds_of: dict[int, list[ca.Refund]] = defaultdict(list)
+    for r in loaded.refunds:
+        refunds_of[r.owner].append(r)
+    accounts = {
+        owner: ca._compute(sales_of[owner], payments_of[owner], refunds_of[owner])
+        for owner in wanted_owners
+    }
+    return _views(db, agency_id, invoices, accounts, owners, every=True), accounts
+
+
+def agency_invoices(
+    db: Session, agency_id: int
+) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
+    """Every invoice of the agency with its state today (no lines), and the accounts of their
+    clients (G4: « Factures impayées », the home page alerts, the chat). A fixed number of
+    queries, whatever the number of invoices and clients; one when there is no invoice."""
+    member = aliased(Client)
+    rows = db.execute(
+        select(ClientInvoice, root_id(member))
+        .join(
+            member,
+            and_(
+                member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id
+            ),
+        )
+        .where(ClientInvoice.agency_id == agency_id)
+        .order_by(ClientInvoice.seq)
+    )
+    return _states(db, agency_id, list(rows))
+
+
 def invoice_list(
     db: Session, actor: User, query: str = "", page: int = 1, *, today: date | None = None
 ) -> InvoiceList:
@@ -963,26 +1011,8 @@ def invoice_list(
         if roots is not None:
             either.append(root_id(member).in_(roots))
         wanted.append(or_(*either))
-    rows = list(db.execute(found.where(*wanted)))
-    invoices = [inv for inv, _r in rows]
-    owners = {inv.client_id: int(r) for inv, r in rows}
-    loaded = ca._load(db, agency_id, None) if invoices else ca._Loaded()
-    wanted_owners = set(owners.values())
-    sales_of: dict[int, list[SaleRow]] = defaultdict(list)
-    for s in loaded.sales:
-        if s.owner in wanted_owners:
-            sales_of[s.owner].append(s)
-    payments_of: dict[int, list[ca.Payment]] = defaultdict(list)
-    for p in loaded.payments:
-        payments_of[p.owner].append(p)
-    refunds_of: dict[int, list[ca.Refund]] = defaultdict(list)
-    for r in loaded.refunds:
-        refunds_of[r.owner].append(r)
-    accounts = {
-        owner: ca._compute(sales_of[owner], payments_of[owner], refunds_of[owner])
-        for owner in wanted_owners
-    }
-    views = sorted(_views(db, agency_id, invoices, accounts, owners, every=True), key=_rank(day))
+    views, _accounts = _states(db, agency_id, list(db.execute(found.where(*wanted))))
+    views = sorted(views, key=_rank(day))
     number = max(1, page)
     shown = _detailed(db, agency_id, views[(number - 1) * PAGE_SIZE : number * PAGE_SIZE])
     ids = {v.owner for v in shown}
@@ -1264,10 +1294,12 @@ __all__ = [
     "NewInvoice",
     "SaleToday",
     "WaitingNote",
+    "agency_invoices",
     "candidates",
     "create_invoice",
     "decide_credit_note",
     "differences",
+    "duplicate_text",
     "get_credit_note",
     "get_invoice",
     "invoice_list",
@@ -1276,6 +1308,7 @@ __all__ = [
     "live_holds",
     "new_invoice",
     "printed_block",
+    "printed_tickets",
     "request_credit_note",
     "waiting_requests",
 ]

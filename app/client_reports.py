@@ -1,0 +1,286 @@
+"""The two documents the agency uses today (phase G, slice G4): « Factures impayées » and
+« Situation de client ». Read only; the manager and the accountant only
+(``permissions.can_record_client_payment``, the rule of G2 and G3: staff get ``AccountForbidden``
+and a ``permission_denied`` audit event). P.B only, never a cost or a profit.
+
+**« Factures impayées »** (``unpaid_invoices``): the live invoices of the agency that still ask
+for money today, per client. What is owed is **today's** figure from the client's account
+(``InvoiceView.remaining_today``, from the account's lines), never the printed total; the line of
+a sale counted there only because it waits for a person (``provisional``) is left out, and a
+sale said paid at the counter (``said_paid``) prints « Dite payée au comptoir ». An invoice to
+cancel by a credit note (``InvoiceView.to_cancel``: it asks for what its sales no longer owe), or
+whose cancellation waits for the manager, is shown apart under its own heading, out of every
+total and of anything that looks like a reminder. A fixed number of queries
+(``client_invoices.agency_invoices``, then the clients).
+
+**« Situation de client »** (``client_situation``): one client's statement (its group: the
+clients merged into it) over a period, from ``client_situation.situation``: the balance before,
+every sale, payment, money given back and cancellation in date order with the running balance,
+the balance after, and the client's live invoices. The balance always agrees with the account
+(``compute_account``) at the same date; today it is the account page's balance. A fixed number
+of queries.
+
+Every query filters on the agency explicitly, on top of row-level security. Nothing here writes.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import client_accounts as ca
+from app import client_invoices as ci
+from app.client_accounts import STATE_COUNTED, ClientAccountError
+from app.client_ledger import KIND_SALE, AccountTotals, PaymentItem
+from app.client_situation import Entries, PaymentEntry, SaleEntry, Situation, first_day, situation
+from app.clock import utc_now
+from app.formatting import date_fr
+from app.models import CLIENT_DATE_FLOOR, Client, ClientInvoice, User
+from app.partner_ledger import ZERO
+
+BAD_PERIOD = "La période se termine avant de commencer : choisissez d'autres dates."
+FUTURE_END = "La fin de la période ne peut pas être après aujourd'hui."
+_FLOOR = date.fromisoformat(CLIENT_DATE_FLOOR)
+
+
+# --- « Factures impayées » ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class UnpaidRow:
+    """A live invoice as « Factures impayées » shows it, from the account today."""
+
+    view: ci.InvoiceView
+    paid: Decimal  # on its sales today (at the sale and by payments since)
+    remaining: Decimal  # still owed on them today, the provisional lines left out
+    days_overdue: int
+    said_paid: bool  # a sale of it is said paid at the counter, nothing recorded
+    provisional: int  # sales of it left out: counted there only while they wait
+
+    @property
+    def invoice(self) -> ClientInvoice:
+        return self.view.invoice
+
+
+@dataclass(frozen=True)
+class UnpaidGroup:
+    client: Client
+    rows: tuple[UnpaidRow, ...]  # the oldest due first
+
+    @property
+    def total(self) -> Decimal:
+        return sum((r.invoice.total for r in self.rows), ZERO)
+
+    @property
+    def paid(self) -> Decimal:
+        return sum((r.paid for r in self.rows), ZERO)
+
+    @property
+    def remaining(self) -> Decimal:
+        return sum((r.remaining for r in self.rows), ZERO)
+
+
+@dataclass(frozen=True)
+class UnpaidList:
+    groups: tuple[UnpaidGroup, ...]  # by client name
+    apart: tuple[tuple[UnpaidRow, Client], ...]  # to cancel, or a cancellation pending
+    today: date
+
+    @property
+    def rows(self) -> tuple[UnpaidRow, ...]:
+        return tuple(r for g in self.groups for r in g.rows)
+
+    @property
+    def total(self) -> Decimal:
+        return sum((g.total for g in self.groups), ZERO)
+
+    @property
+    def paid(self) -> Decimal:
+        return sum((g.paid for g in self.groups), ZERO)
+
+    @property
+    def remaining(self) -> Decimal:
+        return sum((g.remaining for g in self.groups), ZERO)
+
+    @property
+    def overdue(self) -> int:
+        return sum(1 for r in self.rows if r.days_overdue > 0)
+
+
+def _row(view: ci.InvoiceView, totals: AccountTotals | None, today: date) -> UnpaidRow:
+    paid = remaining = ZERO
+    said_paid = False
+    skipped = 0
+    for sale_id in view.sale_ids:
+        line = None if totals is None else totals.line(KIND_SALE, sale_id)
+        if line is None or not line.counted:
+            continue
+        if line.provisional:
+            skipped += 1
+            continue
+        paid += line.at_sale + line.paid
+        remaining += line.remaining
+        said_paid = said_paid or line.said_paid
+    late = (today - view.invoice.due_on).days if view.invoice.due_on < today else 0
+    return UnpaidRow(view, paid, remaining, late, said_paid, skipped)
+
+
+def _apart(view: ci.InvoiceView) -> bool:
+    """Not a reminder: to cancel by a credit note, or its cancellation waits for the manager."""
+    return view.to_cancel or view.pending is not None
+
+
+def _clients(db: Session, agency_id: int, ids: set[int]) -> dict[int, Client]:
+    if not ids:
+        return {}
+    return {
+        c.id: c
+        for c in db.scalars(
+            select(Client).where(Client.agency_id == agency_id, Client.id.in_(sorted(ids)))
+        )
+    }
+
+
+def unpaid_invoices(db: Session, actor: User, *, today: date | None = None) -> UnpaidList:
+    """« Factures impayées » of the actor's agency on ``today``."""
+    ca._require(db, actor, "client_unpaid_invoices", utc_now(), None)
+    agency_id = actor.agency_id
+    day = today or utc_now().date()
+    views, accounts = ci.agency_invoices(db, agency_id)
+    live = [v for v in views if v.live]
+    clients = _clients(db, agency_id, {v.owner for v in live})
+    by_client: dict[int, list[UnpaidRow]] = defaultdict(list)
+    apart: list[tuple[UnpaidRow, Client]] = []
+    for v in live:
+        client = clients.get(v.owner)
+        if client is None:  # pragma: no cover - every invoice has a client of the agency
+            continue
+        row = _row(v, accounts.get(v.owner), day)
+        if _apart(v):
+            apart.append((row, client))
+        elif row.remaining > 0:
+            by_client[v.owner].append(row)
+    groups = [
+        UnpaidGroup(
+            clients[owner], tuple(sorted(rows, key=lambda r: (r.invoice.due_on, r.invoice.seq)))
+        )
+        for owner, rows in by_client.items()
+    ]
+    groups.sort(key=lambda g: (g.client.name.casefold(), g.client.id))
+    apart.sort(key=lambda x: (x[1].name.casefold(), x[0].invoice.seq))
+    return UnpaidList(tuple(groups), tuple(apart), day)
+
+
+# --- « Situation de client » ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SituationPage:
+    acc: ca.ClientAccount
+    situation: Situation
+    invoices: tuple[ci.InvoiceView, ...]  # the live ones, newest first
+    payments: Mapping[int, ca.Payment]
+    refunds: Mapping[int, ca.Refund]
+    today: date
+
+    @property
+    def client(self) -> Client:
+        return self.acc.client
+
+    def sale(self, sale_id: int) -> ca.SaleRow | None:
+        return self.acc.sale(sale_id)
+
+    @property
+    def to_correct(self) -> tuple[ca.SaleRow, ...]:
+        """Sales holding a cancelled ticket: no line until their price is corrected."""
+        return tuple(s for s in self.acc.sales if s.to_correct)
+
+
+def _day(moment: datetime) -> date:
+    return moment.astimezone(UTC).date() if moment.tzinfo is not None else moment.date()
+
+
+def _cancelled_on(payment: ca.Payment) -> date | None:
+    """The day the payment's cancellation counted (the manager's decision, or the manager's
+    own cancellation): None while the payment counts."""
+    days = [
+        _day(c.decision.created_at if c.decision is not None else c.row.created_at)
+        for c in payment.cancellations
+        if c.state == STATE_COUNTED
+    ]
+    return min(days) if days else None
+
+
+def entries_of(acc: ca.ClientAccount) -> Entries:
+    """The account as ``client_situation`` reads it: the very items of ``compute_account``."""
+    payments = tuple(
+        PaymentEntry(PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted),
+                     _cancelled_on(p))
+        for p in acc.payments
+    )  # fmt: skip
+    return Entries(
+        sales=tuple(SaleEntry(s.item(), s.counter_refunds) for s in acc.sales),
+        payments=payments,
+        refunds=tuple(ca._refund_items(acc.refunds)),
+    )
+
+
+def period(start: date | None, end: date | None, first: date | None, today: date) -> tuple[date, date]:
+    """The period asked for: by default from the first line of the account to today."""
+    last = end or today
+    if last > today:
+        raise ClientAccountError(FUTURE_END)
+    begin = start or min(first or last, last)
+    if begin > last:
+        raise ClientAccountError(BAD_PERIOD)
+    return max(begin, _FLOOR), last
+
+
+def client_situation(
+    db: Session,
+    actor: User,
+    client_id: int,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+    today: date | None = None,
+) -> SituationPage:
+    """« Situation de client » of an active client (``AccountConflict`` for a merged one, as
+    the account page), over ``start`` to ``end`` (by default its whole history to today)."""
+    day = today or utc_now().date()
+    acc = ca.get_account(db, actor, client_id)
+    entries = entries_of(acc)
+    begin, last = period(start, end, first_day(entries), day)
+    found = situation(entries, begin, last)
+    live = tuple(v for v in ci.invoices_of(db, actor, acc) if v.live)
+    return SituationPage(
+        acc=acc,
+        situation=found,
+        invoices=live,
+        payments={p.row.id: p for p in acc.payments},
+        refunds={r.row.id: r for r in acc.refunds},
+        today=day,
+    )
+
+
+def period_text(s: Situation) -> str:
+    return f"du {date_fr(s.start)} au {date_fr(s.end)}"
+
+
+__all__ = [
+    "SituationPage",
+    "UnpaidGroup",
+    "UnpaidList",
+    "UnpaidRow",
+    "client_situation",
+    "entries_of",
+    "period",
+    "period_text",
+    "unpaid_invoices",
+]

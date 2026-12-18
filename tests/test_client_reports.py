@@ -1,0 +1,215 @@
+"""« Factures impayées » and « Situation de client » (phase G4), the application side: through
+the real services on the database of the run (SQLite locally, Postgres in CI). Hand-checked
+figures; every name is invented."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from app import client_accounts as ca
+from app import client_invoices as ci
+from app import client_reports as cr
+from app import clients, sales
+from app.client_accounts import AccountForbidden, ClientAccountError
+from app.client_ledger import KIND_SALE, AccountTotals, Line
+from app.client_situation import (
+    MOVE_CANCELLATION,
+    MOVE_PAYMENT,
+    MOVE_REFUND,
+    balance_at,
+    situation,
+)
+from app.models import ClientInvoice
+from tests.client_support import NOW, P1, P2, TODAY, Office, sale_data
+from tests.test_client_invoices import credit, invoice, key, office, pay, ticket
+
+__all__ = ["office"]
+D = Decimal
+
+
+def dec(n: int) -> date:
+    return date(2026, 12, n)
+
+
+def sell_on(w: Office, day: date, name: str, phone: str, pb: str, n: int, **kw: Any) -> int:
+    data = sale_data(name, phone, pb=pb, tickets=(ticket(n),), **kw)
+    sale = sales.create_sale(w.db, w.manager, data, day=day, now=NOW)
+    w.db.commit()
+    assert w.sweep() == 0
+    return sale.sale.id
+
+
+def paid_on(w: Office, client_id: int, amount: str, day: date) -> Any:
+    written = ca.record_payment(
+        w.db, w.manager, client_id, amount=amount, method="cash",
+        received_by_user_id=w.manager.id, request_key=key(), paid_on=day.isoformat(), now=NOW,
+    )  # fmt: skip
+    w.db.commit()
+    return written.row
+
+
+# --- « Situation de client » ------------------------------------------------------------------------
+
+
+def _history(w: Office) -> tuple[int, Any]:
+    """Alpha (P1): credit 10 000 on 1 Dec, cash 3 000 on 3 Dec, 4 000 paid on 5 Dec. Alpha Bis
+    (P2): credit 6 000 on 2 Dec, 2 000 paid on 6 Dec; merged into Alpha. Then 12 000 paid on
+    8 Dec, 500 given back from the credit on 9 Dec, credit 1 000 on 10 Dec, and the 2 000 of
+    6 Dec cancelled today (17 Dec)."""
+    s1 = sell_on(w, dec(1), "Alpha Client", P1, "10000", 1)
+    alpha = w.client_of(s1)
+    assert alpha is not None
+    sell_on(w, dec(3), "Alpha Client", P1, "3000", 2, payment_method="cash")
+    paid_on(w, alpha.id, "4000", dec(5))
+    s3 = sell_on(w, dec(2), "Autre Client", P2, "6000", 3)
+    bis = w.client_of(s3)
+    assert bis is not None and bis.id != alpha.id
+    second = paid_on(w, bis.id, "2000", dec(6))
+    clients.merge_clients(w.db, w.accountant, keep_id=alpha.id, merge_id=bis.id, now=NOW)
+    w.db.commit()
+    paid_on(w, alpha.id, "12000", dec(8))
+    ca.request_refund(
+        w.db, w.manager, alpha.id, amount="500", method="cash", reason="trop payé ici",
+        request_key=key(), refunded_on=dec(9).isoformat(), now=NOW,
+    )  # fmt: skip
+    w.db.commit()
+    sell_on(w, dec(10), "Alpha Client", P1, "1000", 4)
+    ca.request_cancellation(
+        w.db, w.manager, second.id, reason="paiement saisi deux fois", request_key=key(), now=NOW
+    )
+    w.db.commit()
+    return alpha.id, second
+
+
+def test_the_statement_agrees_with_the_account_across_merges_refunds_and_cancellations(
+    office: Office,
+) -> None:
+    cid, second = _history(office)
+    acc = ca.get_account(office.db, office.accountant, cid)
+    assert acc.balance == D(1500)
+    whole = cr.client_situation(office.db, office.accountant, cid, today=TODAY)
+    s = whole.situation
+    assert (s.start, s.end, s.opening, s.closing) == (dec(1), TODAY, D(0), acc.balance)
+    by_day: dict[date, Decimal] = {}
+    for m in s.movements:
+        by_day[m.day] = m.balance
+    assert by_day == {
+        dec(1): D(10000), dec(2): D(16000), dec(3): D(16000), dec(5): D(12000),
+        dec(6): D(10000), dec(8): D(-2000), dec(9): D(-1500), dec(10): D(-500), TODAY: D(1500),
+    }  # fmt: skip
+    entries = cr.entries_of(acc)
+    for n in range(1, 18):
+        assert situation(entries, dec(1), dec(n)).closing == balance_at(entries, dec(n))
+    mid = cr.client_situation(
+        office.db, office.accountant, cid, start=dec(6), end=TODAY, today=TODAY
+    ).situation
+    assert (mid.opening, mid.closing) == (D(12000), D(1500))
+    kinds = [(m.kind, m.ref) for m in mid.movements if m.kind != "sale"]
+    assert (MOVE_PAYMENT, second.id) in kinds and (MOVE_CANCELLATION, second.id) in kinds
+    assert any(k == MOVE_REFUND for k, _r in kinds)
+    assert mid.opening + mid.debits - mid.credits == mid.closing
+
+
+def test_a_period_in_the_future_or_upside_down_is_refused(office: Office) -> None:
+    sale = office.swept("Alpha Client", P1)
+    cid = office.client_of(sale).id  # type: ignore[union-attr]
+    with pytest.raises(ClientAccountError, match="après aujourd'hui"):
+        cr.client_situation(
+            office.db, office.accountant, cid, end=TODAY + timedelta(days=1), today=TODAY
+        )
+    with pytest.raises(ClientAccountError, match="avant de commencer"):
+        cr.client_situation(
+            office.db, office.accountant, cid, start=dec(10), end=dec(9), today=TODAY
+        )
+
+
+def test_an_agent_gets_neither_document(office: Office) -> None:
+    sale = office.swept("Alpha Client", P1)
+    cid = office.client_of(sale).id  # type: ignore[union-attr]
+    with pytest.raises(AccountForbidden):
+        cr.unpaid_invoices(office.db, office.staff)
+    office.db.rollback()
+    with pytest.raises(AccountForbidden):
+        cr.client_situation(office.db, office.staff, cid)
+
+
+# --- « Factures impayées » ------------------------------------------------------------------------
+
+
+def _owner(w: Office, sale_id: int) -> int:
+    client = w.client_of(sale_id)
+    assert client is not None
+    return client.id
+
+
+def test_the_unpaid_list_uses_todays_figures_and_sets_to_cancel_apart(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(11),))
+    b = office.swept("Alpha Client", P1, pb="5000", tickets=(ticket(12),))
+    c = office.swept("Alpha Client", P1, pb="7000", tickets=(ticket(13),))
+    d = office.swept("Alpha Client", P1, pb="4000", tickets=(ticket(14),))
+    z = office.swept("Beta Client", P2, pb="3000", tickets=(ticket(15),))
+    alpha, beta = _owner(office, a), _owner(office, z)
+    i1 = invoice(office, alpha, a).row
+    i2 = invoice(office, alpha, b).row
+    i3 = invoice(office, alpha, c).row
+    i4 = invoice(office, alpha, d).row
+    i5 = invoice(office, beta, z).row
+    pay(office, alpha, "2000")  # to the oldest: A
+    office.edit(c, credit("6000", ticket(13)))  # printed 7 000: to cancel
+    office.edit(d, credit("4000", ticket(14), payment_method="cash"))  # said paid
+    pay(office, beta, "3000")  # Beta's invoice is paid
+    later = TODAY + timedelta(days=20)
+    found = cr.unpaid_invoices(office.db, office.accountant, today=later)
+    assert [g.client.id for g in found.groups] == [alpha]
+    [group] = found.groups
+    rows = {r.invoice.id: r for r in group.rows}
+    assert set(rows) == {i1.id, i2.id, i4.id}
+    assert (rows[i1.id].paid, rows[i1.id].remaining) == (D(2000), D(8000))
+    assert (rows[i2.id].paid, rows[i2.id].remaining) == (D(0), D(5000))
+    assert rows[i4.id].said_paid and not rows[i1.id].said_paid
+    assert {r.days_overdue for r in group.rows} == {5}
+    assert (found.total, found.paid, found.remaining) == (D(19000), D(2000), D(17000))
+    assert found.overdue == 3
+    [(apart, client)] = found.apart
+    assert apart.invoice.id == i3.id and apart.view.to_cancel and client.id == alpha
+    assert i5.id not in {r.invoice.id for r in found.rows}
+    early = cr.unpaid_invoices(office.db, office.accountant, today=TODAY)
+    assert early.overdue == 0 and {r.days_overdue for r in early.rows} == {0}
+
+
+def test_a_cancelled_invoice_is_gone_and_a_pending_one_is_apart(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(21),))
+    b = office.swept("Alpha Client", P1, pb="5000", tickets=(ticket(22),))
+    alpha = _owner(office, a)
+    i1 = invoice(office, alpha, a).row
+    i2 = invoice(office, alpha, b).row
+    ci.request_credit_note(
+        office.db, office.manager, i1.id, reason="facture fausse", request_key=key(), now=NOW
+    )
+    ci.request_credit_note(
+        office.db, office.accountant, i2.id, reason="facture fausse", request_key=key(), now=NOW
+    )
+    office.db.commit()
+    found = cr.unpaid_invoices(office.db, office.accountant, today=TODAY)
+    assert found.groups == ()
+    assert [r.invoice.id for r, _c in found.apart] == [i2.id]
+    assert found.remaining == 0
+
+
+def test_a_provisional_line_is_left_out_of_what_an_invoice_asks() -> None:
+    inv = ClientInvoice(id=1, seq=1, number="FA2612-0001", client_id=1, total=D(900))
+    inv.due_on = date(2026, 12, 1)
+    view = ci.InvoiceView(inv, 1, None, None, (1, 2), D(0), D(900))
+    totals = AccountTotals(
+        lines=(
+            Line(KIND_SALE, 1, date(2026, 11, 1), D(400), D(0), D(0), D(400)),
+            Line(KIND_SALE, 2, date(2026, 11, 2), D(500), D(0), D(0), D(500), provisional=True),
+        ),
+        allocations=(),
+    )
+    row = cr._row(view, totals, date(2026, 12, 4))
+    assert (row.remaining, row.provisional, row.days_overdue) == (D(400), 1, 3)

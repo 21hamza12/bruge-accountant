@@ -450,6 +450,9 @@ class SaleRow:
     # group's) it was entered on
     counter_days: tuple[date, ...] = ()
     counter_clients: tuple[int, ...] = ()
+    # the same refunds as (day, amount), in date order (G4: « Situation de client » dates the
+    # counter debt they open)
+    counter_refunds: tuple[tuple[date, Decimal], ...] = ()
     # it has a client, and its current version names another name or phone than the one its
     # link was settled for: kept by a live invoice or a ticked payment (the sweep leaves a
     # frozen link as it was), or not settled yet (``client_links.settled_for``)
@@ -857,6 +860,7 @@ def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> lis
     asked: dict[int, Decimal] = defaultdict(lambda: ZERO)
     days: dict[int, list[date]] = defaultdict(list)
     whose: dict[int, list[int]] = defaultdict(list)
+    amounts: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
     for sale_id, amount, state, day, client in refunds:
         if sale_id is None or state == STATE_REJECTED:
             continue
@@ -865,11 +869,13 @@ def _with_counter(sales: list[SaleRow], refunds: Iterable[CounterRefund]) -> lis
             given[sale_id] += amount
             days[sale_id].append(day)
             whose[sale_id].append(client)
+            amounts[sale_id].append((day, amount))
     return [
         replace(
             s, counter_given=given[s.sale_id], counter_asked=asked[s.sale_id],
             counter_days=tuple(sorted(days[s.sale_id])),
             counter_clients=tuple(sorted(set(whose[s.sale_id]))),
+            counter_refunds=tuple(sorted(amounts[s.sale_id])),
         )
         if s.sale_id in asked
         else s

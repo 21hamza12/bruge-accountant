@@ -51,16 +51,30 @@ would seem to owe nothing.
 - **A credit sale** (on « Crédit » in at least one version, whatever its method now) is owed at
   its current P.B and paid only by recorded payments: its payment method is never taken as
   money. If its method is now not « Crédit », it says it was paid at the counter while nothing
-  was recorded: it is flagged « Dite payée au comptoir : enregistrez le paiement reçu », kept
-  out of reminders, and still owed until a payment is recorded or the sale is corrected (G2
-  review 3, 18 Dec 2026: taking a changed method as proof of cash let money go back twice).
+  was recorded: it is flagged « Dite payée au comptoir : enregistrez le paiement reçu » (the
+  flag travels with the line, a reminder prints it) and owed like any debt until a payment is
+  recorded or the sale is corrected (G2 review 3, 18 Dec 2026: taking a changed method as proof
+  of cash let money go back twice; review 4: it is not left out of reminders, since one edit
+  by an agent would then hide a debt).
 - **Money given back.** From the credit: at most the credit, with the manager's approval for
-  the accountant's. For a counter sale, in cash at the counter (a record, no balance moves): at
-  most the highest P.B it ever had, minus what it keeps (its P.B; nothing once voided or once
-  every ticket is cancelled), minus everything already given back on it or waiting, on any
-  client. Only the manager may go beyond, confirming it, and never beyond the sum of its price
-  rises (its first P.B plus each later increase). Nothing goes back at the counter on a credit
-  sale. The person who decides sees the sale's price history.
+  the accountant's. For a counter sale, in cash at the counter: at most the highest P.B it had,
+  minus what it keeps (its P.B; nothing once voided or once every ticket is cancelled), minus
+  everything already given back on it or waiting, on any client. Only the manager may go
+  beyond, confirming it, and never beyond the sum of its price rises (its first P.B plus each
+  later increase). Nothing goes back at the counter on a credit sale. The person who decides
+  sees the sale's price history.
+- **Only the price that stood at the end of a day counts** for the limit and the manager's cap
+  (review 4): the till is counted on it. A price corrected the same day is a typo and never
+  justifies cash (100 000 typed, corrected to 1 000 the same day: nothing goes back); the price
+  history marks it « corrigé le même jour : ne compte pas ».
+- **Cash given back beyond what the sale allows is owed** (review 4, one rule, the arithmetic of
+  the limit): for each sale, the counted cash given back on it at the counter (on any client)
+  minus what the sale allows now is owed by its current client, on the sale's line. A counter
+  sale allows what it received (the sum of its price rises) minus what it keeps; a credit sale
+  allows nothing, so all of it is owed on top of its P.B. A ticket restored after its cash went
+  back, or a sale put on « Crédit » after it, then shows the debt; if the cash was really paid
+  again, the accountant records the payment. Within what the sale allows, cash given back moves
+  no balance. A refund waiting for the manager is not owed.
 
 **Client** (owner, 17 Dec 2026, replacing "found by phone first"): **a link is made automatically
 only when nothing contradicts it. Otherwise the sale waits in « Ventes sans client » with a
@@ -306,7 +320,10 @@ took « the method is not « Crédit » » as proof that cash was received, even
 method had changed, and let that assumed cash go back beside the recorded payments. The
 machinery is gone (`client_counter_answers`, the doubts, `Line.counter_excess`, a counter refund
 turned into a debt, the moved-credit shadow and its confirmation); the two kinds of sale below
-replace it.
+replace it. Review 4 (18 Dec 2026) found that cash given back at the counter moved no balance,
+so when the sale later stopped justifying it the debt was invisible: one rule now owes the
+excess, with the arithmetic of the limit itself (no answer, no doubt, no shadow computation),
+and only the price that stood at the end of a day counts for the limit.
 
 - **Tables.** `client_payments` (append-only; `seq` one running number per agency, `number`
   `RG<yymm>-<seq>` from the month of recording, both unique; amount, method without `credit`,
@@ -326,20 +343,23 @@ replace it.
     only by recorded payments, its method never counts as money. On « Crédit » now: a plain
     debt, even if an earlier version said cash (cash typed by mistake, then corrected). Not on
     « Crédit » now (`SaleItem.said_paid`): flagged « Dite payée au comptoir : enregistrez le
-    paiement reçu », `provisional` (out of reminders), still counted in the balance; settled
-    by recording an ordinary payment or by the agent correcting the sale; « Comptes clients »
-    counts these sales per client. No answer, no special button.
+    paiement reçu » (`Line.said_paid`, the field G4's reminders print beside the line), counted
+    in the balance and **not** `provisional` (review 4: an agent's one edit of the method must
+    not take a debt out of the reminders); settled by recording an ordinary payment or by the
+    agent correcting the sale; « Comptes clients » counts these sales per client. No answer, no
+    special button.
 - **The balance** is never stored. Owed: every counted direct sale at its P.B (the current
-  version, active); a counter sale is paid that day; money given back from the credit is owed
-  back like a sale. Minus every payment that counts. Positive: the client owes. The account of
+  version, active), plus the cash given back at the counter on it beyond what it allows
+  (`Line.counter_owed`, below); a counter sale's P.B is paid that day; money given back from
+  the credit is owed back like a sale. Minus every payment that counts. Positive: the client owes. The account of
   a client is that of its group (merged clients). A waiting sale counts on its former client,
   else its suggested client, else in « Dettes sans nom » (the credit sales with no client).
 - **The spread.** Only the ticks are stored. Reading, payments in date order: each pays its
   ticked sales first (oldest first among them), then whatever every payment has left pays the
   oldest unpaid lines; the rest is the credit. So a choice says which sales are paid first,
   never how much; a sale corrected, voided or moved rebalances the account by itself; a credit
-  and a debt never stand side by side; every line is P.B = paid at the sale + paid since +
-  still owed, and the lines minus the credit are the balance (checked on every computation, a
+  and a debt never stand side by side; every line is P.B + its counter debt = paid at the sale
+  + paid since + still owed, and the lines minus the credit are the balance (checked on every computation, a
   mismatch raises). An excess over the ticked sales goes to the oldest others before it becomes
   a credit (choice made here: a credit while sales are unpaid would confuse a reminder).
 - **Decision 31 on the account.** A direct sale holding a `CANX` ticket counts nothing (neither
@@ -351,13 +371,17 @@ replace it.
   then, when the manager approves: `client_accounts._check_refund`):
   - **from the credit** (`refundable_credit`): at most the credit left once the other refunds
     waiting are counted, **less what a credit sale waiting for its price could still take**
-    (`AccountTotals.held_for_prices`: the smaller of the credit and the P.B of such sales,
-    since a corrected price is at most that; a counter sale waiting for its price takes no
-    money and holds nothing). The message names the sales and the amount held.
+    (`AccountTotals.held_for_prices`, `SaleItem.could_take`: the smaller of the credit and,
+    for a credit sale, its P.B plus the cash given back on it at the counter, since a corrected
+    price is at most that; for a counter sale, the counter debt its correction could open,
+    `given - (rises - P.B)`, usually nothing). The message names the sales and the amount
+    held.
   - **at the counter, for a counter sale** (`counter_room`), counted and waiting together on
-    every client: at most its highest P.B, minus what it keeps (`SaleItem.keeps`: its current
+    every client (the refund form shows that same per-sale figure, also on the account a sale
+    moved to): at most its highest P.B, minus what it keeps (`SaleItem.keeps`: its current
     P.B, also while its price waits with a live ticket left; nothing once voided or once every
-    ticket is cancelled, decision 31 « A »), minus what was given back. It moves no balance.
+    ticket is cancelled, decision 31 « A »), minus what was given back. Within that it moves no
+    balance.
     **The manager alone** may go beyond, ticking « Je confirme rendre plus que la limite » and
     giving the reason, up to the sum of its price rises (`SaleItem.rises`: first P.B plus each
     later increase) minus what it keeps and what was given back: the rare honest case of a
@@ -368,6 +392,26 @@ replace it.
     recorded on the client it belonged to.
   - **never at the counter on a credit sale**, whatever its method now: its money is only ever
     the recorded payments, so it can only come back from the credit.
+  - **The till: the last version of each day** (`client_ledger.standing`, `SaleItem.till`,
+    `Version.counts`). The limit and the cap read the sale's direct versions reduced to the
+    last one of each day (the UTC day the version was saved, as the app computes days
+    elsewhere): a price changed again the same day never reached the till. Whether a sale is a
+    credit sale still reads every version. The price history on the refund form and « À
+    approuver » keeps every version and marks « corrigé le même jour : ne compte pas » those
+    that do not count and say something else than the one that stood that day
+    (`Version.corrected`: an unchanged version, such as the one a void writes, is not marked).
+  - **Cash given back beyond what the sale allows now is owed** (`SaleItem.counter_owed`,
+    `Line.counter_owed`, in the line's « Reste dû »): `max(0, given - allowed)`, `given` the
+    counted cash given back at the counter on the sale on any client (`SaleRow.counter_given`,
+    read per sale across the agency: one more query for one account, none for the list),
+    `allowed` the sum of its price rises minus what it keeps for a counter sale, nothing for a
+    credit sale. The line shows « Rendu au comptoir : …, dont … dû ». Nothing while the sale
+    does not count (its price waits, or voided); a refund waiting for the manager is not owed.
+    The review's sequences, with their figures in `tests/test_client_account_rules.py` (q1 to
+    q7, p10): cash 1 000, its ticket cancelled, 1 000 back, the ticket restored: owes 1 000;
+    two tickets cancelled, 1 000 back, one restored at 500: owes 500; cash 1 000 beside a credit
+    sale of 300, lowered to 600, 400 back, « Crédit » then cash again, 1 000 recorded: owes the
+    300, no credit; p10 (400 back, then « Crédit » at 650, 1 000 paid): owes 50.
   - The refund form and « À approuver » show **each sale's price history** (date, P.B, method
     of every version), so a price typed then corrected is visible to whoever decides.
 - **A credit sale that is voided or becomes a partner sale** is on no account any more: its
@@ -422,23 +466,27 @@ replace it.
   owed like the oldest sale) and returns every line's price, paid and remaining, and each
   payment's allocations: an invoice can show what is already paid on its sales from them.
   `may_change_client` is where G3 adds « on a live invoice ».
-- **What the rules guarantee** (`tests/test_client_ledger.py`, over random histories): the
-  moment money leaves from the credit, all of it was the client's (no refund line left unpaid);
-  everything given back never exceeds the payments recorded plus what the counter sales lost
-  in price (rises minus what they keep); a credit sale is never paid by its method; the parts
-  add up; no debt beside a credit.
+- **What the rules guarantee** (`tests/test_client_ledger.py`, over random histories with
+  versions sometimes corrected the same day): the moment money leaves from the credit, all of
+  it was the client's (no refund line left unpaid); everything given back never exceeds the
+  payments recorded plus what the counter sales lost in price (rises minus what they keep);
+  after any history, cash given back at the counter on a sale never exceeds what it allows
+  without the excess being owed; a credit sale is never paid by its method; only a sale
+  waiting for a person is provisional; the parts add up; no debt beside a credit.
 - **For the owner.** Refunds have no number (only payments are `RG`); a cash refund at the
   counter is a record, not a balance; a payment in excess first pays other unpaid sales;
   decision 31 leaves a sale holding a cancelled ticket out of the balance and holds the credit
   it could take meanwhile. **Still trusted to the person who decides:** a counter sale's
-  highest P.B is taken as cash received. A price typed too high and corrected the same day
-  (10 000 instead of 1 000) lets 9 000 go back once, within the rule: the form and « À
-  approuver » show both prices so it is seen, but nothing stops it. Cash given back at the
-  counter before a sale was switched to « Crédit » stays given back; the sale is then owed in
-  full (if the cash was real, the client is asked too much; nothing more leaves). To decide:
-  whether a counter refund above the current P.B by more than a set amount should always need
-  the manager; and whether a sale switched to « Crédit » after cash went back on it should
-  show that amount on its line.
+  highest P.B that stood at the end of a day is taken as cash received; a price typed too high
+  and left overnight (10 000 instead of 1 000, corrected the next day) still lets 9 000 go back
+  once, and a price raised on a later day is taken as cash paid again: the form and « À
+  approuver » show every price so it is seen. Cash given back at the counter before a sale was
+  switched to « Crédit » is now owed on its line, shown « rendu au comptoir » (decided in review
+  4). The day is the UTC day (Mauritania is UTC+0). To decide: whether a counter refund above
+  the current P.B by more than a set amount should always need the manager. The database
+  checks a rejection's note and that a refund beyond the limit never waits for approval; that
+  the manager deciding is not the author of the item is checked by the service only (a CHECK
+  cannot read the other table; a trigger or a copied author column would be needed).
 
 Only Postgres on GitHub can verify: RLS and grants on the five tables, the plpgsql triggers, six
 payments recorded at once getting 1 to 6, a double click racing itself, an agent's edit

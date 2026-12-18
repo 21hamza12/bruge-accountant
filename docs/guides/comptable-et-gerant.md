@@ -196,8 +196,9 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   - une vente **à crédit** (à « Crédit » au moins une fois, même si son mode a changé depuis)
     est due à son P.B et n'est payée que par les paiements enregistrés. Si son mode n'est plus
     « Crédit », la ligne affiche **Dite payée au comptoir : enregistrez le paiement reçu** :
-    l'argent n'a pas été enregistré. Elle reste due et provisoire (pas de relance) :
-    enregistrez le paiement reçu, ou faites corriger la vente par l'agent. Une vente passée
+    l'argent n'a pas été enregistré. Elle reste due comme toute dette, et figurera dans une
+    relance avec cette mention : enregistrez le paiement reçu, ou faites corriger la vente par
+    l'agent. Une vente passée
     d'« Espèces » à « Crédit » (faute de frappe corrigée) est simplement due.
 
   Une vente qui attend une
@@ -224,13 +225,22 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
     quel client) ; le formulaire affiche ce qui reste. Cela ne change pas le solde. Ce qu'elle
     garde : son P.B actuel (corrigez donc d'abord le P.B quand un billet est annulé, puis rendez
     la différence) ; **rien** si tous ses billets sont annulés ou si elle a été **annulée** :
-    tout peut alors être rendu. Une vente annulée payée au comptoir reste visible sur le compte,
+    tout peut alors être rendu. Seul compte le prix resté **en fin de journée** : un prix
+    corrigé le même jour est une faute de frappe, la caisse n'a pas été comptée dessus (100 000
+    saisi puis corrigé à 1 000 le même jour : rien ne peut être rendu). Une vente annulée payée
+    au comptoir reste visible sur le compte,
     dans **Ventes annulées payées au comptoir**, tant qu'il reste quelque chose à rendre ou que
     quelque chose a été rendu. **Rien au comptoir pour une vente à crédit** (rendez le crédit du
     compte) ni pour une vente passée en vente partenaire (elle n'est plus à ce client).
   - Le formulaire montre l'**historique des prix** de chaque vente payée au comptoir (date, P.B,
-    mode de chaque version) : vérifiez qu'un prix plus haut n'était pas une faute de frappe
-    corrigée ensuite. L'argent rendu doit avoir vraiment été reçu.
+    mode de chaque version) ; une version **corrigée le même jour : ne compte pas** est marquée.
+    Vérifiez qu'un prix plus haut d'un autre jour n'était pas une faute de frappe. L'argent
+    rendu doit avoir vraiment été reçu.
+  - **Si la vente change ensuite** et ne justifie plus l'argent rendu (billet rétabli, prix
+    corrigé, vente passée à « Crédit »), le client doit la différence : la ligne affiche
+    **Rendu au comptoir : …, dont … dû**, et ce montant est dans « Reste dû ». Si le client a
+    vraiment repayé au comptoir, enregistrez le paiement reçu. Un remboursement qui attend le
+    gérant ne compte pas encore.
   - **Au-delà de la limite** (le gérant seul) : quand le prix a baissé, remonté (le client a
     payé de nouveau) puis baissé encore, le gérant coche la confirmation et explique dans le
     motif. Jamais plus que la somme des hausses de prix de la vente.

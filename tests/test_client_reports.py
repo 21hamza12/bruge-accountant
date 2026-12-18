@@ -681,6 +681,6 @@ def test_a_database_error_leaves_the_home_page_without_client_alerts(
     assert tenancy.bound_tenant(office.db) == bound == office.agency_id
     assert office.db.scalar(select(func.count(Client.id))) == 1  # the session works
     [record] = [x for x in caplog.records if x.getMessage() == "client alerts failed"]
-    assert record.error == "OperationalError"  # type: ignore[attr-defined]
+    assert record.error in {"OperationalError", "ProgrammingError"}  # type: ignore[attr-defined]  # SQLite, Postgres
     assert record.agency_id == office.agency_id  # type: ignore[attr-defined]
     assert "Alpha" not in caplog.text and "no_such_table" not in caplog.text

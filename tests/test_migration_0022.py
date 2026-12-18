@@ -16,7 +16,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.schema import CheckConstraint, ForeignKeyConstraint, UniqueConstraint
 
 from app import client_links
@@ -237,6 +237,23 @@ def test_the_payment_checks(office: Office, bad: dict[str, Any]) -> None:
         office.db.commit()
 
 
+def _refused(office: Office, statement: str) -> None:
+    """The statement changes nothing. SQLite's triggers refuse it. On Postgres a table with no
+    UPDATE or DELETE policy hides every row from the statement before its trigger is reached,
+    so it touches no row at all; where a policy lets the row through, the trigger refuses."""
+    try:
+        done = office.db.execute(text(statement))
+    except (IntegrityError, ProgrammingError):  # a trigger, or a role with no such right
+        touched = None
+    else:
+        touched = done.rowcount  # type: ignore[attr-defined]
+    office.db.rollback()
+    rebind_tenant(office.db, office.agency_id)
+    if touched is not None:
+        assert _is_postgres(str(office.db.get_bind().engine.url)), statement
+        assert touched == 0, statement
+
+
 def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
     sale_id, client = _linked(office)
     pay = _payment(office, client)
@@ -269,10 +286,7 @@ def test_payments_refunds_and_decisions_are_append_only(office: Office) -> None:
         "DELETE FROM client_account_decisions",
         "UPDATE client_account_decisions SET decision = 'reject'",
     ):
-        with pytest.raises(IntegrityError):
-            office.db.execute(text(statement))
-        office.db.rollback()
-        rebind_tenant(office.db, office.agency_id)
+        _refused(office, statement)
     for bad in (
         {"refund_id": refund.id},  # decided once
         {"refund_id": None},  # one item exactly
@@ -347,10 +361,7 @@ def test_a_ticked_sale_is_only_withdrawn_once(office: Office) -> None:
         "= (SELECT recorded_by_user_id FROM client_payments), withdrawn_reason = 'weird'",
         "DELETE FROM client_payment_choices",
     ):
-        with pytest.raises(IntegrityError):
-            office.db.execute(text(statement))
-        office.db.rollback()
-        rebind_tenant(office.db, office.agency_id)
+        _refused(office, statement)
     withdraw = text(
         "UPDATE client_payment_choices SET withdrawn_at = CURRENT_TIMESTAMP, "
         "withdrawn_by_user_id = :by, withdrawn_reason = 'undone'"

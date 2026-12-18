@@ -38,6 +38,10 @@ MATRIX: dict[str, frozenset[str]] = {
     "can_manage_staff": frozenset({ROLE_MANAGER}),
     "can_manage_partners": frozenset({ROLE_MANAGER, ROLE_ACCOUNTANT}),
     "can_manage_clients": frozenset({ROLE_MANAGER, ROLE_ACCOUNTANT}),
+    # Decision 28: payments by the accountant and the manager; refunds and cancellations the
+    # accountant enters wait for the manager.
+    "can_record_client_payment": frozenset({ROLE_MANAGER, ROLE_ACCOUNTANT}),
+    "can_approve_client_correction": frozenset({ROLE_MANAGER}),
     "can_validate_money": frozenset({ROLE_MANAGER, ROLE_ACCOUNTANT}),
     "can_approve_partner_adjustment": frozenset({ROLE_MANAGER}),
     "can_view_agency_details": frozenset({ROLE_MANAGER, ROLE_ACCOUNTANT}),

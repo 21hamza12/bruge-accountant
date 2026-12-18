@@ -2125,3 +2125,320 @@ class SaleClientEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
+
+
+# --- Phase G2: client accounts (migration 0022) ---------------------------------------------
+
+CLIENT_PAYMENT_PREFIX = "RG"
+# Why a ticked sale stopped being one (``client_payment_choices.withdrawn_reason``).
+CHOICE_UNDONE = "undone"  # a person withdrew it (« Retirer ce choix »)
+CHOICE_PAYMENT_CANCELLED = "payment_cancelled"  # its payment's cancellation counts
+CHOICE_REASONS = (CHOICE_UNDONE, CHOICE_PAYMENT_CANCELLED)
+CLIENT_DECISIONS = (DECISION_APPROVE, DECISION_REJECT)
+CLIENT_DATE_FLOOR = PARTNER_DATE_FLOOR
+
+
+class ClientPayment(Base):
+    """Append-only: money received from a client (decision 28: the accountant or the manager
+    records it). ``number`` is ``RG<yymm>-<seq>``; ``seq`` is one unbroken running number per
+    agency, given under the clients' advisory lock in the same transaction, never reused (a
+    payment is never deleted). ``client_id`` is the client it was recorded for, read through
+    ``Client.merged_into_id`` like everything else of a client. A mistake is cancelled
+    (``client_payment_cancellations``), never edited."""
+
+    __tablename__ = "client_payments"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_client_payments_agency_id_id"),
+        UniqueConstraint("agency_id", "seq", name="uq_client_payments_agency_seq"),
+        UniqueConstraint("agency_id", "number", name="uq_client_payments_agency_number"),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_payments_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "received_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_payments_agency_received_by",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "recorded_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_payments_agency_recorded_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("seq >= 1", name="seq_positive"),
+        CheckConstraint(
+            f"substr(number, 1, 2) = '{CLIENT_PAYMENT_PREFIX}' "
+            "AND length(number) BETWEEN 11 AND 24",
+            name="number_format",
+        ),
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint(_in_list("method", PARTNER_PAYMENT_METHODS), name="method"),
+        CheckConstraint(
+            f"reference IS NULL OR length(trim(reference)) BETWEEN 1 AND {MAX_PAYMENT_REFERENCE}",
+            name="reference_length",
+        ),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        CheckConstraint(f"paid_on >= '{CLIENT_DATE_FLOOR}'", name="paid_on_floor"),
+        # The payments of a client (its account) and of the agency (« Comptes clients »).
+        Index("ix_client_payments_agency_client_paid_on", "agency_id", "client_id", "paid_on"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    seq: Mapped[int] = mapped_column(Integer)
+    number: Mapped[str] = mapped_column(String(24))
+    client_id: Mapped[int] = mapped_column(BigIntType)
+    paid_on: Mapped[date] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    method: Mapped[str] = mapped_column(String(16))
+    reference: Mapped[str | None] = mapped_column(String(MAX_PAYMENT_REFERENCE))
+    received_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    recorded_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_payments_request_key",
+    ClientPayment.agency_id,
+    ClientPayment.request_key,
+    unique=True,
+    sqlite_where=ClientPayment.request_key.is_not(None),
+    postgresql_where=ClientPayment.request_key.is_not(None),
+)
+
+
+class ClientPaymentChoice(Base):
+    """A sale the accountant ticked on a payment: it is paid first by that payment (the rest of
+    the money follows the oldest unpaid sales, ``app/client_ledger.py``). Only the choice is
+    stored, never an amount: correcting a sale rebalances the account by itself. A sale with a
+    live choice keeps its client (``client_links.may_change_client``) until the choice is
+    withdrawn. Never deleted and never edited, only withdrawn once (``withdrawn_at``, by whom,
+    why: a trigger). The foreign key names the sale's link (``sale_clients``), not the sale, so
+    recording a payment never waits for, nor holds up, an agent saving that sale."""
+
+    __tablename__ = "client_payment_choices"
+    __table_args__ = (
+        UniqueConstraint(
+            "agency_id", "payment_id", "sale_id", name="uq_client_payment_choices_payment_sale"
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "payment_id"],
+            ["client_payments.agency_id", "client_payments.id"],
+            name="fk_client_payment_choices_agency_payment",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sale_clients.agency_id", "sale_clients.sale_id"],
+            name="fk_client_payment_choices_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "withdrawn_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_payment_choices_agency_withdrawn_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "(withdrawn_at IS NULL) = (withdrawn_by_user_id IS NULL)", name="withdrawn_by_whom"
+        ),
+        CheckConstraint(
+            "(withdrawn_at IS NULL) = (withdrawn_reason IS NULL)", name="withdrawn_why"
+        ),
+        CheckConstraint(
+            "withdrawn_reason IS NULL OR " + _in_list("withdrawn_reason", CHOICE_REASONS),
+            name="withdrawn_reason",
+        ),
+        # « May this sale change client? » (every link move asks it).
+        Index("ix_client_payment_choices_agency_sale", "agency_id", "sale_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    payment_id: Mapped[int] = mapped_column(BigIntType)
+    sale_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    withdrawn_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    withdrawn_by_user_id: Mapped[int | None] = mapped_column(BigIntType)
+    withdrawn_reason: Mapped[str | None] = mapped_column(String(20))
+
+
+class ClientRefund(Base):
+    """Append-only: money given back to a client (the owner refunds a client when a ticket is
+    cancelled). ``sale_id`` set and ``at_counter``: cash given back for a counter sale, which
+    moves no balance (``beyond_limit``: the manager confirmed going beyond its limit);
+    otherwise it gives back the client's credit. ``needs_approval``: the accountant entered it
+    and it counts only once the manager approves it (``client_account_decisions``); the
+    manager's own counts at once."""
+
+    __tablename__ = "client_refunds"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_client_refunds_agency_id_id"),
+        ForeignKeyConstraint(
+            ["agency_id", "client_id"],
+            ["clients.agency_id", "clients.id"],
+            name="fk_client_refunds_agency_client",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "sale_id"],
+            ["sale_clients.agency_id", "sale_clients.sale_id"],
+            name="fk_client_refunds_agency_sale",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "created_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_refunds_agency_created_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint(_in_list("method", PARTNER_PAYMENT_METHODS), name="method"),
+        CheckConstraint(
+            f"reference IS NULL OR length(trim(reference)) BETWEEN 1 AND {MAX_PAYMENT_REFERENCE}",
+            name="reference_length",
+        ),
+        CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
+        CheckConstraint("NOT at_counter OR sale_id IS NOT NULL", name="counter_names_a_sale"),
+        CheckConstraint("NOT beyond_limit OR at_counter", name="beyond_limit_at_counter"),
+        CheckConstraint("NOT (beyond_limit AND needs_approval)", name="beyond_limit_by_manager"),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        CheckConstraint(f"refunded_on >= '{CLIENT_DATE_FLOOR}'", name="refunded_on_floor"),
+        Index("ix_client_refunds_agency_client", "agency_id", "client_id"),
+        Index("ix_client_refunds_agency_sale", "agency_id", "sale_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    client_id: Mapped[int] = mapped_column(BigIntType)
+    refunded_on: Mapped[date] = mapped_column(Date)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    method: Mapped[str] = mapped_column(String(16))
+    reference: Mapped[str | None] = mapped_column(String(MAX_PAYMENT_REFERENCE))
+    reason: Mapped[str] = mapped_column(Text)
+    sale_id: Mapped[int | None] = mapped_column(BigIntType)
+    at_counter: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    needs_approval: Mapped[bool] = mapped_column(Boolean)
+    # the manager confirmed going beyond the counter limit (up to the sale's price rises)
+    beyond_limit: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_refunds_request_key",
+    ClientRefund.agency_id,
+    ClientRefund.request_key,
+    unique=True,
+    sqlite_where=ClientRefund.request_key.is_not(None),
+    postgresql_where=ClientRefund.request_key.is_not(None),
+)
+
+
+class ClientPaymentCancellation(Base):
+    """Append-only: a payment recorded by mistake, cancelled with a reason. Like a refund, the
+    accountant's waits for the manager; the manager's counts at once. Once it counts, the
+    payment counts nothing and its ticked sales are withdrawn. The payment row never changes."""
+
+    __tablename__ = "client_payment_cancellations"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "id", name="uq_client_payment_cancellations_agency_id_id"),
+        ForeignKeyConstraint(
+            ["agency_id", "payment_id"],
+            ["client_payments.agency_id", "client_payments.id"],
+            name="fk_client_payment_cancellations_agency_payment",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "created_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_payment_cancellations_agency_created_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        Index("ix_client_payment_cancellations_agency_payment", "agency_id", "payment_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    payment_id: Mapped[int] = mapped_column(BigIntType)
+    reason: Mapped[str] = mapped_column(Text)
+    needs_approval: Mapped[bool] = mapped_column(Boolean)
+    created_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_client_payment_cancellations_request_key",
+    ClientPaymentCancellation.agency_id,
+    ClientPaymentCancellation.request_key,
+    unique=True,
+    sqlite_where=ClientPaymentCancellation.request_key.is_not(None),
+    postgresql_where=ClientPaymentCancellation.request_key.is_not(None),
+)
+
+
+class ClientAccountDecision(Base):
+    """Append-only: the manager's one decision on a refund or a cancellation the accountant
+    entered (exactly one of the two ids). Unique per item: decided once, never changed."""
+
+    __tablename__ = "client_account_decisions"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "refund_id", name="uq_client_account_decisions_refund"),
+        UniqueConstraint(
+            "agency_id", "cancellation_id", name="uq_client_account_decisions_cancellation"
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "refund_id"],
+            ["client_refunds.agency_id", "client_refunds.id"],
+            name="fk_client_account_decisions_agency_refund",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "cancellation_id"],
+            ["client_payment_cancellations.agency_id", "client_payment_cancellations.id"],
+            name="fk_client_account_decisions_agency_cancellation",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["agency_id", "decided_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_client_account_decisions_agency_decided_by",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("(refund_id IS NULL) <> (cancellation_id IS NULL)", name="one_item"),
+        CheckConstraint(_in_list("decision", CLIENT_DECISIONS), name="decision"),
+        CheckConstraint(
+            f"note IS NULL OR length(trim(note)) >= {MIN_REASON_LENGTH}", name="note_length"
+        ),
+        CheckConstraint(
+            f"decision <> '{DECISION_REJECT}' OR note IS NOT NULL", name="reject_has_note"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    refund_id: Mapped[int | None] = mapped_column(BigIntType)
+    cancellation_id: Mapped[int | None] = mapped_column(BigIntType)
+    decision: Mapped[str] = mapped_column(String(8))
+    decided_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )

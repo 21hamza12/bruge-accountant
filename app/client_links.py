@@ -43,7 +43,8 @@ empty loses its phone, so that phone identifies nobody wrongly (it keeps its nam
 matched again, except that a client chosen by a person is not replaced: the sale waits
 (``changed``) with that client suggested. A switch to a partner sale clears any link. A void keeps
 the link; readers only count active sales. Before any link moves, ``may_change_client`` is asked
-(G2 and G3 will refuse once a sale is invoiced or paid); so before a client is corrected in place.
+(G2 refuses while a payment was explicitly put on the sale; G3 will once it is invoiced); so
+before a client is corrected in place.
 A sale that starts waiting keeps the client it had (``former_client_id``) until it is linked
 again: its debt is never lost.
 
@@ -99,6 +100,8 @@ from app.models import (
     Client,
     ClientAlias,
     ClientAliasEvent,
+    ClientPayment,
+    ClientPaymentChoice,
     Sale,
     SaleClient,
     SaleClientEvent,
@@ -142,11 +145,84 @@ class LinkFrozen(Exception):
     """The client of this sale may no longer change (``may_change_client``)."""
 
 
+def _live_choices(agency_id: int, sale_id: int) -> Any:
+    return (
+        select(ClientPayment.number)
+        .join(
+            ClientPaymentChoice,
+            and_(
+                ClientPaymentChoice.agency_id == ClientPayment.agency_id,
+                ClientPaymentChoice.payment_id == ClientPayment.id,
+            ),
+        )
+        .where(
+            ClientPaymentChoice.agency_id == agency_id,
+            ClientPaymentChoice.sale_id == sale_id,
+            ClientPaymentChoice.withdrawn_at.is_(None),
+        )
+    )
+
+
 def may_change_client(db: Session, agency_id: int, sale_id: int) -> bool:
-    """Whether the client of a sale may still change. Always yes in G1; G2 and G3 will say no for
-    a sale on an invoice or paid on account. Every path that moves a link asks it."""
-    del db, agency_id, sale_id
-    return True
+    """Whether the client of a sale may still change. Every path that moves a link asks it.
+
+    G2: no while a payment was explicitly put on the sale (a live ``client_payment_choices``
+    row): the accountant chose that this client's money pays this sale, so the sale stays with
+    the client until that choice is withdrawn (« Retirer ce choix » on the client's account).
+    Anything else may move, and the balances follow (they are computed, never stored). G3 will
+    add the sales on an invoice."""
+    return db.scalar(_live_choices(agency_id, sale_id).limit(1)) is None
+
+
+def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> int:
+    """After a tick was withdrawn (or its payment cancelled), under ``lock_clients``: a sale
+    that nothing freezes any more and that changed while it was frozen (another name or phone,
+    or no longer direct) is put back to « look again » (version 0), so the next sweep matches it
+    by the usual rules. While it was frozen ``_settle`` only moved its version forward and kept
+    what the link was settled for, so the difference is still there to see. Returns how many."""
+    ids = sorted(set(sale_ids))
+    if not ids:
+        return 0
+    rows = db.execute(
+        select(SaleClient, SaleVersion)
+        .join(Sale, and_(Sale.agency_id == SaleClient.agency_id, Sale.id == SaleClient.sale_id))
+        .join(
+            SaleVersion,
+            and_(
+                SaleVersion.agency_id == Sale.agency_id,
+                SaleVersion.sale_id == Sale.id,
+                SaleVersion.version_no == Sale.current_version,
+            ),
+        )
+        .where(
+            SaleClient.agency_id == agency_id,
+            SaleClient.sale_id.in_(ids),
+            SaleClient.client_id.is_not(None),
+            SaleClient.sale_version == Sale.current_version,
+            Sale.status == SALE_ACTIVE,
+        )
+        .execution_options(populate_existing=True)
+    ).all()
+    reserved = reserved_phones(db, agency_id) if rows else frozenset()
+    again = 0
+    for link, version in rows:
+        if not may_change_client(db, agency_id, link.sale_id):
+            continue  # another payment still holds it
+        who = identity(version.clt, version.ap, reserved)
+        if version.ag_kind == AG_DIRECT and (link.name_key, link.phone) == (
+            who.key,
+            who.typed_phone,
+        ):
+            continue  # nothing changed: nothing to decide
+        link.sale_version = 0
+        again += 1
+    db.flush()
+    return again
+
+
+def frozen_by(db: Session, agency_id: int, sale_id: int) -> list[str]:
+    """The numbers of the payments explicitly put on this sale (why it keeps its client)."""
+    return list(db.scalars(_live_choices(agency_id, sale_id).order_by(ClientPayment.seq)))
 
 
 def lock_clients(db: Session, agency_id: int, *, wait: bool = True) -> bool:
@@ -754,6 +830,8 @@ def _settle(
         and link.client_id is not None
         and not may_change_client(db, agency_id, version.sale_id)
     ):
+        # Frozen: only the version moves; what the link was settled for (name, phone) stays,
+        # so ``recheck_released`` sees the change once nothing freezes the sale any more.
         link.sale_version = version.version_no
         db.flush()
         return

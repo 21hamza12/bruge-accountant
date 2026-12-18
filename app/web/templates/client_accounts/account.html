@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% from "clients/_parts.html" import waiting_note, tickets %}
+{% block title %}{{ _("Compte client") }}{% endblock %}
+{% block heading %}{{ acc.client.name }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a> · <a class="card-link" href="/clients/{{ acc.client.id }}">{{ _("Fiche du client") }}</a></p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+{{ waiting_note(waiting) }}
+{% set t = acc.totals %}
+<section class="card" aria-labelledby="balance-title">
+  <h2 class="card-title" id="balance-title">{{ _("Compte de %(name)s", name=acc.client.name) }} (<span class="num">{{ acc.client.code }}</span>)</h2>
+  <dl class="kv">
+    <dt>{{ _("Ventes") }}</dt><dd class="num">{{ t.owed_total | money_fr }} MRU</dd>
+    <dt>{{ _("Payé au comptoir le jour de la vente") }}</dt><dd class="num">{{ t.at_sale_total | money_fr }} MRU</dd>
+    <dt>{{ _("Paiements reçus depuis") }}</dt><dd class="num">{{ t.payments_total | money_fr }} MRU</dd>
+    <dt>{{ _("Solde") }}</dt><dd class="num"><strong>{% if t.balance > 0 %}{{ _("Le client doit %(amount)s MRU", amount=t.balance | money_fr) }}{% elif t.balance < 0 %}{{ _("Crédit du client : %(amount)s MRU", amount=t.credit | money_fr) }}{% else %}{{ _("Compte soldé") }}{% endif %}</strong></dd>
+    {% if t.oldest_unpaid %}<dt>{{ _("Plus ancien impayé") }}</dt><dd>{{ t.oldest_unpaid | date_fr }} ({{ ngettext("%(num)d jour", "%(num)d jours", (today - t.oldest_unpaid).days) }})</dd>{% endif %}
+  </dl>
+  <p class="help">{{ _("Le solde est calculé, jamais saisi : ventes à crédit moins paiements. Un paiement va d'abord aux ventes cochées, puis aux ventes impayées les plus anciennes ; ce qui dépasse reste en crédit.") }}</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="/client-accounts/{{ acc.client.id }}/payments/new">{{ _("Enregistrer un paiement") }}</a>
+    <a class="btn" href="/client-accounts/{{ acc.client.id }}/refunds/new">{{ _("Rembourser") }}</a>
+  </div>
+</section>
+{% if acc.voided %}
+<section class="card" aria-labelledby="voided-title">
+  <h2 class="card-title" id="voided-title">{{ _("Ventes annulées payées au comptoir") }}</h2>
+  <p class="help">{{ _("Une vente annulée ne garde rien : son plus haut P.B peut être rendu au client. Rendre cet argent ne change pas le solde.") }}</p>
+  <ul class="list-plain">
+  {% for sale in acc.voided %}{% set room = acc.counter_room(sale) %}
+    <li><a href="/sales/{{ sale.sale_id }}">{{ _("Vente du %(day)s", day=sale.day | date_fr) }}</a> — {{ tickets(sale) }} {{ _("plus haut P.B : %(highest)s MRU, déjà rendu : %(given)s MRU, peut encore être rendu : %(room)s MRU.", highest=sale.item().highest | money_fr, given=acc.given_back(sale.sale_id) | money_fr, room=room | money_fr) }}{% if room > 0 %} <a href="/client-accounts/{{ acc.client.id }}/refunds/new?vente={{ sale.sale_id }}">{{ _("Rembourser") }}<span class="visually-hidden"> {{ _("vente du %(day)s", day=sale.day | date_fr) }}</span></a>{% endif %}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if t.to_correct %}
+<section class="card" aria-labelledby="fix-title">
+  <h2 class="card-title" id="fix-title">{{ _("Prix à corriger") }}</h2>
+  <p class="help">{{ _("Ces ventes contiennent un billet annulé : leur P.B couvre tous les billets, l'application ne peut pas savoir ce qui reste dû. Elles ne comptent pas dans le solde (ni leur prix, ni ce qui a été payé au comptoir) tant que le prix n'est pas corrigé : modifiez la vente, retirez le billet annulé et corrigez le P.B. Si tous ses billets sont annulés, l'argent payé au comptoir peut être rendu.") }}</p>
+  {% if t.held_for_prices %}<p class="help">{{ _("%(amount)s MRU du crédit restent bloqués tant que ces prix ne sont pas corrigés : ils peuvent encore revenir à ces ventes.", amount=t.held_for_prices | money_fr) }}</p>{% endif %}
+  <ul class="list-plain">
+  {% for line in t.to_correct %}{% set sale = acc.sale(line.item_id) %}
+    <li><a href="/sales/{{ line.item_id }}">{{ line.day | date_fr }}</a> — {{ tickets(sale) }} {{ _("P.B saisi : %(pb)s MRU", pb=line.price | money_fr) }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<section class="card" aria-labelledby="sales-title">
+  <h2 class="card-title" id="sales-title">{{ _("Ventes") }} ({{ acc.sales | length }})</h2>
+  {% if newest %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Ventes du compte (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="sales-title">
+      <thead><tr><th scope="col">{{ _("Date") }}</th><th scope="col">{{ _("Billets et passagers") }}</th><th scope="col">{{ _("Paiement") }}</th><th scope="col">{{ _("P.B") }}</th><th scope="col">{{ _("Payé") }}</th><th scope="col">{{ _("Reste dû") }}</th></tr></thead>
+      <tbody>
+      {% for sale in newest %}{% set line = acc.line(sale.sale_id) %}
+        <tr>
+          <td><a href="/sales/{{ sale.sale_id }}">{{ sale.day | date_fr }}</a></td>
+          <td>{{ tickets(sale) }}{% if sale.waiting == "former" %} <span class="pill pill-neutral">{{ _("En attente de vérification : compte ici jusque-là (provisoire)") }}</span>{% elif sale.waiting == "suggested" %} <span class="pill pill-neutral">{{ _("En attente : client proposé (provisoire)") }}</span>{% endif %}</td>
+          <td>{{ payments.get(sale.payment_method, sale.payment_method) }}</td>
+          <td class="num">{{ sale.pb | money_fr }}</td>
+          {% if line.counted %}
+          <td class="num">{{ (line.at_sale + line.paid) | money_fr }}{% if line.counter_owed %} <span class="pill pill-amber">{{ _("Rendu au comptoir : %(amount)s, dont %(owed)s dû", amount=line.refunded_at_counter | money_fr, owed=line.counter_owed | money_fr) }}</span>{% elif line.refunded_at_counter %} <span class="muted">{{ _("(rendu au comptoir : %(amount)s)", amount=line.refunded_at_counter | money_fr) }}</span>{% endif %}{% if line.said_paid %} <span class="pill pill-amber">{{ _("Dite payée au comptoir : enregistrez le paiement reçu") }}</span>{% endif %}</td>
+          <td class="num">{{ line.remaining | money_fr }}</td>
+          {% else %}
+          <td colspan="2"><span class="pill pill-amber">{{ _("Prix à corriger : ne compte pas") }}</span></td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+      <tfoot><tr><th scope="row" colspan="5">{{ _("Reste dû sur les ventes") }}</th><td class="num">{{ t.remaining_total | money_fr }}</td></tr></tfoot>
+    </table>
+  </div>
+  {% if t.said_paid %}<p class="help">{{ _("« Dite payée au comptoir » : cette vente a été à crédit, puis son mode de paiement a changé, mais aucun paiement n'a été enregistré. Elle reste due, comme toute dette (elle figurera dans une relance avec cette mention) : enregistrez le paiement reçu, ou faites corriger la vente.") }}</p>{% endif %}
+  {% if t.lines | selectattr("counter_owed") | list %}<p class="help">{{ _("« Rendu au comptoir, dont … dû » : de l'argent a été rendu au comptoir pour cette vente, puis la vente a changé (billet rétabli, prix corrigé le même jour, passage à « Crédit ») et ne le justifie plus. La part non justifiée est due par le client, dans « Reste dû ». Si l'argent a été repayé au comptoir, enregistrez le paiement reçu.") }}</p>{% endif %}
+  {% if acc.provisional %}<p class="help">{{ ngettext("%(num)d vente marquée « En attente » ne compte ici que parce qu'elle attend une vérification : elle est provisoire et ne figurera pas dans une relance.", "%(num)d ventes marquées « En attente » ne comptent ici que parce qu'elles attendent une vérification : elles sont provisoires et ne figureront pas dans une relance.", acc.provisional | length) }} <a href="/clients/unattached">{{ _("Ventes sans client") }}</a></p>{% endif %}
+  {% else %}
+  <p class="muted">{{ _("Aucune vente sur ce compte.") }}</p>
+  {% endif %}
+</section>
+<section class="card" aria-labelledby="payments-title">
+  <h2 class="card-title" id="payments-title">{{ _("Paiements") }} ({{ acc.payments | length }})</h2>
+  {% if acc.payments %}
+  <ul class="list-plain">
+  {% for p in acc.payments | reverse %}
+    <li class="card">
+      <p><strong class="num">{{ p.row.number }}</strong> — {{ p.row.paid_on | date_fr }} — <span class="num">{{ p.row.amount | money_fr }} MRU</span> — {{ methods.get(p.row.method, p.row.method) }}{% if p.row.reference %} ({{ p.row.reference }}){% endif %} — {{ _("reçu par %(who)s", who=names.get(p.row.received_by_user_id, "-")) }}
+      {% if not p.counted %} <span class="pill pill-red">{{ _("Annulé") }}</span>{% elif p.cancel_pending %} <span class="pill pill-amber">{{ _("Annulation en attente du gérant") }}</span>{% endif %}</p>
+      {% if p.counted %}
+      {% set spread = acc.allocations(p.row.id) %}
+      {% if spread %}<p class="muted">{{ _("Réparti sur :") }} {% for a in spread %}{% set s = acc.sale(a.item_id) if a.kind == "sale" else none %}{% if s %}{{ s.day | date_fr }}{% else %}{{ _("remboursement") }}{% endif %} <span class="num">{{ a.amount | money_fr }}</span>{% if a.chosen %} ({{ _("coché") }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if t.unspent.get(p.row.id) %} ; {{ _("en crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}{% endif %}</p>{% elif t.unspent.get(p.row.id) %}<p class="muted">{{ _("En crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}</p>{% endif %}
+      {% for sale_id in p.chosen %}
+      <form class="inline-form" method="post" action="/client-accounts/{{ acc.client.id }}/payments/{{ p.row.id }}/choices/{{ sale_id }}/withdraw">
+        {% include "_csrf.html" %}
+        <input type="hidden" name="request_key" value="{{ key }}">
+        <button class="btn" type="submit">{{ _("Retirer ce choix") }}<span class="visually-hidden"> {{ _("vente %(id)d", id=sale_id) }}</span></button>
+        <span class="muted">{{ _("vente cochée n° %(id)d : elle reste à ce client tant que ce choix existe", id=sale_id) }}</span>
+      </form>
+      {% endfor %}
+      {% if not p.cancel_pending %}<p><a href="/client-accounts/{{ acc.client.id }}/payments/{{ p.row.id }}/cancel">{{ _("Annuler ce paiement") }}<span class="visually-hidden"> {{ p.row.number }}</span></a></p>{% endif %}
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">{{ _("Aucun paiement enregistré.") }}</p>
+  {% endif %}
+</section>
+{% if acc.refunds %}
+<section class="card" aria-labelledby="refunds-title">
+  <h2 class="card-title" id="refunds-title">{{ _("Remboursements") }}</h2>
+  <ul class="list-plain">
+  {% for r in acc.refunds | reverse %}
+    <li>{{ r.row.refunded_on | date_fr }} — <span class="num">{{ r.row.amount | money_fr }} MRU</span> — {{ methods.get(r.row.method, r.row.method) }}{% if r.row.at_counter %} — {{ _("rendu au comptoir pour une vente payée au comptoir (ne change pas le solde)") }}{% if r.row.beyond_limit %} — {{ _("au-delà de la limite, confirmé par le gérant") }}{% endif %}{% endif %} — {{ _("Motif : %(reason)s", reason=r.row.reason) }}
+      {% if r.state == "pending" %}<span class="pill pill-amber">{{ _("En attente du gérant") }}</span>{% elif r.state == "rejected" %}<span class="pill pill-red">{{ _("Rejeté") }}</span>{% endif %}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

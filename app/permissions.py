@@ -37,6 +37,20 @@ def can_manage_clients(user: User) -> bool:
     return user.role in _MANAGER_OR_ACCOUNTANT
 
 
+def can_record_client_payment(user: User) -> bool:
+    """A client's account (phase G2): record a payment, enter money given back or the
+    cancellation of a payment, withdraw a ticked sale. The accountant and the manager (decision
+    28). Agents see nothing of it."""
+    return user.role in _MANAGER_OR_ACCOUNTANT
+
+
+def can_approve_client_correction(user: User) -> bool:
+    """Approve or reject money given back to a client, or the cancellation of a payment, that the
+    accountant entered: the manager only (and never on one they entered themselves). What the
+    manager enters counts at once."""
+    return user.role in _MANAGER_ONLY
+
+
 def can_validate_money(user: User) -> bool:
     return user.role in _MANAGER_OR_ACCOUNTANT
 

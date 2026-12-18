@@ -8,6 +8,7 @@
   <p class="help">{{ _("Les clients des ventes directes, créés à partir des ventes. Les partenaires ont leur propre compte.") }}</p>
   <div class="actions">
     <a class="btn" href="/clients/unattached">{{ _("Ventes sans client") }} ({{ unattached }})</a>
+    <a class="btn" href="/client-accounts">{{ _("Comptes clients") }}</a>
   </div>
   <form class="form" method="post" action="/clients/search" role="search">
     {% include "_csrf.html" %}

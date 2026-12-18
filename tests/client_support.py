@@ -3,7 +3,7 @@ and one-line helpers to write sales through the real service. Every name is inve
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from itertools import count
 from typing import Any
@@ -44,8 +44,14 @@ def sale_data(name: str | None, phone: str | None = None, **kw: Any) -> SaleInpu
 
 
 class Office:
-    def __init__(self, db: Session, slug: str = "agence-g", tail: int = 1) -> None:
+    def __init__(
+        self, db: Session, slug: str = "agence-g", tail: int = 1, *, apart: bool = False
+    ) -> None:
+        """``apart``: each edit is saved one day after the one before (G2: only the price that
+        stood at the end of a day counts for the till); else every edit is saved at ``NOW``."""
         self.db = db
+        self.apart = apart
+        self.edits = 0
         self.agency_id = create_agency(db, slug, slug.upper()).id
         rebind_tenant(db, self.agency_id)
         self.manager, self.accountant, self.staff = (
@@ -71,8 +77,12 @@ class Office:
     def sell(self, name: str | None, phone: str | None = None, **kw: Any) -> int:
         return self.save(sale_data(name, phone, **kw))
 
-    def edit(self, sale_id: int, data: SaleInput) -> None:
-        sales.edit_sale(self.db, self.manager, sale_id, data, REASON, now=NOW)
+    def edit(self, sale_id: int, data: SaleInput, *, same_day: bool = False) -> None:
+        """Edit as the manager; ``same_day``: on the day of the edit before (with ``apart``)."""
+        if self.apart and not same_day:
+            self.edits += 1
+        moment = NOW + timedelta(days=self.edits)
+        sales.edit_sale(self.db, self.manager, sale_id, data, REASON, now=moment)
         self.db.commit()
 
     def sweep(self) -> int:

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ _("À approuver") }}{% endblock %}
+{% from "clients/_parts.html" import price_history %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/client-accounts">{{ _("Retour aux comptes clients") }}</a></p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="waiting-title">
+  <h2 class="card-title" id="waiting-title">{{ _("Remboursements et annulations à approuver") }}</h2>
+  <p class="help">{{ _("Ce que la comptable a saisi ne compte qu'une fois approuvé par le gérant. Ce que le gérant saisit compte tout de suite.") }}</p>
+  {% if items %}
+  <ul class="list-plain">
+  {% for item in items %}
+    <li class="card">
+      <p>
+        {% if item.kind == "refund" %}{{ _("Remboursement de %(amount)s MRU le %(day)s", amount=item.amount | money_fr, day=item.day | date_fr) }}{% if item.sale_id %} {{ _("(vente payée au comptoir)") }}{% endif %}
+        {% else %}{{ _("Annulation du paiement %(number)s de %(amount)s MRU du %(day)s", number=item.payment.number, amount=item.amount | money_fr, day=item.day | date_fr) }}{% endif %}
+        — <a href="/client-accounts/{{ item.client.id }}">{{ item.client.name }}</a>
+      </p>
+      <p class="muted">{{ _("Motif : %(reason)s", reason=item.reason) }} · {{ _("Saisi par %(who)s", who=names.get(item.created_by_user_id, "-")) }}</p>
+      {% if item.owed_after %}<p class="error-box" role="note">{{ _("L'approuver laissera le client devoir %(amount)s MRU : l'argent de ce paiement lui a déjà été rendu sur son crédit.", amount=item.owed_after | money_fr) }}</p>{% endif %}
+      {% if item.blocked %}<p class="error-box" role="note">{{ _("Elle ne peut plus être approuvée telle quelle :") }} {{ item.blocked }}</p>{% endif %}
+      {% if item.history %}<div role="note"><p>{{ _("Historique des prix de la vente (vérifiez qu'un prix plus haut n'était pas une faute de frappe) :") }}</p>{{ price_history(item.history, payments) }}</div>{% endif %}
+      {% if can_decide and item.created_by_user_id != me %}
+      <form class="form" method="post" action="/client-accounts/{{ 'refunds' if item.kind == 'refund' else 'cancellations' }}/{{ item.item_id }}/decision">
+        {% include "_csrf.html" %}
+        <input type="hidden" name="request_key" value="{{ key }}">
+        <div class="field">
+          <label for="note-{{ item.kind }}-{{ item.item_id }}">{{ _("Motif (obligatoire pour rejeter)") }}</label>
+          <input id="note-{{ item.kind }}-{{ item.item_id }}" name="note" type="text" maxlength="500">
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" name="decision" value="approve">{{ _("Approuver") }}</button>
+          <button class="btn" type="submit" name="decision" value="reject">{{ _("Rejeter") }}</button>
+        </div>
+      </form>
+      {% elif not can_decide %}
+      <p class="muted">{{ _("En attente du gérant.") }}</p>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">{{ _("Rien n'attend d'approbation.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

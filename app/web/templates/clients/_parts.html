@@ -27,3 +27,7 @@
 {%- elif status == "recheck" -%}{{ _("Remise à vérifier ; client proposé : %(who)s", who=who) }}
 {%- else -%}{{ _("À vérifier") }}{%- endif -%}
 {% endmacro %}
+
+{% macro price_history(versions, payments) %}
+<ol class="list-plain">{% for v in versions %}<li>{{ v.day | date_fr }} : {% if v.direct %}{{ _("P.B %(pb)s MRU, %(method)s", pb=v.pb | money_fr, method=payments.get(v.payment_method, v.payment_method)) }}{% else %}{{ _("vente partenaire, P.B %(pb)s MRU", pb=v.pb | money_fr) }}{% endif %}{% if v.corrected %} <span class="pill pill-neutral">{{ _("corrigé le même jour : ne compte pas") }}</span>{% elif v.voided %} <span class="pill pill-neutral">{{ _("vente annulée : ne réduit pas ce que la journée a reçu") }}</span>{% elif v.cancelled %} <span class="pill pill-neutral">{{ _("billet annulé : ne réduit pas ce que la journée a reçu") }}</span>{% endif %}</li>{% endfor %}</ol>
+{% endmacro %}

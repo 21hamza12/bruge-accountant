@@ -45,6 +45,7 @@ from app.web.routes import agency_details as agency_details_routes
 from app.web.routes import apres_compare as apres_compare_routes
 from app.web.routes import auth as auth_routes
 from app.web.routes import chat as chat_routes
+from app.web.routes import client_accounts as client_account_routes
 from app.web.routes import clients as client_routes
 from app.web.routes import days as day_routes
 from app.web.routes import flag_actions as flag_action_routes
@@ -196,6 +197,7 @@ def create_app(
     app.include_router(partner_opening_routes.router)
     app.include_router(agency_details_routes.router)
     app.include_router(client_routes.router)
+    app.include_router(client_account_routes.router)
     app.include_router(sale_entry_routes.screenshot_router)  # before /sales/{sale_id}
     app.include_router(sale_entry_routes.router)  # first: /sales/new before /sales/{sale_id}
     app.include_router(sales_routes.router)

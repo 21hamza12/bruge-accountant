@@ -179,3 +179,88 @@ L'application a un **budget IA par mois**. Quand il est atteint :
 **Coller le texte Amadeus marche toujours**, comme les demandes simples de la Discussion
 (« feuille du … », « qu'est-ce qui bloque ? », « billet … »). Le budget repart le mois suivant ;
 pour le changer, voyez le propriétaire de l'application.
+
+## 11. Comptes clients
+
+Menu **Clients**, bouton **Comptes clients** (ou **Compte et paiements** sur la fiche d'un
+client). Ce que doit un client n'est jamais saisi : l'application le calcule à partir de ses
+ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
+
+- **Comptes clients** : les clients qui doivent quelque chose, qui ont un crédit, une vente à
+  corriger ou une demande en attente. Le plus ancien impayé d'abord, avec son âge en jours.
+  Recherche par nom, téléphone ou code.
+- **Le compte d'un client** : ses ventes (P.B, payé, reste dû), ses paiements (numéro
+  `RG<aamm>-<numéro>`, et sur quelles ventes chacun est allé), ses remboursements et le solde.
+  Deux sortes de ventes :
+  - une vente **payée au comptoir** (jamais à « Crédit ») est payée le jour même ;
+  - une vente **à crédit** (à « Crédit » au moins une fois, même si son mode a changé depuis)
+    est due à son P.B et n'est payée que par les paiements enregistrés. Si son mode n'est plus
+    « Crédit », la ligne affiche **Dite payée au comptoir : enregistrez le paiement reçu** :
+    l'argent n'a pas été enregistré. Elle reste due comme toute dette, et figurera dans une
+    relance avec cette mention : enregistrez le paiement reçu, ou faites corriger la vente par
+    l'agent. Une vente passée
+    d'« Espèces » à « Crédit » (faute de frappe corrigée) est simplement due.
+
+  Une vente qui attend une
+  vérification dans « Ventes sans client » reste sur le compte de son ancien client (ou du
+  client proposé) jusqu'à ce qu'elle soit rattachée : elle est marquée « provisoire » et ne
+  figurera pas dans une relance.
+- **Enregistrer un paiement** : montant, mode, date, référence, reçu par. Sans rien cocher, le
+  paiement va aux ventes impayées les plus anciennes ; une vente cochée est payée d'abord. Ce qui
+  dépasse reste en crédit. Une vente cochée reste à ce client : pour la changer de client,
+  cliquez d'abord **Retirer ce choix** sous le paiement. Si la vente a été modifiée entre-temps
+  (autre nom, autre téléphone, vente partenaire), elle est alors vérifiée de nouveau comme une
+  vente nouvelle.
+- **Rattacher** et **Remettre à vérifier** préviennent quand des paiements sont déjà sur la
+  vente : la déplacer change les deux comptes (elle sera due par le nouveau client, et l'argent
+  ira aux autres ventes de l'ancien ou restera en crédit chez lui).
+- **Rembourser** : un motif est obligatoire. Deux cas :
+  - **le crédit du client** : au plus le crédit, moins les remboursements qui attendent le
+    gérant. Si une de ses ventes à crédit a un **prix à corriger**, la part du crédit que cette
+    vente pourrait encore prendre (au plus son P.B) reste bloquée jusqu'à la correction ; le
+    reste peut être rendu (le message dit laquelle et combien). L'argent payé sur une vente à
+    crédit annulée ou passée en vente partenaire est du vrai crédit : il peut être rendu.
+  - **une vente payée au comptoir** (jamais à « Crédit ») : on rend au plus son plus haut P.B,
+    moins ce qu'elle garde, moins ce qui a déjà été rendu ou attend le gérant (sur n'importe
+    quel client) ; le formulaire affiche ce qui reste. Cela ne change pas le solde. Ce qu'elle
+    garde : son P.B actuel (corrigez donc d'abord le P.B quand un billet est annulé, puis rendez
+    la différence) ; **rien** si tous ses billets sont annulés ou si elle a été **annulée** :
+    tout peut alors être rendu. Seul compte le prix resté **en fin de journée** : un prix
+    corrigé le même jour est une faute de frappe, la caisse n'a pas été comptée dessus (100 000
+    saisi puis corrigé à 1 000 le même jour : rien ne peut être rendu). Une annulation n'est
+    pas une faute de frappe : un billet annulé ou une vente annulée ne réduit jamais ce que la
+    journée a reçu (1 000 en espèces, le billet annulé et le P.B mis à 0 le même jour : 1 000
+    peut être rendu). Gardez donc le billet annulé sur la vente jusqu'au remboursement : un
+    billet supprimé et un P.B baissé le même jour ressemblent à une faute de frappe, et la
+    somme ne pourrait plus être rendue. Une vente annulée payée
+    au comptoir reste visible sur le compte,
+    dans **Ventes annulées payées au comptoir**, tant qu'il reste quelque chose à rendre ou que
+    quelque chose a été rendu. **Rien au comptoir pour une vente à crédit** (rendez le crédit du
+    compte) ni pour une vente passée en vente partenaire (elle n'est plus à ce client).
+  - Le formulaire montre l'**historique des prix** de chaque vente payée au comptoir (date, P.B,
+    mode de chaque version) ; une version **corrigée le même jour : ne compte pas** est marquée.
+    Vérifiez qu'un prix plus haut d'un autre jour n'était pas une faute de frappe. L'argent
+    rendu doit avoir vraiment été reçu.
+  - **Si la vente change ensuite** et ne justifie plus l'argent rendu (billet rétabli, prix
+    corrigé, vente passée à « Crédit »), le client doit la différence : la ligne affiche
+    **Rendu au comptoir : …, dont … dû**, et ce montant est dans « Reste dû ». Si le client a
+    vraiment repayé au comptoir, enregistrez le paiement reçu. Un remboursement qui attend le
+    gérant ne compte pas encore.
+  - **Au-delà de la limite** (le gérant seul) : quand le prix a baissé, remonté (le client a
+    payé de nouveau) puis baissé encore, le gérant coche la confirmation et explique dans le
+    motif. Jamais plus que la somme des hausses de prix de la vente.
+- **Annuler ce paiement** : pour un paiement enregistré par erreur, avec un motif. Le paiement
+  n'est ni modifié ni effacé ; il est marqué annulé. Si son argent a déjà été rendu au client, la
+  page dit combien le client devra une fois l'annulation comptée.
+- **À approuver** : un remboursement ou une annulation saisis par la comptable ne comptent
+  qu'une fois **approuvés par le gérant** ; ceux du gérant comptent tout de suite. Le gérant
+  approuve sur le compte tel qu'il est au moment d'approuver : tout est vérifié de nouveau, et
+  la page dit à l'avance ce qui serait refusé et ce qu'une annulation laisserait à payer ; pour
+  un remboursement au comptoir, elle montre l'historique des prix de la vente. Une approbation
+  ne dépasse jamais la limite : pour cela, le gérant rejette la demande et saisit la sienne.
+- **Dettes sans nom** : les ventes à crédit qui ne sont sur le compte de personne (« CLIENT »
+  sans téléphone). Rattachez-les au bon client et leur dette passe sur son compte.
+- **Prix à corriger** : une vente directe qui contient un billet annulé ne compte pas dans le
+  solde tant que son P.B n'est pas corrigé (modifiez la vente, retirez le billet annulé), qu'elle
+  soit à crédit ou payée au comptoir ; « Comptes clients » la compte aussi. Si tous ses billets
+  sont annulés, l'argent payé au comptoir peut être rendu sans attendre (puis annulez la vente).

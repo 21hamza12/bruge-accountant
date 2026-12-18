@@ -12,7 +12,8 @@
 <section class="card" aria-labelledby="balance-title">
   <h2 class="card-title" id="balance-title">{{ _("Compte de %(name)s", name=acc.client.name) }} (<span class="num">{{ acc.client.code }}</span>)</h2>
   <dl class="kv">
-    <dt>{{ _("Ventes") }}</dt><dd class="num">{{ t.owed_total | money_fr }} MRU</dd>
+    {% if acc.opening_total %}<dt>{{ _("Solde d'ouverture") }}</dt><dd class="num">{{ acc.opening_total | money_fr }} MRU</dd>{% endif %}
+    <dt>{{ _("Ventes") }}</dt><dd class="num">{{ (t.owed_total - acc.opening_total) | money_fr }} MRU</dd>
     <dt>{{ _("Payé au comptoir le jour de la vente") }}</dt><dd class="num">{{ t.at_sale_total | money_fr }} MRU</dd>
     <dt>{{ _("Paiements reçus depuis") }}</dt><dd class="num">{{ t.payments_total | money_fr }} MRU</dd>
     <dt>{{ _("Solde") }}</dt><dd class="num"><strong>{% if t.balance > 0 %}{{ _("Le client doit %(amount)s MRU", amount=t.balance | money_fr) }}{% elif t.balance < 0 %}{{ _("Crédit du client : %(amount)s MRU", amount=t.credit | money_fr) }}{% else %}{{ _("Compte soldé") }}{% endif %}</strong></dd>
@@ -26,6 +27,64 @@
     <a class="btn" href="/client-reports/clients/{{ acc.client.id }}/situation">{{ _("Situation de client") }}</a>
     <a class="btn" href="/client-reports/clients/{{ acc.client.id }}/reminder">{{ _("Préparer une relance") }}</a>
   </div>
+</section>
+<section class="card" aria-labelledby="opening-title">
+  <h2 class="card-title" id="opening-title">{{ _("Solde d'ouverture") }}</h2>
+  <p class="help">{{ _("Ce que le client devait déjà avant l'application, en un seul total à une date (sans détail des factures ni des billets). Celui saisi par la comptable ne compte qu'une fois approuvé par le gérant. Un seul par client.") }}</p>
+  {% if acc.openings %}
+  <ul class="list-plain">
+    {% for o in acc.openings %}
+    <li>
+      <p><span class="num">{{ o.row.amount | money_fr }} MRU</span> {{ _("au %(day)s", day=o.row.as_of | date_fr) }} — <span class="pill {{ 'pill-amber' if o.state == 'pending' else ('pill-red' if o.state in ('rejected', 'cancelled') else 'pill-neutral') }}">{{ opening_labels[o.state] }}</span>{% if o.row.note %} — {{ _("Note : %(note)s", note=o.row.note) }}{% endif %} — {{ _("Saisi par %(who)s", who=names.get(o.row.created_by_user_id, "-")) }}</p>
+      {% if o.state == "rejected" and o.decision and o.decision.note %}<p class="muted">{{ _("Motif du refus : %(reason)s", reason=o.decision.note) }}</p>{% endif %}
+      {% if o.cancellation %}<p class="muted">{{ _("Motif de l'annulation : %(reason)s", reason=o.cancellation.reason) }}</p>{% endif %}
+      {% if o.state == "pending" and manager and o.row.created_by_user_id != me %}
+      <form class="form" method="post" action="/client-accounts/{{ acc.client.id }}/opening/{{ o.row.id }}/decision">
+        {% include "_csrf.html" %}
+        <input type="hidden" name="request_key" value="{{ key }}">
+        <div class="field">
+          <label for="opening-note-{{ o.row.id }}">{{ _("Motif (obligatoire pour refuser)") }}</label>
+          <input id="opening-note-{{ o.row.id }}" name="note" type="text" maxlength="500">
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" name="decision" value="approve">{{ _("Approuver") }}</button>
+          <button class="btn" type="submit" name="decision" value="reject">{{ _("Refuser") }}</button>
+        </div>
+      </form>
+      {% elif o.state == "counted" and manager %}
+      <form class="form" method="post" action="/client-accounts/{{ acc.client.id }}/opening/{{ o.row.id }}/cancel">
+        {% include "_csrf.html" %}
+        <input type="hidden" name="request_key" value="{{ key }}">
+        <div class="field">
+          <label for="opening-reason-{{ o.row.id }}">{{ _("Motif de l'annulation (obligatoire)") }}</label>
+          <input id="opening-reason-{{ o.row.id }}" name="reason" type="text" required maxlength="500">
+        </div>
+        <div class="actions"><button class="btn" type="submit">{{ _("Annuler ce solde d'ouverture") }}</button></div>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if not acc.live_opening %}
+  <form class="form" method="post" action="/client-accounts/{{ acc.client.id }}/opening">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="request_key" value="{{ opening_form.request_key }}">
+    <div class="field">
+      <label for="opening-amount">{{ _("Montant dû (MRU)") }}</label>
+      <input id="opening-amount" name="amount" type="text" inputmode="decimal" required maxlength="64" value="{{ opening_form.amount or '' }}"{% if error and opening_form.amount is defined %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="field">
+      <label for="opening-as-of">{{ _("Date du solde") }}</label>
+      <input id="opening-as-of" name="as_of" type="date" required min="2020-01-01" max="{{ today.isoformat() }}" value="{{ opening_form.as_of or '' }}">
+    </div>
+    <div class="field">
+      <label for="opening-note">{{ _("Note (facultatif)") }}</label>
+      <input id="opening-note" name="note" type="text" maxlength="200" value="{{ opening_form.note or '' }}">
+    </div>
+    <div class="actions"><button class="btn btn-primary" type="submit">{{ _("Enregistrer le solde d'ouverture") }}</button></div>
+  </form>
+  {% endif %}
 </section>
 {% if invoices %}
 <section class="card" aria-labelledby="invoices-title">
@@ -105,7 +164,7 @@
       {% if not p.counted %} <span class="pill pill-red">{{ _("Annulé") }}</span>{% elif p.cancel_pending %} <span class="pill pill-amber">{{ _("Annulation en attente du gérant") }}</span>{% endif %}</p>
       {% if p.counted %}
       {% set spread = acc.allocations(p.row.id) %}
-      {% if spread %}<p class="muted">{{ _("Réparti sur :") }} {% for a in spread %}{% set s = acc.sale(a.item_id) if a.kind == "sale" else none %}{% if s %}{{ s.day | date_fr }}{% else %}{{ _("remboursement") }}{% endif %} <span class="num">{{ a.amount | money_fr }}</span>{% if a.chosen %} ({{ _("coché") }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if t.unspent.get(p.row.id) %} ; {{ _("en crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}{% endif %}</p>{% elif t.unspent.get(p.row.id) %}<p class="muted">{{ _("En crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}</p>{% endif %}
+      {% if spread %}<p class="muted">{{ _("Réparti sur :") }} {% for a in spread %}{% set s = acc.sale(a.item_id) if a.kind == "sale" else none %}{% if s %}{{ s.day | date_fr }}{% elif a.kind == "opening" %}{{ _("solde d'ouverture") }}{% else %}{{ _("remboursement") }}{% endif %} <span class="num">{{ a.amount | money_fr }}</span>{% if a.chosen %} ({{ _("coché") }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if t.unspent.get(p.row.id) %} ; {{ _("en crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}{% endif %}</p>{% elif t.unspent.get(p.row.id) %}<p class="muted">{{ _("En crédit : %(amount)s", amount=t.unspent[p.row.id] | money_fr) }}</p>{% endif %}
       {% for sale_id in p.chosen %}
       <form class="inline-form" method="post" action="/client-accounts/{{ acc.client.id }}/payments/{{ p.row.id }}/choices/{{ sale_id }}/withdraw">
         {% include "_csrf.html" %}

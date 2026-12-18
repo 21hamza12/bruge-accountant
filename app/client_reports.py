@@ -41,17 +41,20 @@ from sqlalchemy.orm import Session
 
 from app import client_accounts as ca
 from app import client_invoices as ci
-from app.client_accounts import STATE_COUNTED, ClientAccountError
+from app.client_accounts import STATE_CANCELLED, STATE_COUNTED, ClientAccountError
 from app.client_ledger import KIND_SALE, AccountTotals, PaymentItem
 from app.client_situation import (
     MOVE_AT_COUNTER,
     MOVE_CANCELLATION,
     MOVE_COUNTER_DEBT,
+    MOVE_OPENING,
+    MOVE_OPENING_CANCELLED,
     MOVE_PAYMENT,
     MOVE_REFUND,
     MOVE_SALE,
     Entries,
     Movement,
+    OpeningEntry,
     PaymentEntry,
     RefundEntry,
     SaleEntry,
@@ -331,6 +334,11 @@ def entries_of(acc: ca.ClientAccount) -> Entries:
             RefundEntry(item, r.counted_on)
             for r, item in zip(acc.refunds, ca._refund_items(acc.refunds), strict=True)
         ),
+        openings=tuple(
+            OpeningEntry(o.item(), o.cancelled_on)
+            for o in acc.openings
+            if o.state in (STATE_COUNTED, STATE_CANCELLED)  # a cancelled one had counted
+        ),
     )
 
 
@@ -397,6 +405,8 @@ MOVE_LABELS = {
     MOVE_REFUND: "Remboursement (crédit rendu au client)",
     MOVE_PAYMENT: "Paiement reçu",
     MOVE_CANCELLATION: "Annulation du paiement",
+    MOVE_OPENING: "Solde d'ouverture",
+    MOVE_OPENING_CANCELLED: "Annulation du solde d'ouverture",
 }
 NOTE_PROVISIONAL = "provisoire : vente en attente de vérification"
 NOTE_SAID_PAID = SAID_PAID
@@ -444,9 +454,14 @@ def statement_lines(found: SituationPage, *, for_client: bool = False) -> list[S
             r = found.refunds.get(m.ref)
             if r is not None:
                 reference = ca.METHOD_LABELS.get(r.row.method, r.row.method)
-        out.append(
-            StatementLine(m, MOVE_LABELS[m.kind], reference, tickets, sale_id, notes, hidden)
-        )
+        label = MOVE_LABELS[m.kind]
+        if m.kind in (MOVE_OPENING, MOVE_OPENING_CANCELLED):
+            opening = next((o for o in found.acc.openings if o.row.id == m.ref), None)
+            if opening is not None:
+                label = f"{label} au {date_fr(opening.row.as_of)}"
+                if not for_client and opening.row.note:
+                    reference = opening.row.note  # an internal note: never on a document
+        out.append(StatementLine(m, label, reference, tickets, sale_id, notes, hidden))
     return out
 
 

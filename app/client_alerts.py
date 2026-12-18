@@ -1,6 +1,6 @@
 """Client invoices on the home page (phase G, slice G4; decision 7): how many invoices are overdue
 or due within three days, how many are to cancel by a credit note, and how many refunds,
-payment cancellations and credit notes wait for the manager.
+payment cancellations, credit notes and opening balances wait for the manager.
 
 Read for the manager and the accountant only (``permissions.can_record_client_payment``); anyone
 else gets ``None`` and the page shows nothing. Counts only, no name. The invoices come from
@@ -31,6 +31,8 @@ from app.models import (
     ClientAccountDecision,
     ClientCreditNoteDecision,
     ClientCreditNoteRequest,
+    ClientOpeningBalance,
+    ClientOpeningBalanceDecision,
     ClientPaymentCancellation,
     ClientRefund,
     User,
@@ -47,7 +49,8 @@ class ClientAlerts:
     overdue: int  # live invoices still owing after their due day
     due_soon: int  # due today or within DUE_SOON_DAYS days, not overdue
     to_cancel: int  # live invoices that ask for what their sales no longer owe
-    waiting: int  # refunds, payment cancellations and credit notes waiting for the manager
+    # refunds, payment cancellations, credit notes and opening balances waiting for the manager
+    waiting: int
     overdue_amount: Decimal = ZERO  # what the overdue invoices still ask today
 
     @property
@@ -65,7 +68,8 @@ def _pending(model: Any, decision: Any, key: Any, agency_id: int) -> Any:
 
 
 def waiting_count(db: Session, agency_id: int) -> int:
-    """What waits for the manager on the client accounts: one query of three counts."""
+    """What waits for the manager on the client accounts: one query of four counts (the
+    opening balances since G6)."""
     refunds = _pending(
         ClientRefund, ClientAccountDecision, ClientAccountDecision.refund_id, agency_id
     )
@@ -77,7 +81,11 @@ def waiting_count(db: Session, agency_id: int) -> int:
         ClientCreditNoteRequest, ClientCreditNoteDecision, ClientCreditNoteDecision.request_id,
         agency_id,
     )  # fmt: skip
-    found = db.execute(select(refunds, cancels, notes)).one()
+    openings = _pending(
+        ClientOpeningBalance, ClientOpeningBalanceDecision, ClientOpeningBalanceDecision.opening_id,
+        agency_id,
+    )  # fmt: skip
+    found = db.execute(select(refunds, cancels, notes, openings)).one()
     return sum(int(n or 0) for n in found)
 
 

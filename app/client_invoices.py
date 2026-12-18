@@ -981,8 +981,13 @@ def _states(
     refunds_of: dict[int, list[ca.Refund]] = defaultdict(list)
     for r in loaded.refunds:
         refunds_of[r.owner].append(r)
+    openings_of: dict[int, list[ca.Opening]] = defaultdict(list)
+    for o in loaded.openings:
+        openings_of[o.owner].append(o)
     accounts = {
-        owner: ca._compute(sales_of[owner], payments_of[owner], refunds_of[owner])
+        owner: ca._compute(
+            sales_of[owner], payments_of[owner], refunds_of[owner], openings_of[owner]
+        )
         for owner in wanted_owners
     }
     return _views(db, agency_id, invoices, accounts, owners, every=True), accounts

@@ -37,6 +37,29 @@
 </div>
 {% endmacro %}
 
+{% macro openings_table(openings, title_id, link=false) %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Soldes d\'ouverture (défilement horizontal)') }}">
+  <table class="{{ 'table' if link else 'doc-lines' }}" aria-labelledby="{{ title_id }}">
+    <thead>
+      <tr><th scope="col">{{ _("Client") }}</th><th scope="col">{{ _("Date du solde") }}</th><th scope="col" class="num">{{ _("Solde d'ouverture") }}</th><th scope="col" class="num">{{ _("Reste aujourd'hui") }}</th></tr>
+    </thead>
+    <tbody>
+      {% for o in openings.rows %}
+      <tr>
+        <td>{% if link %}<a href="/client-accounts/{{ o.client.id }}" dir="auto">{{ o.client.name }}</a>{% else %}<span dir="auto">{{ o.client.name }}</span>{% endif %} (<span class="num">{{ o.client.code }}</span>)</td>
+        <td>{{ o.as_of | date_fr }}</td>
+        <td class="num">{{ o.amount | money_fr }}</td>
+        <td class="num">{{ o.remaining | money_fr }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><th scope="row" colspan="3">{{ _("Total (MRU)") }}</th><td class="num"><strong>{{ openings.total | money_fr }}</strong></td></tr>
+    </tfoot>
+  </table>
+</div>
+{% endmacro %}
+
 {% macro apart_table(found, labels, title_id, link=false) %}
 <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Factures à annuler (défilement horizontal)') }}">
   <table class="{{ 'table' if link else 'doc-lines' }}" aria-labelledby="{{ title_id }}">

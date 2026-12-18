@@ -28,7 +28,13 @@ its own amount:
   it to what is given back after it (debit); within what the sale allows it moves nothing and is
   not a line;
 * money **given back from the credit** (debit), on the day it counted;
-* a **payment** (credit), and its **cancellation** on the day it counted (debit).
+* a **payment** (credit), and its **cancellation** on the day it counted (debit);
+* an **opening balance** (G6, decision 32: what the client owed before the application, one
+  total) on its own day ``as_of`` (debit), the first line of that day; when the manager cancels
+  it, « Annulation du solde d'ouverture » on the day of the cancellation (credit), the last line
+  of that day. A period starting after ``as_of`` carries it in the balance before, like any
+  other line, so it is never counted twice. Only an opening balance that counts or counted is
+  here: one waiting for the manager, or refused, counts for nothing.
 
 A sale holding a cancelled ticket (decision 31) counts nothing until its price is corrected: it
 is no line here (the page lists it apart). A sale counted only because it waits for a person is
@@ -42,7 +48,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Final
 
-from app.client_ledger import PaymentItem, RefundItem, SaleItem, compute_account
+from app.client_ledger import OpeningItem, PaymentItem, RefundItem, SaleItem, compute_account
 from app.partner_ledger import ZERO
 
 MOVE_SALE: Final = "sale"
@@ -51,13 +57,17 @@ MOVE_COUNTER_DEBT: Final = "counter_debt"  # cash given back beyond what the sal
 MOVE_REFUND: Final = "refund"  # given back from the credit
 MOVE_PAYMENT: Final = "payment"
 MOVE_CANCELLATION: Final = "cancellation"  # of a payment
+MOVE_OPENING: Final = "opening"  # an opening balance (G6)
+MOVE_OPENING_CANCELLED: Final = "opening_cancelled"  # the manager cancelled it
 _ORDER = {
+    MOVE_OPENING: -1,  # what was owed before: first on its day
     MOVE_SALE: 0,
     MOVE_AT_COUNTER: 1,
     MOVE_COUNTER_DEBT: 2,
     MOVE_PAYMENT: 3,  # before the money given back from the credit on the same day: the
     MOVE_REFUND: 4,  # running balance never shows a debt the client did not have
     MOVE_CANCELLATION: 5,
+    MOVE_OPENING_CANCELLED: 6,
 }
 
 
@@ -94,17 +104,27 @@ class RefundEntry:
 
 
 @dataclass(frozen=True)
+class OpeningEntry:
+    """An opening balance that counts or counted, and the day its cancellation counted (None:
+    it counts today)."""
+
+    item: OpeningItem
+    cancelled_on: date | None = None
+
+
+@dataclass(frozen=True)
 class Entries:
     sales: tuple[SaleEntry, ...]
     payments: tuple[PaymentEntry, ...]
     refunds: tuple[RefundEntry, ...]  # as the account counts them today
+    openings: tuple[OpeningEntry, ...] = ()
 
 
 @dataclass(frozen=True)
 class Movement:
     day: date
     kind: str
-    ref: int  # the sale, payment or refund id
+    ref: int  # the sale, payment, refund or opening balance id
     debit: Decimal = ZERO  # what it adds to the debt
     credit: Decimal = ZERO
     balance: Decimal = ZERO  # the running balance after it (positive: the client owes)
@@ -152,9 +172,18 @@ def as_of(
     return sales, payments, refunds
 
 
+def openings_as_of(entries: Entries, day: date) -> list[OpeningItem]:
+    """The opening balances that counted at the end of ``day``."""
+    return [
+        o.item
+        for o in entries.openings
+        if o.item.day <= day and (o.cancelled_on is None or o.cancelled_on > day)
+    ]
+
+
 def balance_at(entries: Entries, day: date) -> Decimal:
     """The account's balance at the end of ``day`` (``compute_account`` over ``as_of``)."""
-    return compute_account(*as_of(entries, day)).balance
+    return compute_account(*as_of(entries, day), openings=openings_as_of(entries, day)).balance
 
 
 def _sale_moves(entry: SaleEntry) -> list[Movement]:
@@ -190,6 +219,13 @@ def movements(entries: Entries) -> list[Movement]:
     for r in entries.refunds:
         if r.item.counted and not r.item.at_counter:
             out.append(Movement(r.day, MOVE_REFUND, r.item.refund_id, debit=r.item.amount))
+    for o in entries.openings:
+        out.append(Movement(o.item.day, MOVE_OPENING, o.item.opening_id, debit=o.item.amount))
+        if o.cancelled_on is not None:
+            day = max(o.cancelled_on, o.item.day)
+            out.append(
+                Movement(day, MOVE_OPENING_CANCELLED, o.item.opening_id, credit=o.item.amount)
+            )
     return sorted(out, key=lambda m: m.order)
 
 
@@ -232,11 +268,14 @@ __all__ = [
     "MOVE_AT_COUNTER",
     "MOVE_CANCELLATION",
     "MOVE_COUNTER_DEBT",
+    "MOVE_OPENING",
+    "MOVE_OPENING_CANCELLED",
     "MOVE_PAYMENT",
     "MOVE_REFUND",
     "MOVE_SALE",
     "Entries",
     "Movement",
+    "OpeningEntry",
     "PaymentEntry",
     "RefundEntry",
     "SaleEntry",
@@ -245,5 +284,6 @@ __all__ = [
     "balance_at",
     "first_day",
     "movements",
+    "openings_as_of",
     "situation",
 ]

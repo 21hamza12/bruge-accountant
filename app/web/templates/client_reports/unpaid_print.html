@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr" dir="ltr">
-{% from "client_reports/_parts.html" import unpaid_table, apart_table %}
+{% from "client_reports/_parts.html" import unpaid_table, apart_table, openings_table %}
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,6 +32,12 @@
   </dl>
   {% else %}
   <p class="doc-note">{{ _("Aucune facture impayée.") }}</p>
+  {% endif %}
+  {% if openings.rows %}
+  <section class="doc-apart" aria-labelledby="doc-openings-title">
+    <h2 id="doc-openings-title">{{ _("Soldes d'ouverture (hors factures, hors totaux)") }}</h2>
+    {{ openings_table(openings, "doc-openings-title") }}
+  </section>
   {% endif %}
   {% if found.apart %}
   <section class="doc-apart" aria-labelledby="doc-apart-title">

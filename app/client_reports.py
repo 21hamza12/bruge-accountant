@@ -73,6 +73,8 @@ RECOMPUTED_NOTE = (
     "périodes d'avant."
 )
 _FLOOR = date.fromisoformat(CLIENT_DATE_FLOOR)
+PRICE_RAISED = "prix modifié depuis la facture"
+SAID_PAID = "Dite payée au comptoir : enregistrez le paiement reçu"
 
 
 # --- « Factures impayées » ----------------------------------------------------------------------
@@ -92,6 +94,26 @@ class UnpaidRow:
     @property
     def invoice(self) -> ClientInvoice:
         return self.view.invoice
+
+    @property
+    def price_raised(self) -> bool:
+        """It asks today for more than the invoice printed as remaining (a price raised since,
+        or a payment it had counted cancelled): the totals use today's figure, the row says so."""
+        return self.remaining > self.invoice.remaining
+
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """What the row says, in French (the Excel file; the pages say the same)."""
+        out = [SAID_PAID] if self.said_paid else []
+        if self.price_raised:
+            out.append(PRICE_RAISED)
+        if self.provisional:
+            out.append(
+                "1 vente en attente de vérification non comptée"
+                if self.provisional == 1
+                else f"{self.provisional} ventes en attente de vérification non comptées"
+            )
+        return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -328,7 +350,7 @@ MOVE_LABELS = {
     MOVE_CANCELLATION: "Annulation du paiement",
 }
 NOTE_PROVISIONAL = "provisoire : vente en attente de vérification"
-NOTE_SAID_PAID = "Dite payée au comptoir : enregistrez le paiement reçu"
+NOTE_SAID_PAID = SAID_PAID
 TO_CHECK = "vente à vérifier"  # in place of the tickets of a provisional sale, on a document
 
 
@@ -381,6 +403,7 @@ def statement_lines(found: SituationPage, *, for_client: bool = False) -> list[S
 
 __all__ = [
     "MAX_LINES",
+    "PRICE_RAISED",
     "RECOMPUTED_NOTE",
     "TOO_LONG",
     "SituationPage",

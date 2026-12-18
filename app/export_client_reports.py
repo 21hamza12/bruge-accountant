@@ -21,6 +21,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
+from app.client_invoices import STATUS_LABELS
 from app.client_reports import (
     RECOMPUTED_NOTE,
     TO_CHECK,
@@ -38,7 +39,6 @@ DATE_FORMAT: Final = "dd/mm/yyyy"
 UNPAID_TITLE: Final = "FACTURES IMPAYÉES"
 SITUATION_TITLE: Final = "SITUATION DE CLIENT"
 APART_TITLE: Final = "À annuler par un avoir (hors totaux, ne pas relancer)"
-SAID_PAID: Final = "Dite payée au comptoir : enregistrez le paiement reçu"
 PENDING: Final = "Annulation en attente du gérant"
 TO_CANCEL: Final = "À annuler par un avoir"
 UNPAID_COLUMNS: Final = (
@@ -137,8 +137,7 @@ def build_unpaid_xlsx(found: UnpaidList, *, agency_name: str, currency: str) -> 
     for group in found.groups:
         for r in group.rows:
             row += 1
-            _invoice_row(ws, row, r, group.client.name, group.client.code,
-                         SAID_PAID if r.said_paid else "")  # fmt: skip
+            _invoice_row(ws, row, r, group.client.name, group.client.code, " · ".join(r.notes))
         row += 1
         _text(ws, row, 1, f"Total {group.client.code}", bold=True)
         _money(ws, row, 6, group.total, bold=True)
@@ -206,7 +205,7 @@ def build_situation_xlsx(found: SituationPage, *, agency_name: str, currency: st
         row += 2
         _text(ws, row, 1, "Factures en cours", bold=True)
         row += 1
-        _head(ws, row, ("Facture", "Date", "Échéance", "Total", "Reste aujourd'hui"))
+        _head(ws, row, ("Facture", "Date", "Échéance", "Total", "Reste aujourd'hui", "Statut"))
         for v in found.invoices:
             row += 1
             _text(ws, row, 1, v.invoice.number)
@@ -214,6 +213,7 @@ def build_situation_xlsx(found: SituationPage, *, agency_name: str, currency: st
             _date(ws, row, 3, v.invoice.due_on)
             _money(ws, row, 4, v.invoice.total)
             _money(ws, row, 5, v.remaining_today or Decimal(0))
+            _text(ws, row, 6, STATUS_LABELS.get(v.status, v.status))
     _widths(ws, (12, 40, 34, 44, 14, 14, 14, 44))
     return _bytes(wb)
 

@@ -28,7 +28,7 @@ from app.client_situation import (
     balance_at,
     situation,
 )
-from app.models import ClientInvoice
+from app.models import Client, ClientInvoice
 from app.web.templating import render
 from tests.client_support import NOW, P1, P2, TODAY, Office, sale_data
 from tests.test_client_invoices import credit, invoice, key, office, pay, ticket
@@ -324,6 +324,92 @@ def test_a_provisional_line_is_left_out_of_what_an_invoice_asks() -> None:
     )
     row = cr.row_today(view, totals, date(2026, 12, 4))
     assert (row.remaining, row.provisional, row.days_overdue) == (D(400), 1, 3)
+
+
+def _cells(book: bytes) -> list[list[Any]]:
+    sheet = openpyxl.load_workbook(io.BytesIO(book)).active
+    assert sheet is not None
+    return [[c.value for c in row] for row in sheet.iter_rows()]
+
+
+def test_a_price_raised_after_printing_is_flagged_on_every_unpaid_document(office: Office) -> None:
+    """Printed 10 000 still to pay, the price then raised to 12 000 and 1 000 paid: 11 000
+    remain today, more than the invoice asked. The row says so; the totals keep today's
+    figure."""
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(71),))
+    b = office.swept("Alpha Client", P1, pb="4000", tickets=(ticket(72),))
+    alpha = _owner(office, a)
+    raised = invoice(office, alpha, a).row
+    plain = invoice(office, alpha, b).row
+    pay(office, alpha, "1000", a)
+    office.edit(a, credit("12000", ticket(71)))
+    found = cr.unpaid_invoices(office.db, office.accountant, today=TODAY)
+    rows = {r.invoice.id: r for r in found.rows}
+    assert rows[raised.id].remaining == D(11000) and rows[raised.id].price_raised
+    assert not rows[plain.id].price_raised
+    assert cr.PRICE_RAISED in rows[raised.id].notes and rows[plain.id].notes == ()
+    assert found.remaining == D(15000)
+    shown = html.unescape(
+        render(
+            "client_reports/unpaid_print.html",
+            found=found,
+            labels=ci.STATUS_LABELS,
+            block=ci._agency_block(office.db, office.agency_id),
+        )  # fmt: skip
+    )
+    assert shown.count("prix modifié depuis la facture") == 1
+    book = _cells(export.build_unpaid_xlsx(found, agency_name="Agence Test", currency="MRU"))
+    [row] = [r for r in book if r[2] == raised.number]
+    assert row[7] == 11000 and cr.PRICE_RAISED in str(row[9])
+    assert next(r for r in book if r[2] == plain.number)[9] is None
+
+
+def test_a_row_says_when_provisional_lines_were_left_out() -> None:
+    inv = ClientInvoice(id=1, seq=1, number="FA2612-0001", client_id=1, total=D(900))
+    inv.due_on, inv.issued_on, inv.paid, inv.remaining = dec(1), dec(1), D(0), D(900)
+    view = ci.InvoiceView(inv, 1, None, None, (1, 2, 3), D(0), D(900))
+    totals = AccountTotals(
+        lines=(
+            Line(KIND_SALE, 1, date(2026, 11, 1), D(400), D(0), D(0), D(400)),
+            Line(KIND_SALE, 2, date(2026, 11, 2), D(300), D(0), D(0), D(300), provisional=True),
+            Line(KIND_SALE, 3, date(2026, 11, 2), D(200), D(0), D(0), D(200), provisional=True),
+        ),
+        allocations=(),
+    )
+    row = cr.row_today(view, totals, dec(4))
+    assert row.notes == ("2 ventes en attente de vérification non comptées",)
+    client = Client(id=1, name="Client Test", code="CU0001-1", phone=None)
+    found = cr.UnpaidList((cr.UnpaidGroup(client, (row,)),), (), dec(4))
+    shown = render(
+        "client_reports/unpaid_print.html", found=found, labels=ci.STATUS_LABELS,
+        block={"name": "Agence Test"},
+    )  # fmt: skip
+    assert "2 ventes en attente de vérification non comptées" in html.unescape(shown)
+    book = _cells(export.build_unpaid_xlsx(found, agency_name="Agence Test", currency="MRU"))
+    assert any(r[9] == "2 ventes en attente de vérification non comptées" for r in book)
+
+
+def test_the_excel_statement_marks_each_invoices_status(office: Office) -> None:
+    a = office.swept("Alpha Client", P1, pb="10000", tickets=(ticket(81),))
+    b = office.swept("Alpha Client", P1, pb="5000", tickets=(ticket(82),))
+    c = office.swept("Alpha Client", P1, pb="3000", tickets=(ticket(83),))
+    alpha = _owner(office, a)
+    i1, i2, i3 = (invoice(office, alpha, sale).row for sale in (a, b, c))
+    office.edit(b, credit("4000", ticket(82)))  # to cancel by a credit note
+    ci.request_credit_note(
+        office.db, office.accountant, i3.id, reason="facture fausse", request_key=key(), now=NOW
+    )
+    office.db.commit()
+    found = cr.client_situation(office.db, office.accountant, alpha, today=TODAY)
+    book = _cells(export.build_situation_xlsx(found, agency_name="Agence Test", currency="MRU"))
+    head = next(i for i, r in enumerate(book) if r[0] == "Facture")
+    assert book[head][:6] == ["Facture", "Date", "Échéance", "Total", "Reste aujourd'hui", "Statut"]
+    status = {r[0]: r[5] for r in book[head + 1 :]}
+    assert status == {
+        i1.number: "Impayée",
+        i2.number: "À annuler par un avoir",
+        i3.number: "Annulation en attente du gérant",
+    }
 
 
 # --- the home page alerts -------------------------------------------------------------------------

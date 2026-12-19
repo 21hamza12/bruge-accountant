@@ -995,9 +995,11 @@ allocation.
 paying the sales, and its leftover credit stays beside the opening balance (the balance nets
 them; nothing is given back while the opening balance is owed): is that right, or should such
 a credit pay the opening balance? (2) Answered in the fix round: the statement dates it on the day it started to
-count. (3) A client who owed money before but has no sale in the application has no account: clients
-are only created from sales today. Should the accountant be able to create a client by hand on
-the first day?
+count. (3) Answered in the fix round: « Nouveau client » on « Clients » (`clients.create_client`, the
+accountant or the manager; the name cleaned as a sale's, so a later sale with that name links to
+it; an active client with the same name, and the same phone or none, is shown instead of a
+second one; CSRF, the clients' write limit, a request key of its author, audit
+`client_created` with the id only; no migration: `clients.request_key` exists since G1).
 
 Only Postgres on GitHub can verify: RLS and grants on the three tables, the plpgsql trigger,
 the UPDATE and DELETE refusals as the app role, two people entering an opening balance for the

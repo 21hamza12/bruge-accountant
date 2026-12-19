@@ -411,8 +411,11 @@ liste de ses factures impayées.
   montant** (par exemple `45 000`) et **la date** à laquelle il était dû (par exemple le
   1er janvier), avec une note si vous voulez (elle reste sur vos pages, jamais sur un document
   pour le client). Pas de numéro de facture, pas de billet : c'est **un total**, sans détail.
-- Un client qui n'existe pas encore dans l'application apparaît dès sa première vente saisie ;
-  ouvrez alors son compte pour saisir son solde.
+- Un client qui n'a encore **aucune vente** dans l'application : dans « Clients », section
+  **« Nouveau client »**, tapez son nom (et son téléphone si vous l'avez), puis « Créer le
+  client » ; ouvrez ensuite son compte pour saisir son solde. Si un client du même nom (et du
+  même téléphone) existe déjà, l'application l'affiche au lieu d'en créer un deuxième. Sa
+  prochaine vente saisie sous ce nom lui est rattachée.
 - **Le gérant approuve.** Le solde saisi par la comptable est « en attente du gérant » et ne
   compte pas tant qu'il n'est pas approuvé (il est dans « À approuver » et dans le compteur du
   tableau de bord). Celui que le gérant saisit compte tout de suite. Le gérant peut le refuser

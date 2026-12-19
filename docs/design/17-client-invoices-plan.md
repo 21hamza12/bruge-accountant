@@ -917,10 +917,11 @@ an optional note. No invoice number, no ticket.
 - **Money.** A counted opening balance is a debt line of the account dated `as_of`
   (`OpeningItem`). It **starts to count** when the manager enters it, or when the manager
   approves the accountant's (`Opening.counts_from`): a payment recorded before that moment
-  (`client_payments.created_at`, never the `paid_on` typed) never pays it and keeps the spread
-  it had, so a sale or an invoice shown paid stays paid and is never reminded again; payments
-  recorded after go to the oldest debt first, so to it first. No cost, no profit, never in
-  « Bilan des ventes » nor in revenue: it is not a sale.
+  (`client_payments.created_at`, never the `paid_on` typed) keeps the spread it had, so a sale
+  or an invoice shown paid stays paid and is never reminded again, and only what it still has
+  left once every other line is paid pays the opening balance (oldest first): a credit never
+  stands beside it. Payments recorded after go to the oldest debt first, so to it first. No
+  cost, no profit, never in « Bilan des ventes » nor in revenue: it is not a sale.
 
 ## 11. G6 as built (18 Dec 2026)
 
@@ -981,20 +982,53 @@ refused, grants, the exact policies).
 **The fix round (19 Dec).** (1) An opening balance never takes a payment recorded before it
 started to count (`client_ledger`: `OpeningItem.counts_from`, the entry's `created_at` when the
 manager typed it, else the approval's `created_at`; `PaymentItem.recorded_at`, the payment's
-`created_at`; a payment recorded at the same instant or before is barred). Such a payment
-spreads over the other lines as before (one cursor per set of opening balances a payment may
-not pay), and what it has left stays a credit beside the opening balance (the one case where a
-credit and a debt stand side by side; `refundable_credit` subtracts what the opening balances
-still owe). Payments recorded after, even with a past `paid_on`, pay it first; ticked sales
+`created_at`; a payment recorded at the same instant or before is served it last). Such a
+payment spreads over the other lines as before (one cursor per set of opening balances a payment
+serves last). Payments recorded after, even with a past `paid_on`, pay it first; ticked sales
 are still paid first. An account with no opening balance computes exactly as before:
 `tests/test_client_opening_spread.py` keeps the G5 spread as a reference and compares it on
-600 random accounts, with an opening balance counted after every payment changing no sale's
-allocation.
+600 random accounts.
 
-**For the owner to decide.** (1) A payment recorded before an opening balance counted keeps
-paying the sales, and its leftover credit stays beside the opening balance (the balance nets
-them; nothing is given back while the opening balance is owed): is that right, or should such
-a credit pay the opening balance? (2) Answered in the fix round: the statement dates it on the day it started to
+**The second fix round (19 Dec): no money idle beside a debt.** The first fix left what such a
+payment had left as a credit beside the opening balance, for ever: a client who paid the net
+was shown « compte soldé » with an opening balance still owed and an oldest unpaid; a second
+payment typed later with an earlier date, or a later payment ticking a sale whose price rose,
+took a sale from the first payment, whose money then sat as a credit barred from the opening
+balance (« Soldes d'ouverture » overstated). **The rule now**: after the oldest-first pass,
+whatever money a payment still has left pays the opening balances, oldest first, including
+the ones it was recorded before. The moment a payment was recorded only decides who is served
+first (the sales keep the payments they had, so an invoice shown « Payée » stays paid); it
+never leaves money idle beside a debt. So a credit and a debt never stand side by side again,
+with no exception, and `compute_account` checks it (a credit beside any line still owed raises:
+a bug). Removed as redundant: `refundable_credit` no longer subtracts what the opening balances
+still owe (with no credit beside a debt it was always 0 once a credit exists); the opening
+balances **waiting** for the manager still hold the credit back (`pending_openings`), as the
+waiting refunds. Evidence: the reviewer's fuzzer on 3 000 random accounts with one or two
+opening balances (0 credit beside an owed opening balance; the same 3 000 identical, line by
+line and allocation by allocation, to the reviewer's reference fix), and
+`tests/test_client_opening_spread.py`: the cases B1–B4 through the services (balance, what the
+opening balance still owes, the credit, « Soldes d'ouverture », the credit that may be given
+back, the chat's `client_balance` never « soldé » with an oldest unpaid), and 1 000 random
+accounts with one or two opening balances (each payment's money used once, no line paid beyond
+what it owes, the balance is the old one plus the opening balances, never a credit while a line
+is owed, the order of the rows changes nothing; an opening balance entered after every payment
+never lowers what a sale was paid). Also: the moment stamped on a payment, an opening balance,
+its decision and its cancellation is read once `client_links.lock_clients` is held (the
+services take the route's `clock`; a fixed `now` still stamps everything, for the tests), so an
+approval waiting behind a payment never carries an earlier time than it. « Nouveau client »:
+the phones compared are those of the client's group, so a name and a phone of a client merged
+into another return the client kept (no « Fusionnez » refusal); a phone typed for an existing
+client that has none is not saved and the page says so (`Created.phone_dropped`,
+`?fait=existe_tel`).
+
+**Migration 0024 was edited before release** (the unique request-key index, first fix round):
+a database that ran an earlier copy of this branch's 0024 must be rebuilt from scratch (or
+downgraded below 0024 with that earlier copy, then upgraded again). None is known: the branch
+was never deployed.
+
+**For the owner to decide.** (1) Answered in the second fix round: a payment recorded before
+an opening balance counted keeps paying the sales, and its leftover pays the opening balance.
+(2) Answered in the fix round: the statement dates it on the day it started to
 count. Also in the fix round: `refundable_credit` subtracts the opening balances waiting for the manager
 (`ClientAccount.pending_openings`), as the refunds waiting; the entry form warns about counted
 sales dated on or before `as_of` (`client_openings.SalesBefore`, their count and total) and

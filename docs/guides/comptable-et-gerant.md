@@ -401,7 +401,7 @@ Comptable et gérant ; les agents ne voient rien.
   relancer » ; si ses factures impayées sont seulement mises à part (à annuler, avoir en
   attente), voyez la liste « Pas dans la relance ».
 
-## 14. Soldes d'ouverture (le premier jour)
+## 17. Soldes d'ouverture (le premier jour)
 
 Ce que chaque client devait **avant** l'application, l'ancien logiciel ne pouvant pas donner la
 liste de ses factures impayées.
@@ -414,8 +414,11 @@ liste de ses factures impayées.
 - Un client qui n'a encore **aucune vente** dans l'application : dans « Clients », section
   **« Nouveau client »**, tapez son nom (et son téléphone si vous l'avez), puis « Créer le
   client » ; ouvrez ensuite son compte pour saisir son solde. Si un client du même nom (et du
-  même téléphone) existe déjà, l'application l'affiche au lieu d'en créer un deuxième. Sa
-  prochaine vente saisie sous ce nom lui est rattachée.
+  même téléphone) existe déjà, l'application l'affiche au lieu d'en créer un deuxième, y compris
+  quand ce nom et ce téléphone sont ceux d'un client fusionné dans un autre (c'est alors le
+  client gardé qui s'affiche). Si ce client n'a pas de téléphone, le numéro tapé n'est pas
+  enregistré et la page le dit : ajoutez-le avec « Modifier » s'il est le sien. Sa prochaine
+  vente saisie sous ce nom lui est rattachée.
 - **Ventes déjà saisies.** Si le client a déjà dans l'application des ventes datées du jour du
   solde ou avant, l'application le dit (leur nombre et leur total : « Ces ventes sont déjà dans
   le compte : ne les comptez pas deux fois ») et demande de cocher une case de confirmation
@@ -433,10 +436,11 @@ liste de ses factures impayées.
 - **Ce qu'il change.** Le solde d'ouverture est une dette du client à sa date : le solde du
   compte l'inclut. Il compte à partir du moment où il est saisi par le gérant, ou approuvé par
   le gérant s'il a été saisi par la comptable. **Les paiements déjà enregistrés avant ce moment
-  ne changent pas** : ils restent sur les ventes qu'ils payaient, une facture « Payée » le reste
-  (elle ne redevient ni due, ni échue, ni dans une relance). Ce qui restait en crédit au client
-  reste un crédit à côté du solde d'ouverture : le solde du compte fait la différence, et ce
-  crédit ne peut pas être rendu tant que le solde d'ouverture n'est pas payé. Les paiements
+  ne changent pas de ventes** : ils restent sur les ventes qu'ils payaient, une facture « Payée »
+  le reste (elle ne redevient ni due, ni échue, ni dans une relance). Ce qui leur restait (le
+  crédit du client) paie le solde d'ouverture : il n'y a jamais un crédit à côté d'une dette.
+  Par exemple, un client qui avait payé 12 000 pour une vente de 10 000 et devait 5 000 avant
+  l'application doit 3 000 : s'il paie ces 3 000, son compte est soldé. Les paiements
   enregistrés **après** vont d'abord à lui (la dette la plus ancienne), puis aux ventes, même
   si on leur donne une date passée ; un paiement pour lequel on coche des ventes paie ces
   ventes. Dans la « Situation de client », la ligne « Solde d'ouverture au … » (sa date) est placée

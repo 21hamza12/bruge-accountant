@@ -85,6 +85,29 @@ def test_the_same_name_returns_the_client_that_exists(office: Office) -> None:
     assert len(office.clients()) == 2
 
 
+def test_a_name_and_phone_of_a_client_merged_into_another_return_the_client_kept(
+    office: Office,
+) -> None:
+    keep = office.found("Alpha Client", P1)
+    gone = office.found("Beta Client", P2)
+    clients.merge_clients(office.db, office.manager, keep_id=keep.id, merge_id=gone.id, now=NOW)
+    office.db.commit()
+    for name, phone in (("Beta Client", P2), ("beta client", P1), ("Alpha Client", P2)):
+        made = create(office, name, phone)
+        assert not made.created and made.client.id == keep.id and not made.phone_dropped
+    assert len(office.clients()) == 2  # the two merged, nothing more
+
+
+def test_a_phone_typed_for_a_client_that_has_none_is_said_not_saved(office: Office) -> None:
+    first = create(office, "Kappa Nouveau").client
+    again = create(office, "Kappa Nouveau", P1)
+    assert not again.created and again.client.id == first.id and again.phone_dropped
+    office.db.refresh(first)
+    assert first.phone is None  # nothing changed behind the user's back
+    same = create(office, "Kappa Nouveau")
+    assert not same.created and not same.phone_dropped
+
+
 def test_a_double_submit_creates_one_and_a_key_reused_is_refused(office: Office) -> None:
     k = key()
     first = create(office, "Kappa Nouveau", request_key=k)
@@ -154,6 +177,10 @@ def test_the_page_creates_it_escapes_the_name_and_refuses_an_agent(env: Env) -> 
         assert "Client créé" in text(shown)
         listed = c.get("/clients")
         assert "<script>alert(1)" not in listed.text
+        with_phone = {**_new_form(c), "name": HOSTILE, "phone": P1}
+        dropped = c.post("/clients/new", data=with_phone, follow_redirects=False)
+        assert dropped.headers["location"] == done.headers["location"].replace("cree", "existe_tel")
+        assert "le numéro saisi n'a pas été enregistré" in text(c.get(dropped.headers["location"]))
         bad = c.post("/clients/new", data={**_new_form(c), "name": "CLIENT"})
         assert bad.status_code == 400 and "error-box" in bad.text
         no_csrf = c.post(

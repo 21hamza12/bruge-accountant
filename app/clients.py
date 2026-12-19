@@ -847,6 +847,9 @@ def attach_sale_to_new(
 class Created:
     client: Client
     created: bool  # False: the client existed already (same identity, or the same form again)
+    # the client returned had no phone (nor any client merged into it): the phone typed was not
+    # saved, and the page says so
+    phone_dropped: bool = False
 
 
 def create_client(
@@ -863,7 +866,10 @@ def create_client(
     in it yet, so that an opening balance can be typed on its account. The name is cleaned as a
     sale's (``client_links.identity``), so a later sale with that name (and that phone, when one
     is given) links to it (``client_links.match``). An active client with the same name, and the
-    same phone or none on either side, is returned instead of a second one. The same form
+    same phone or none on either side, is returned instead of a second one; the name and the
+    phones are those of its group (the clients merged into it included), so a name and a phone
+    of a client merged into another return the client kept. A phone typed for a client returned
+    that has none is not saved (``Created.phone_dropped``: the page says so). The same form
     posted again returns the client it created."""
     _require(db, actor, "create_client", now, ip)
     try:
@@ -891,8 +897,11 @@ def create_client(
     if found is not None:
         return Created(found, False)
     for same in client_links.clients_named(db, agency_id, who.key):
-        if who.phone is None or same.phone in (None, who.phone):
+        phones = client_links.group_phones(db, same)
+        if who.phone is None or who.phone in phones:
             return Created(same, False)
+        if not phones:
+            return Created(same, False, phone_dropped=True)
     who = _typed(db, agency_id, name, phone, own=None)  # the phone must be nobody else's
     client = client_links.new_client(db, agency_id, who, now, by_user_id=actor.id, request_key=key)
     _audit(db, audit.CLIENT_CREATED, actor, now, ip, client_id=client.id)

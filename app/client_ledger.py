@@ -60,16 +60,17 @@ place of that rule).
 
 **The spread.** Payments are taken in order (date, then id). First every payment pays the sales
 the accountant ticked on it (oldest first among them, each up to what it still owes); then
-whatever every payment has left pays the oldest unpaid lines first. What is left after that is
-the **credit**. So a choice only says which sales are paid first, never how much is paid, and a
-credit and a debt never stand side by side, but for one case: **an opening balance never takes
-a payment recorded before it started to count** (``PaymentItem.recorded_at`` at or before
-``OpeningItem.counts_from``: the moment the row was written, never the day typed, so a payment
-typed later with a past date does pay it). Such a payment spreads over the other lines exactly
-as it did before the opening balance existed (a sale shown paid stays paid), and what it has
-left stays a credit beside the opening balance; the balance nets both. A payment recorded
-after pays the oldest debt first, the opening balance included. An account with no opening
-balance computes exactly as it did before G6.
+whatever every payment has left pays the oldest unpaid lines first. **An opening balance is
+served last by a payment recorded before it started to count** (``PaymentItem.recorded_at`` at
+or before ``OpeningItem.counts_from``: the moment the row was written, never the day typed, so
+a payment typed later with a past date pays it first like any payment recorded after): such a
+payment first pays the other lines exactly as it did before the opening balance existed (a sale
+shown paid stays paid), and only then does what it still has left pay the opening balances,
+oldest first. A payment recorded after pays the oldest debt first, the opening balance
+included. What is left after that is the **credit**. So a choice, or the moment a payment was
+recorded, only says which lines are paid first, never how much is paid, and a credit and a
+debt never stand side by side (checked: it would be a bug). An account with no opening balance
+computes exactly as it did before G6.
 
 The balance is ``owed - paid at the sale - payments``; it always equals the sum of what every
 line still owes minus the credit (checked: a mismatch raises, it would be a bug). Every counted
@@ -209,7 +210,8 @@ class OpeningItem:
     day: date
     amount: Decimal
     # the moment it started to count (entered by the manager, or approved): a payment recorded
-    # at or before it never pays it; None: every payment may
+    # at or before it pays it only with what it has left once every other line is paid; None:
+    # like any line
     counts_from: datetime | None = None
 
 
@@ -220,7 +222,8 @@ class PaymentItem:
     amount: Decimal
     chosen: tuple[int, ...] = ()  # the sales ticked, not withdrawn
     counted: bool = True  # False once its cancellation counts
-    # when it was recorded (the row written, not ``day``): None pays any opening balance
+    # when it was recorded (the row written, not ``day``): None pays any opening balance as it
+    # pays any line
     recorded_at: datetime | None = None
 
 
@@ -320,7 +323,8 @@ class _Open:
     counts_from: datetime | None = None  # an opening balance: see ``OpeningItem``
 
     def takes(self, payment: PaymentItem) -> bool:
-        """Whether ``payment`` may pay this line: not an opening balance it was recorded before."""
+        """Whether ``payment`` pays this line in its turn, oldest first: not an opening balance
+        it was recorded before (that one it pays last, with what it has left)."""
         if self.counts_from is None or payment.recorded_at is None:
             return True
         return payment.recorded_at > self.counts_from
@@ -398,13 +402,12 @@ def counter_room(sale: SaleItem, given_back: Decimal, *, beyond: bool = False) -
 
 def refundable_credit(totals: AccountTotals, waiting: Decimal) -> Decimal:
     """The credit that may be given back, once what ``waiting`` for the manager is counted (the
-    refunds from the credit, and the opening balances entered by the accountant), less what a
-    credit sale waiting for its price could still take (``AccountTotals.held_for_prices``), and
-    less what the opening balances still owe (a credit recorded before one counted stands beside
-    it: the client owes the difference, nothing is given back)."""
+    refunds from the credit, and the opening balances entered by the accountant: once approved
+    they would take the credit), less what a credit sale waiting for its price could still take
+    (``AccountTotals.held_for_prices``). A counted opening balance needs nothing here: a credit
+    never stands beside a debt."""
     _money(waiting, "what waits")
-    opening = sum((x.remaining for x in totals.lines if x.kind == KIND_OPENING), ZERO)
-    return max(ZERO, totals.credit - totals.held_for_prices - waiting - opening)
+    return max(ZERO, totals.credit - totals.held_for_prices - waiting)
 
 
 def _lines(
@@ -486,9 +489,15 @@ def compute_account(
                 continue
             take(p, lines[cursor], False)
         cursors[barred] = cursor
-    unpaid = [x for x in lines if x.remaining > 0]
-    if any(left[p.payment_id] > 0 and x.takes(p) for p in counted for x in unpaid):
-        raise ValueError("the client account does not add up")  # a bug: money left unspent
+    # what a payment still has left pays the opening balances it was served last, oldest first:
+    # never money idle beside a debt
+    for p in counted:
+        for i in timed:
+            if left[p.payment_id] <= 0:
+                break
+            take(p, lines[i], False)
+    if any(left.values()) and any(x.remaining > 0 for x in lines):
+        raise ValueError("the client account does not add up")  # a bug: credit beside a debt
     totals = _totals(lines, allocations, left, counted, counter_total)
     # A sale waiting for its price may still take, once corrected, at most ``could_take``.
     waits = sum((s.could_take for s in sale_rows), ZERO)

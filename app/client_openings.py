@@ -23,9 +23,10 @@ the one-per-client rule only stops a new entry; it never drops money already cou
 **Money.** A counted opening balance is a debt line of the account dated ``as_of``
 (``client_ledger.OpeningItem``): it raises the balance. It **starts to count** at its entry
 when the manager typed it, at the manager's approval otherwise (``Opening.counts_from``): a
-payment recorded until then (its ``created_at``, not the day typed) never pays it and keeps the
-spread it had, so a sale shown paid stays paid. Payments recorded after pay it like the oldest
-debt (payments go to the oldest lines first; on the same day it comes before the sales). It
+payment recorded until then (its ``created_at``, not the day typed) keeps the spread it had, so
+a sale shown paid stays paid, and only what it still has left pays it (never a credit beside an
+opening balance still owed). Payments recorded after pay it like the oldest debt (payments go
+to the oldest lines first; on the same day it comes before the sales). It
 has no cost and no profit and is never in the sales reports: it is not a sale.
 
 **Double clicks.** The form's ``request_key`` is stored on the row with its author (unique per
@@ -67,7 +68,7 @@ from app.client_accounts import (
 )
 from app.client_ledger import KIND_OPENING
 from app.client_links import root_id
-from app.clock import utc_now
+from app.clock import Clock, utc_now
 from app.formatting import date_fr, money_fr
 from app.models import (
     DECISION_APPROVE,
@@ -188,13 +189,14 @@ def enter_opening(
     confirmed: bool = False,
     now: datetime | None = None,
     ip: str | None = None,
+    clock: Clock = utc_now,
 ) -> Written:
     """« Solde d'ouverture »: what ``client_id`` owed on ``as_of``. The accountant's waits for
     the manager; the manager's counts at once. The same form posted twice by the same person
     returns the row already stored. When the client has counted sales in the application dated
     on or before ``as_of``, ``SalesBefore`` (their count and total) unless ``confirmed``: they
     are in the account already."""
-    moment = now or utc_now()
+    moment = now or clock()
     ca._require(db, actor, "enter_client_opening_balance", moment, ip)
     key = ca.check_request_key(request_key)
     agency_id = actor.agency_id
@@ -225,6 +227,8 @@ def enter_opening(
         return found
     waits = ca._check_approver(db, actor)
     client_links.lock_clients(db, agency_id)
+    if now is None:  # the stamp is read once the lock is held: never before a payment, an
+        moment = clock()  # opening balance or a decision written by whoever held it before
     found = existing()  # a double click that waited behind the first one
     if found is not None:
         return found
@@ -265,16 +269,19 @@ def decide_opening(
     client_id: int | None = None,
     now: datetime | None = None,
     ip: str | None = None,
+    clock: Clock = utc_now,
 ) -> Written:
     """The manager approves (it counts from its own day) or refuses (with a reason) an opening
     balance the accountant entered. The same decision posted twice by the same person returns
     the first."""
-    moment = now or utc_now()
+    moment = now or clock()
     _check_manager(db, actor, "decide_client_opening_balance", moment, ip)
     if decision not in (DECISION_APPROVE, DECISION_REJECT):
         raise ClientAccountError(ca.BAD_DECISION)
     agency_id = actor.agency_id
     client_links.lock_clients(db, agency_id)
+    if now is None:  # the stamp is read once the lock is held: never before a payment, an
+        moment = clock()  # opening balance or a decision written by whoever held it before
     opening = get_opening(db, agency_id, opening_id, client_id=client_id)
     if not opening.row.needs_approval:
         raise AccountConflict(ca.NO_DECISION_NEEDED)
@@ -318,15 +325,18 @@ def cancel_opening(
     client_id: int | None = None,
     now: datetime | None = None,
     ip: str | None = None,
+    clock: Clock = utc_now,
 ) -> Written:
     """The manager cancels an opening balance that counts, with a reason: it stops counting
     from the day of the cancellation (« Situation de client » keeps both lines). The same
     cancellation posted twice by the same person returns the first."""
-    moment = now or utc_now()
+    moment = now or clock()
     _check_manager(db, actor, "cancel_client_opening_balance", moment, ip)
     clean = ca._reason(reason)
     agency_id = actor.agency_id
     client_links.lock_clients(db, agency_id)
+    if now is None:  # the stamp is read once the lock is held: never before a payment, an
+        moment = clock()  # opening balance or a decision written by whoever held it before
     opening = get_opening(db, agency_id, opening_id, client_id=client_id)
     stored = opening.cancellation
     if stored is not None:

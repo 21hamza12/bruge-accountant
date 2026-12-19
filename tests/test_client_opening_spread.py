@@ -1,7 +1,8 @@
-"""An opening balance never takes a payment recorded before it started to count (G6, decision
-32): through the real services (SQLite locally, Postgres in CI), and on the arithmetic alone,
-where an account with no opening balance must compute exactly as before G6. Every name is
-invented."""
+"""An opening balance is served last by a payment recorded before it started to count (G6,
+decision 32): such a payment keeps the sales it paid, and only what it still has left pays the
+opening balance, so a credit never stands beside a debt. Through the real services (SQLite
+locally, Postgres in CI), and on the arithmetic alone, where an account with no opening balance
+must compute exactly as before G6. Every name is invented."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from app import client_alerts, client_reminders, client_reports, clients
 from app import client_invoices as ci
 from app import client_ledger as cl
 from app import client_openings as co
+from app.chat.tools import ChatContext, run_tool
 from app.client_ledger import (
     KIND_OPENING,
     KIND_SALE,
@@ -197,14 +199,110 @@ def test_merged_clients_each_opening_balance_takes_only_what_came_after_it(
     assert acc.totals.line(KIND_OPENING, first.id).remaining == D("1000")  # type: ignore[union-attr]
 
 
-def test_a_credit_recorded_before_stands_beside_it_and_is_not_given_back(office: Office) -> None:
+# --- money left on a payment recorded before: it pays the opening balance, never idle --------
+
+
+def _coherent(w: Office, client_id: int) -> ca.ClientAccount:
+    """The account, « Soldes d'ouverture », the credit that may be given back and the chat's
+    answer say the same thing: never « soldé » with an oldest unpaid, never a credit beside a
+    debt."""
+    acc = account(w, client_id)
+    t = acc.totals
+    assert t.credit == 0 or t.remaining_total == 0
+    assert acc.balance == t.remaining_total - t.credit
+    debts = {d.client.id: d.remaining for d in co.opening_debts(w.db, w.accountant).rows}
+    assert debts.get(client_id, D(0)) == acc.opening_owed
+    assert acc.available_credit == cl.refundable_credit(t, acc.pending_refunds)
+    chat = ChatContext(w.db, w.accountant, NOW)
+    reply = run_tool(chat, "client_balance", {"client": acc.client.code})
+    assert reply.data["found"] is True
+    assert reply.data["balance"] == f"{acc.balance:.2f}"
+    settled = "compte soldé" in reply.plain
+    assert settled == (acc.balance == 0)
+    assert ("oldest_unpaid" in reply.data) == (t.oldest_unpaid is not None)
+    assert not (settled and "Plus ancien impayé" in reply.plain)
+    return acc
+
+
+def test_b1_a_credit_recorded_before_pays_the_opening_balance(office: Office) -> None:
     client = office.found("Alpha Client", P1, pb="10000").id
+    sale = account(office, client).sales[0].sale_id
     pay(office, client, "12000", 0)  # 2 000 of credit
-    enter(office, client, "5000", 1)
-    acc = account(office, client)
-    assert acc.totals.credit == D("2000") and acc.opening_owed == D("5000")
-    assert acc.balance == D("3000.00")
-    assert acc.available_credit == 0  # the client owes more than the credit
+    opening = enter(office, client, "5000", 1)
+    acc = _coherent(office, client)
+    assert acc.line(sale).remaining == 0  # type: ignore[union-attr]
+    assert acc.totals.line(KIND_OPENING, opening.id).paid == D("2000")  # type: ignore[union-attr]
+    assert acc.totals.credit == 0 and acc.opening_owed == D("3000")
+    assert acc.balance == D("3000.00") and acc.available_credit == 0
+
+
+def test_b4_the_client_paying_the_net_settles_everything(office: Office) -> None:
+    client = office.found("Alpha Client", P1, pb="10000").id
+    pay(office, client, "12000", 0)
+    opening = enter(office, client, "5000", 1)
+    pay(office, client, "3000", 2)  # the net the client was told
+    acc = _coherent(office, client)
+    line = acc.totals.line(KIND_OPENING, opening.id)
+    assert line is not None and line.remaining == 0 and line.paid == D("5000")
+    assert acc.balance == 0 and acc.totals.credit == 0 and acc.opening_owed == 0
+    assert acc.totals.oldest_unpaid is None
+    assert co.opening_debts(office.db, office.accountant).rows == ()
+    assert acc.available_credit == 0
+    reply = run_tool(
+        ChatContext(office.db, office.accountant, NOW), "client_balance",
+        {"client": acc.client.code},
+    )  # fmt: skip
+    assert "compte soldé" in reply.plain and "Plus ancien impayé" not in reply.plain
+
+
+def test_b2_a_payment_typed_later_with_an_earlier_date_leaves_no_credit_idle(
+    office: Office,
+) -> None:
+    from app import sales
+    from tests.client_support import sale_data
+
+    made = sales.create_sale(
+        office.db, office.manager, sale_data("Alpha Client", P1, pb="1000"),
+        day=date(2026, 12, 1), now=NOW,
+    )  # fmt: skip
+    office.db.commit()
+    office.sweep()
+    sale = int(made.sale.id)
+    owner = office.client_of(sale)
+    assert owner is not None
+    client = owner.id
+    ci.create_invoice(office.db, office.accountant, client, sale_ids=[sale], request_key=key())
+    office.db.commit()
+    pay(office, client, "1000", 1, paid_on="2026-12-02")
+    opening = enter(office, client, "1000", 2, as_of="2026-12-05", confirmed=True)
+    acc = _coherent(office, client)
+    assert acc.line(sale).remaining == 0 and acc.opening_owed == D("1000")  # type: ignore[union-attr]
+    pay(office, client, "1000", 3, paid_on="2026-12-01")  # recorded after, dated before
+    acc = _coherent(office, client)
+    assert acc.balance == 0 and acc.totals.credit == 0 and acc.opening_owed == 0
+    assert acc.line(sale).remaining == 0  # type: ignore[union-attr]
+    assert acc.totals.line(KIND_OPENING, opening.id).remaining == 0  # type: ignore[union-attr]
+    assert co.opening_debts(office.db, office.accountant).rows == ()
+    [view] = ci.invoices_of(office.db, office.accountant, acc)
+    assert view.status == ci.STATUS_PAID
+
+
+def test_b3_a_later_payment_ticking_a_raised_sale_leaves_no_credit_idle(office: Office) -> None:
+    from tests.client_support import sale_data
+
+    client = office.found("Alpha Client", P1, pb="1000").id
+    sale = account(office, client).sales[0].sale_id
+    pay(office, client, "1000", 1)
+    opening = enter(office, client, "5000", 2)
+    office.edit(sale, sale_data("Alpha Client", P1, pb="1500"))
+    pay(office, client, "1500", 3, chosen=[sale])  # takes the whole sale
+    acc = _coherent(office, client)
+    assert acc.line(sale).remaining == 0  # type: ignore[union-attr]
+    line = acc.totals.line(KIND_OPENING, opening.id)
+    assert line is not None and line.paid == D("1000") and line.remaining == D("4000")
+    assert acc.balance == D("4000.00") and acc.totals.credit == 0
+    [debt] = co.opening_debts(office.db, office.accountant).rows
+    assert debt.remaining == D("4000")
 
 
 # --- the arithmetic: no opening balance, nothing changes ----------------------------------------
@@ -301,10 +399,86 @@ def test_an_opening_balance_counted_after_every_payment_changes_no_sale() -> Non
         opening = OpeningItem(99, date(2025, 12, 1), D("3000"), last + timedelta(seconds=1))
         with_it = compute_account(sales, payments, refunds, openings=[opening])
         others = [a for a in with_it.allocations if a.kind != KIND_OPENING]
-        assert others == list(without.allocations) and len(others) == len(with_it.allocations)
+        assert others == list(without.allocations)
+        # only the credit the sales left pays it
         line = with_it.line(KIND_OPENING, 99)
-        assert line is not None and line.remaining == D("3000")
+        assert line is not None
+        assert line.paid == min(D("3000"), without.credit)
+        assert with_it.credit == max(D(0), without.credit - D("3000"))
         assert with_it.balance == without.balance + D("3000")
+
+
+def _random_openings(
+    rng: random.Random, payments: Sequence[PaymentItem], *, after_all: bool = False
+) -> list[OpeningItem]:
+    """One or two opening balances: counting from no moment, from the moment of a payment (a
+    tie), between payments, or (``after_all``) at or after the last payment recorded."""
+    moments = [p.recorded_at for p in payments if p.recorded_at is not None]
+    last = max(moments, default=NOW)
+    out = []
+    for i in range(rng.choice([1, 1, 2])):
+        if after_all:
+            start: datetime | None = last + timedelta(minutes=rng.choice([0, 0, 5]))
+        else:
+            start = rng.choice([None, NOW + timedelta(minutes=rng.randrange(1000)), *moments[:2]])
+        out.append(
+            OpeningItem(90 + i, date(2025, 11, 1) + timedelta(days=rng.randrange(120)),
+                        D(rng.randrange(1, 30) * 500), start)
+        )  # fmt: skip
+    return out
+
+
+def _check_spread(
+    sales: Sequence[SaleItem], payments: Sequence[PaymentItem], refunds: Sequence[RefundItem],
+    openings: Sequence[OpeningItem], rng: random.Random,
+) -> tuple[cl.AccountTotals, cl.AccountTotals]:  # fmt: skip
+    without = compute_account(sales, payments, refunds)
+    got = compute_account(sales, payments, refunds, openings=openings)
+    counted = [p for p in payments if p.counted]
+    # each payment's money is used once
+    for p in counted:
+        used = sum((a.amount for a in got.allocations if a.payment_id == p.payment_id), D(0))
+        assert used + got.unspent.get(p.payment_id, D(0)) == p.amount
+    assert all(a.amount > 0 for a in got.allocations)
+    # no line paid beyond what it owes
+    for x in got.lines:
+        paid = sum((a.amount for a in got.allocations if (a.kind, a.item_id) == x.key), D(0))
+        assert paid == x.paid and x.remaining >= 0
+        if x.counted:
+            assert x.at_sale + x.paid + x.remaining == x.owed
+    # the balance is the old one plus the opening balances
+    assert got.balance == without.balance + sum((o.amount for o in openings), D(0))
+    # never a credit while a counted line, an opening balance included, still owes something
+    assert got.credit == 0 or all(x.remaining == 0 for x in got.lines if x.counted)
+    assert cl.refundable_credit(got, D(0)) == max(D(0), got.credit - got.held_for_prices)
+    # the order of the rows given changes nothing
+    s2, p2, r2, o2 = list(sales), list(payments), list(refunds), list(openings)
+    rng.shuffle(s2)
+    rng.shuffle(p2)
+    rng.shuffle(r2)
+    rng.shuffle(o2)
+    again = compute_account(s2, p2, r2, openings=o2)
+    assert again.lines == got.lines and again.allocations == got.allocations
+    assert again.unspent == got.unspent and again.credit == got.credit
+    return without, got
+
+
+def test_random_accounts_with_opening_balances_keep_every_rule() -> None:
+    rng = random.Random(32)  # noqa: S311 - a fixed seed, not a secret
+    for _ in range(500):
+        sales, payments, refunds = _random_account(rng)
+        _check_spread(sales, payments, refunds, _random_openings(rng, payments), rng)
+
+
+def test_an_opening_balance_entered_after_the_payments_never_lowers_what_a_sale_was_paid() -> None:
+    rng = random.Random(1218)  # noqa: S311 - a fixed seed, not a secret
+    for _ in range(500):
+        sales, payments, refunds = _random_account(rng)
+        openings = _random_openings(rng, payments, after_all=True)
+        without, got = _check_spread(sales, payments, refunds, openings, rng)
+        for x in without.lines:
+            if x.kind == KIND_SALE:
+                assert got.line(KIND_SALE, x.item_id).paid >= x.paid  # type: ignore[union-attr]
 
 
 def test_an_opening_balance_without_a_moment_is_paid_by_every_payment() -> None:

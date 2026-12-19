@@ -62,6 +62,9 @@ DONE = {
     "cree": "Client créé. Pour ce qu'il devait avant l'application, ouvrez son compte et "
     "saisissez son solde d'ouverture.",
     "existe": "Ce client existe déjà : le voici. Aucun autre client n'a été créé.",
+    "existe_tel": "Ce client existe déjà : le voici. Aucun autre client n'a été créé. Il n'a pas "
+    "de téléphone : le numéro saisi n'a pas été enregistré ; ajoutez-le avec « Modifier » s'il "
+    "est le sien.",
 }
 Done = Annotated[str | None, Query(alias="fait", max_length=16)]
 
@@ -167,7 +170,9 @@ def new_client(request: Request, db: Db, clock: Now, auth: Auth, posted: Posted)
     except (ClientError, DBAPIError) as exc:
         status, message = _problem(db, exc)
         return _list_page(db, auth, clock, form=form, error=message, status_code=status)
-    return _go(made.client.id, "cree" if made.created else "existe")
+    if made.created:
+        return _go(made.client.id, "cree")
+    return _go(made.client.id, "existe_tel" if made.phone_dropped else "existe")
 
 
 # --- sales without a client (before /{client_id}) ---------------------------------------------

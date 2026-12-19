@@ -153,3 +153,59 @@ def test_the_form_warns_about_sales_before_and_saves_once_ticked(env: Env) -> No
         )  # fmt: skip
         assert done.status_code == 303 and done.headers["location"].endswith("fait=ouverture")
     assert len(rows(env, ClientOpeningBalance)) == 1
+
+
+# --- the moment stamped is read once the clients lock is held ----------------------------------
+
+
+def test_the_moment_stamped_is_read_after_the_lock(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A payment, an opening balance, its decision and its cancellation waiting behind another
+    writer carry the moment the lock was held, never the moment the request came in: so an
+    approval can never carry a time before a payment written while it waited."""
+    from datetime import datetime, timedelta
+
+    from app import client_links
+
+    client = office.found("Alpha Client", P1, pb="10000").id
+    clock = {"now": NOW}
+    real = client_links.lock_clients
+
+    def waited(db: Any, agency_id: int, **kw: Any) -> bool:
+        clock["now"] += timedelta(minutes=5)  # somebody else held it for 5 minutes
+        return real(db, agency_id, **kw)
+
+    def read() -> datetime:
+        return clock["now"]
+
+    monkeypatch.setattr(client_links, "lock_clients", waited)
+    paid = ca.record_payment(
+        office.db, office.accountant, client, amount="1000", method="cash",
+        received_by_user_id=office.accountant.id, request_key=key(), clock=read,
+    )  # fmt: skip
+    assert paid.row.created_at == NOW + timedelta(minutes=5)
+    office.db.commit()
+    entered = co.enter_opening(
+        office.db, office.accountant, client, amount="700", as_of="2026-01-01",
+        request_key=key(), clock=read, confirmed=True,
+    )  # fmt: skip
+    assert entered.row.created_at == NOW + timedelta(minutes=10)
+    office.db.commit()
+    decided = co.decide_opening(
+        office.db, office.manager, entered.row.id, decision="approve", clock=read
+    )
+    assert decided.row.created_at == NOW + timedelta(minutes=15)
+    office.db.commit()
+    cancelled = co.cancel_opening(
+        office.db, office.manager, entered.row.id, reason="saisi par erreur", clock=read
+    )
+    assert cancelled.row.created_at == NOW + timedelta(minutes=20)
+    office.db.commit()
+    # a fixed ``now`` stays the one moment of everything
+    fixed = ca.record_payment(
+        office.db, office.accountant, client, amount="1000", method="cash",
+        received_by_user_id=office.accountant.id, request_key=key(), now=NOW, clock=read,
+    )  # fmt: skip
+    assert fixed.row.created_at == NOW
+    office.db.commit()

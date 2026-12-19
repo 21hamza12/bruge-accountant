@@ -99,7 +99,7 @@ from app.client_ledger import (
     standing,
 )
 from app.client_links import in_group, root_id
-from app.clock import utc_now
+from app.clock import Clock, utc_now
 from app.comparison import TRNC_CANX
 from app.errors import UserError
 from app.formatting import date_fr, money_fr
@@ -576,7 +576,8 @@ class Opening:
     total. It counts (``client_ledger.OpeningItem``, dated ``as_of``) once it needs no approval
     or the manager approved it, until the manager cancels it. It **starts to count**
     (``counts_from``) when the manager entered it, or when the manager approved the
-    accountant's: a payment recorded until then never pays it."""
+    accountant's: a payment recorded until then pays it last, with what it has left once every
+    other line is paid."""
 
     row: ClientOpeningBalance
     owner: int  # the active client it stands for (merges followed)
@@ -1658,10 +1659,13 @@ def record_payment(
     chosen: Sequence[int] = (),
     now: datetime | None = None,
     ip: str | None = None,
+    clock: Clock = utc_now,
 ) -> Written:
     """Money received from a client. ``chosen``: the sales it pays first (ticked); the rest of
-    the money follows the oldest unpaid sales, an excess stays as a credit."""
-    moment = now or utc_now()
+    the money follows the oldest unpaid sales, an excess stays as a credit. ``now``: one fixed
+    moment for everything; without it, ``clock`` is read for the checks and again, for the
+    row's ``created_at``, once the clients lock is held."""
+    moment = now or clock()
     _require(db, actor, "record_client_payment", moment, ip)
     key = check_request_key(request_key)
     value = _amount(amount)
@@ -1704,6 +1708,8 @@ def record_payment(
         raise ClientAccountError(BAD_RECEIVER)
     ref = _reference(reference)
     client_links.lock_clients(db, agency_id)
+    if now is None:  # the stamp is read once the lock is held: never before a payment, an
+        moment = clock()  # opening balance or a decision written by whoever held it before
     found = existing()  # a double click that waited behind the first one
     if found is not None:
         return found

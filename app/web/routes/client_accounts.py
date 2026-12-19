@@ -357,7 +357,7 @@ def payment_add(
             db, auth.user, client_id, amount=form["amount"], method=form["method"],
             paid_on=form["paid_on"], reference=form["reference"],
             received_by_user_id=parse_db_id(form["received_by"]), chosen=chosen,
-            request_key=form["request_key"], now=clock(), ip=client_ip(request),
+            request_key=form["request_key"], clock=clock, ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -533,7 +533,7 @@ def opening_add(
         written = co.enter_opening(
             db, auth.user, client.id, amount=form["amount"], as_of=form["as_of"],
             note=form["note"], request_key=form["request_key"], confirmed=confirmed,
-            now=clock(), ip=client_ip(request),
+            clock=clock, ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -572,7 +572,7 @@ def opening_decide(
         ca.check_request_key(_text(posted, "request_key"))
         co.decide_opening(
             db, auth.user, opening_id, decision=_text(posted, "decision"),
-            note=_text(posted, "note"), client_id=owner, now=clock(), ip=client_ip(request),
+            note=_text(posted, "note"), client_id=owner, clock=clock, ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -601,7 +601,7 @@ def opening_cancel(
         ca.check_request_key(_text(posted, "request_key"))
         co.cancel_opening(
             db, auth.user, opening_id, reason=_text(posted, "reason"), client_id=owner,
-            now=clock(), ip=client_ip(request),
+            clock=clock, ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:

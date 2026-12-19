@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Encaissements") }}{% endblock %}
+
+{% macro cells(f) %}
+          <td class="num col-end">{{ f.client | money_fr }}</td>
+          <td class="num col-end">{{ f.counter | money_fr }}</td>
+          <td class="num col-end">{{ f.partner | money_fr }}</td>
+          <td class="num col-end">{{ f.received | money_fr }}</td>
+          <td class="num col-end">{{ f.given_back | money_fr }}</td>
+          <td class="num col-end">{{ f.net | money_fr }}</td>
+{% endmacro %}
+
+{% macro breakdown(id, title, head, lines, total) %}
+<section class="card" aria-labelledby="{{ id }}-title">
+  <h2 class="card-title" id="{{ id }}-title">{{ title }}</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('%(title)s (défilement horizontal)', title=title) }}">
+    <table class="table" id="{{ id }}" aria-labelledby="{{ id }}-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ head }}</th>
+          {% for _key, label in columns %}<th scope="col" class="col-end">{{ label }}</th>{% endfor %}
+          <th scope="col" class="col-end">{{ _("Total reçu") }}</th>
+          <th scope="col" class="col-end">{{ given_back_label }}</th>
+          <th scope="col" class="col-end">{{ _("Net") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for line in lines %}
+        <tr>
+          <td>{{ line.label }}</td>
+          {{ cells(line.figures) }}
+        </tr>
+      {% endfor %}
+        <tr class="row-total">
+          <td>{{ _("Total") }}</td>
+          {{ cells(total) }}
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endmacro %}
+
+{% block content %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<div class="toolbar">
+  <nav class="tabs" aria-label="{{ _('Période') }}">
+    {% for key, label in presets %}
+    <a class="tab-link" href="/money-received?period={{ key }}"{% if period and period.kind == key %} aria-current="true"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form class="date-form" method="get" action="/money-received">
+    <input type="hidden" name="period" value="custom">
+    <label for="start">{{ _("Du") }}</label>
+    <input id="start" name="start" type="date" value="{{ start }}" max="{{ today.isoformat() }}" required{% if error %} aria-describedby="form-error"{% endif %}>
+    <label for="end">{{ _("au") }}</label>
+    <input id="end" name="end" type="date" value="{{ end }}" max="{{ today.isoformat() }}" required{% if error %} aria-describedby="form-error"{% endif %}>
+    <button class="btn" type="submit">{{ _("Afficher") }}</button>
+  </form>
+</div>
+
+{% if report %}
+<section class="card" aria-labelledby="totals-title">
+  <h2 class="card-title" id="totals-title">{% if report.start == report.end %}{{ _("Encaissements du %(date)s", date=report.start | date_fr) }}{% else %}{{ _("Encaissements du %(start)s au %(end)s", start=report.start | date_fr, end=report.end | date_fr) }}{% endif %}</h2>
+  <p>{{ _("Reçu : %(received)s %(currency)s. Rendu aux clients : %(back)s %(currency)s. Net : %(net)s %(currency)s.", received=report.total.received | money_fr, back=report.total.given_back | money_fr, net=report.total.net | money_fr, currency=agency.currency) }}</p>
+  <p class="muted">{{ _("Paiements des clients, ventes payées au comptoir (le prix resté en fin de journée, puis chaque hausse au-dessus de ce que la vente a déjà reçu, le jour où elle est saisie) et paiements des partenaires. L'argent rendu aux clients est sur sa propre colonne, jamais déduit en silence.") }}</p>
+  <p class="muted" id="today-note">{{ _("Les chiffres sont lus sur les ventes telles qu'elles sont aujourd'hui : une vente au comptoir passée plus tard en « Crédit » quitte son jour d'origine.") }}</p>
+  <p class="muted" id="adjust-rule">{{ _("Un paiement partenaire saisi par erreur se corrige par un ajustement : le paiement reste dans les totaux, l'ajustement est montré à part.") }}</p>
+  {% if report.cancelled_payments.count %}<p id="cancelled-note">{{ _("Paiements clients annulés, non comptés : %(num)s (%(amount)s).", num=report.cancelled_payments.count, amount=report.cancelled_payments.amount | money_fr) }}</p>{% endif %}
+  {% if report.pending_refunds.count %}<p id="pending-note">{{ _("Remboursements en attente du gérant, non comptés : %(num)s (%(amount)s).", num=report.pending_refunds.count, amount=report.pending_refunds.amount | money_fr) }}</p>{% endif %}
+  {% if report.voided_unrefunded.count %}<p id="voided-note">{{ _("Ventes annulées sans remboursement : %(num)s (%(amount)s), hors des totaux : rien ne montre que cet argent a été gardé.", num=report.voided_unrefunded.count, amount=report.voided_unrefunded.amount | money_fr) }}</p>{% endif %}
+  {% if report.adjust_more.count or report.adjust_less.count %}<p id="adjust-note">{{ _("Ajustements partenaires à vérifier, hors des totaux : %(more)s en plus (%(more_amount)s), %(less)s en moins (%(less_amount)s).", more=report.adjust_more.count, more_amount=report.adjust_more.amount | money_fr, less=report.adjust_less.count, less_amount=report.adjust_less.amount | money_fr) }}</p>{% endif %}
+  {% if report.to_correct.count %}<p id="to-correct-note">{{ _("Ventes au comptoir avec un billet annulé, prix à corriger : %(num)s (%(amount)s).", num=report.to_correct.count, amount=report.to_correct.amount | money_fr) }}</p>{% endif %}
+  <p><a class="btn" href="/money-received/export.xlsx?period={{ period.kind }}&amp;start={{ report.start.isoformat() }}&amp;end={{ report.end.isoformat() }}">{{ _("Télécharger (Excel)") }}</a></p>
+</section>
+{% if report.by_method %}
+{{ breakdown("by-method", _("Par mode de paiement"), _("Mode"), report.by_method, report.total) }}
+{{ breakdown("by-day", _("Par jour"), _("Jour"), report.by_day, report.total) }}
+{% else %}
+<section class="card"><p class="muted">{{ _("Aucun encaissement sur cette période.") }}</p></section>
+{% endif %}
+{% endif %}
+{% endblock %}

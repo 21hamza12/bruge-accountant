@@ -400,3 +400,133 @@ Comptable et gérant ; les agents ne voient rien.
   pas, même quand il n'y a rien à relancer. Un client sans facture à relancer : « Rien à
   relancer » ; si ses factures impayées sont seulement mises à part (à annuler, avoir en
   attente), voyez la liste « Pas dans la relance ».
+
+## 14. Le résumé du matin (tableau de bord)
+
+En haut du tableau de bord, « Résumé du matin » montre la journée d'**hier** (le jour du
+calendrier d'avant, même un lundi : c'est alors le dimanche), comparée à avant-hier.
+
+- **Le gérant** y voit les chiffres de « Bilan des ventes » pour ce jour : ventes, billets,
+  remboursements s'il y en a, P.B, coût Amadeus, profit et marge. Le lien « Bilan des ventes
+  d'hier » ouvre le détail.
+- **La comptable** y voit le nombre de ventes et le « P.B total » d'hier et d'avant-hier, comme
+  sur la liste des journées ; jamais le coût, le profit ni la marge. Le lien ouvre la journée
+  d'hier.
+- **Les agents** ne voient pas ce bloc.
+- « **Provisoire** » : hier n'est pas encore clôturé, les chiffres peuvent encore changer.
+  « Aucune vente hier. » quand personne n'a vendu ce jour-là.
+- **À suivre**, pour le gérant et la comptable : les factures clients échues (nombre et reste
+  dû), les partenaires en retard (nombre et montant de leur plus ancienne période due), les
+  journées non clôturées (nombre et la plus ancienne, avec le lien pour la clôturer) et les
+  écarts en attente (ouverts ou répondus). Chaque ligne mène à sa page.
+- Si la base de données refuse une lecture, le tableau de bord s'ouvre quand même, sans ce
+  bloc.
+## 15. Créances par ancienneté et encaissements
+
+Comptable et gérant (menu, à côté de « Bilan des ventes ») ; les agents ne voient rien. Aucune
+de ces pages ne montre un coût, un profit ou une marge.
+
+- **Créances par ancienneté** (« Ce qu'on nous doit, par ancienneté ») : à la date choisie
+  (aujourd'hui par défaut, jamais dans le futur ni avant 2020), ce que chaque client et chaque
+  partenaire doit, réparti en **0 à 15 jours, 16 à 30, 31 à 60 et plus de 60 jours**, avec un
+  total par ligne et par colonne. L'âge se compte depuis le **jour de chaque dette** (le jour de
+  la vente, d'une ligne, d'un remboursement à rendre, du solde d'ouverture d'un partenaire).
+  Les paiements paient d'abord les dettes **les plus anciennes** : ce qui reste dû est le plus
+  récent. L'argent rendu au comptoir au-delà de ce que la vente permet se compte depuis le jour
+  où il a été rendu. Un partenaire désactivé reste listé (ce qu'il doit reste dû), marqué
+  « inactif ». Le total d'un client est exactement le solde de son compte ; un client fusionné est
+  sur le client gardé ; « Dettes sans nom » regroupe les ventes à crédit sans client. Un client
+  **en crédit** et un partenaire à qui **l'agence doit** de l'argent sont listés à part, jamais
+  déduits des colonnes. Une vente avec un billet annulé ne compte pas tant que son prix n'est
+  pas corrigé. Une date passée est recalculée à partir des ventes telles qu'elles sont
+  aujourd'hui. Fichier Excel.
+- **Encaissements** : sur la période choisie (aujourd'hui, cette semaine, ce mois, le mois
+  dernier ou des dates), l'argent reçu **par mode de paiement** et **par jour** : les paiements
+  des clients (« RG… »), les ventes payées au comptoir (comme le compte du client les lit :
+  ce que la vente garde, plus ce qui a été rendu au comptoir dans sa limite ; le prix resté en
+  fin de journée, puis chaque hausse, le jour où elle est saisie ; un prix baissé puis remonté
+  sans argent rendu n'est pas reçu deux fois ; ce qui a été rendu au-delà de la limite est dû
+  par le client (son compte et « Créances par ancienneté ») ; une vente qui a été sur
+  « Crédit » n'est payée que par ses paiements enregistrés) et les paiements des
+  partenaires. **L'argent rendu aux clients** a sa propre colonne, puis le **net**. Ne sont pas
+  comptés, et sont signalés : un paiement annulé, un remboursement qui attend le gérant, une
+  **vente au comptoir annulée** pour ce qui n'a pas été rendu (« Ventes annulées sans
+  remboursement » : rien ne montre que cet argent a été gardé), et les **ajustements
+  partenaires** approuvés de la période (« Ajustements partenaires à vérifier », en plus et en
+  moins) : un paiement partenaire saisi par erreur se corrige par un ajustement, et le paiement
+  reste dans les totaux. Une vente au comptoir avec un billet annulé est signalée pour que son
+  prix soit corrigé. Les chiffres sont lus sur les ventes telles qu'elles sont aujourd'hui : une
+  vente au comptoir passée plus tard en « Crédit » quitte son jour d'origine. Fichier Excel.
+
+## 16. Conseil de la semaine (gérant seulement)
+
+Depuis **« Bilan des ventes »**, le lien **« Conseil de la semaine (IA) »** ouvre une page où le
+gérant peut cliquer **« Demander le conseil de la semaine »**. L'IA donne 3 à 5 observations
+courtes sur la **dernière semaine complète** (du lundi au dimanche), comparée à la semaine d'avant.
+
+- **Ce que l'IA reçoit** : uniquement des totaux (ventes, billets, P.B, coût, commission, profit,
+  marge, remboursements), par jour de la semaine, par code de compagnie, et les ventes directes et
+  partenaires en deux totaux. **Aucun nom** de client, de passager, d'agent ou de partenaire,
+  aucun numéro de billet, aucun PNR.
+- **Ce n'est qu'un conseil** : la page le dit (« Conseil généré par l'IA à partir des totaux de
+  la semaine. À vérifier avant toute décision. »), avec la semaine et l'heure. L'IA ne propose
+  **jamais de prix** ; une réponse qui en propose un, ou qui donne un chiffre absent des totaux,
+  n'est pas gardée.
+- **Une fois par semaine** : redemander la même semaine affiche le conseil déjà reçu, sans
+  nouvel appel. Le gérant peut le **régénérer une seule fois**.
+- Le conseil compte dans le **budget IA** (comme la Discussion). Budget atteint, IA coupée ou
+  en panne : la page le dit et rien n'est enregistré.
+- Si une journée de la semaine n'était pas clôturée, le conseil est marqué **« Provisoire »**.
+- Le comptable et les agents ne voient ni la page ni le lien (elle contient le profit).
+
+## 17. Soldes d'ouverture (le premier jour)
+
+Ce que chaque client devait **avant** l'application, l'ancien logiciel ne pouvant pas donner la
+liste de ses factures impayées.
+
+- **Le premier jour**, pour chaque client qui devait encore de l'argent : ouvrez son compte
+  (« Comptes clients », puis le client), section **« Solde d'ouverture »**. Tapez **un seul
+  montant** (par exemple `45 000`) et **la date** à laquelle il était dû (par exemple le
+  1er janvier), avec une note si vous voulez (elle reste sur vos pages, jamais sur un document
+  pour le client). Pas de numéro de facture, pas de billet : c'est **un total**, sans détail.
+- Un client qui n'a encore **aucune vente** dans l'application : dans « Clients », section
+  **« Nouveau client »**, tapez son nom (et son téléphone si vous l'avez), puis « Créer le
+  client » ; ouvrez ensuite son compte pour saisir son solde. Si un client du même nom (et du
+  même téléphone) existe déjà, l'application l'affiche au lieu d'en créer un deuxième, y compris
+  quand ce nom et ce téléphone sont ceux d'un client fusionné dans un autre (c'est alors le
+  client gardé qui s'affiche). Si ce client n'a pas de téléphone, le numéro tapé n'est pas
+  enregistré et la page le dit : ajoutez-le avec « Modifier » s'il est le sien. Sa prochaine
+  vente saisie sous ce nom lui est rattachée.
+- **Ventes déjà saisies.** Si le client a déjà dans l'application des ventes datées du jour du
+  solde ou avant, l'application le dit (leur nombre et leur total : « Ces ventes sont déjà dans
+  le compte : ne les comptez pas deux fois ») et demande de cocher une case de confirmation
+  avant d'enregistrer.
+- **Le gérant approuve.** Le solde saisi par la comptable est « en attente du gérant » et ne
+  compte pas tant qu'il n'est pas approuvé (il est dans « À approuver » et dans le compteur du
+  tableau de bord). Celui que le gérant saisit compte tout de suite. Le gérant peut le refuser
+  (avec un motif d'au moins 5 caractères) ; un autre solde peut alors être saisi. Pour
+  approuver, la note est libre (même courte, ou vide). Tant qu'un solde attend le gérant, le
+  crédit du client qu'il prendrait ne peut pas être rendu.
+- **Un seul par client.** Une erreur sur un solde qui compte : le gérant l'**annule** avec un
+  motif (rien n'est effacé), puis le bon montant est saisi. Sur un client fusionné, saisissez
+  le solde sur le client gardé ; si deux clients avaient chacun un solde avant d'être fusionnés,
+  les deux comptent sur le client gardé.
+- **Ce qu'il change.** Le solde d'ouverture est une dette du client à sa date : le solde du
+  compte l'inclut. Il compte à partir du moment où il est saisi par le gérant, ou approuvé par
+  le gérant s'il a été saisi par la comptable. **Les paiements déjà enregistrés avant ce moment
+  ne changent pas de ventes** : ils restent sur les ventes qu'ils payaient, une facture « Payée »
+  le reste (elle ne redevient ni due, ni échue, ni dans une relance). Ce qui leur restait (le
+  crédit du client) paie le solde d'ouverture : il n'y a jamais un crédit à côté d'une dette.
+  Par exemple, un client qui avait payé 12 000 pour une vente de 10 000 et devait 5 000 avant
+  l'application doit 3 000 : s'il paie ces 3 000, son compte est soldé. Les paiements
+  enregistrés **après** vont d'abord à lui (la dette la plus ancienne), puis aux ventes, même
+  si on leur donne une date passée ; un paiement pour lequel on coche des ventes paie ces
+  ventes. Dans la « Situation de client », la ligne « Solde d'ouverture au … » (sa date) est placée
+  au jour où il a commencé à compter (saisi par le gérant, ou approuvé par lui), jamais avant :
+  une situation déjà imprimée pour une période passée reste la même après l'approbation. Une
+  période qui commence après ce jour le reprend dans « Solde au début ». Pour l'ancienneté de
+  la dette, c'est toujours sa date à lui qui compte. Dans
+  « Factures impayées », il est à part (« Soldes d'ouverture (hors factures) ») : ce n'est pas
+  une facture, il n'est ni dans le total des factures ni dans une relance (la page de la
+  relance dit seulement combien il reste dû dessus). Il n'a ni coût ni bénéfice et n'entre
+  jamais dans le bilan des ventes.

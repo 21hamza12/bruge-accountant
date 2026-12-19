@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Ce qu'on nous doit, par ancienneté") }}{% endblock %}
+
+{% macro aged(id, title, who, table, link) %}
+<section class="card" aria-labelledby="{{ id }}-title">
+  <h2 class="card-title" id="{{ id }}-title">{{ title }}</h2>
+  {% if table.rows %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('%(title)s (défilement horizontal)', title=title) }}">
+    <table class="table" id="{{ id }}" aria-labelledby="{{ id }}-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ who }}</th>
+          {% for _key, label, _low, _high in bands %}<th scope="col" class="col-end">{{ label }}</th>{% endfor %}
+          <th scope="col" class="col-end">{{ _("Total") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in table.rows %}
+        <tr>
+          <td>{% if row.ref and link %}<a href="{{ link }}{{ row.ref }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}{% if row.code %} <span class="agent-code">{{ row.code }}</span>{% endif %}{% if row.inactive %} <span class="pill pill-neutral">{{ _("inactif") }}</span>{% endif %}</td>
+          {% for amount in row.bands %}<td class="num col-end">{{ amount | money_fr }}</td>{% endfor %}
+          <td class="num col-end">{{ row.total | money_fr }}</td>
+        </tr>
+      {% endfor %}
+        <tr class="row-total">
+          <td>{{ _("Total") }}</td>
+          {% for amount in table.totals %}<td class="num col-end">{{ amount | money_fr }}</td>{% endfor %}
+          <td class="num col-end">{{ table.total | money_fr }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ _("Personne ne doit d'argent à l'agence à cette date.") }}</p>
+  {% endif %}
+</section>
+{% endmacro %}
+
+{% macro apart(id, title, note, table, link) %}
+{% if table.apart %}
+<section class="card" aria-labelledby="{{ id }}-title">
+  <h2 class="card-title" id="{{ id }}-title">{{ title }}</h2>
+  <p class="muted">{{ note }}</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('%(title)s (défilement horizontal)', title=title) }}">
+    <table class="table" id="{{ id }}" aria-labelledby="{{ id }}-title">
+      <thead><tr><th scope="col">{{ _("Nom") }}</th><th scope="col" class="col-end">{{ _("Montant") }}</th></tr></thead>
+      <tbody>
+      {% for a in table.apart %}
+        <tr>
+          <td>{% if link %}<a href="{{ link }}{{ a.ref }}">{{ a.label }}</a>{% else %}{{ a.label }}{% endif %}{% if a.code %} <span class="agent-code">{{ a.code }}</span>{% endif %}{% if a.inactive %} <span class="pill pill-neutral">{{ _("inactif") }}</span>{% endif %}</td>
+          <td class="num col-end">{{ a.amount | money_fr }}</td>
+        </tr>
+      {% endfor %}
+        <tr class="row-total"><td>{{ _("Total") }}</td><td class="num col-end">{{ table.apart_total | money_fr }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endmacro %}
+
+{% block content %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<div class="toolbar">
+  <form class="date-form" method="get" action="/owed-by-age">
+    <label for="au">{{ _("Situation au") }}</label>
+    <input id="au" name="au" type="date" value="{{ au }}" min="2020-01-01" max="{{ today.isoformat() }}" required{% if error %} aria-describedby="form-error"{% endif %}>
+    <button class="btn" type="submit">{{ _("Afficher") }}</button>
+  </form>
+</div>
+
+{% if report %}
+<section class="card" aria-labelledby="summary-title">
+  <h2 class="card-title" id="summary-title">{{ _("Ce qu'on nous doit au %(date)s", date=report.au | date_fr) }}</h2>
+  <p>{{ _("Clients : %(amount)s %(currency)s. Partenaires : %(partners)s %(currency)s.", amount=report.clients.total | money_fr, partners=report.partners.total | money_fr, currency=agency.currency) }}</p>
+  <p class="muted">{{ _("L'ancienneté se compte depuis le jour de chaque dette. Les paiements reçus paient d'abord les dettes les plus anciennes ; ce qui reste dû est vieilli depuis son propre jour. Une date passée est recalculée à partir des ventes telles qu'elles sont aujourd'hui.") }}</p>
+  <p><a class="btn" href="/owed-by-age/export.xlsx?au={{ report.au.isoformat() }}">{{ _("Télécharger (Excel)") }}</a></p>
+</section>
+{{ aged("clients", _("Clients"), _("Client"), report.clients, "/client-accounts/") }}
+{{ apart("clients-credit", _("Clients en crédit"), _("Ce que l'agence doit à ces clients : hors des colonnes ci-dessus."), report.clients, "/client-accounts/") }}
+{{ aged("partners", _("Partenaires"), _("Partenaire"), report.partners, "/partner-accounts/") }}
+{{ apart("partners-owed", _("Ce que l'agence doit aux partenaires"), _("Un solde en faveur du partenaire : montré à part, jamais déduit des colonnes ci-dessus."), report.partners, "/partner-accounts/") }}
+{% endif %}
+{% endblock %}

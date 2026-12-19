@@ -40,10 +40,41 @@
     </li>
   {% endfor %}
   </ul>
-  {% elif not notes %}
+  {% elif not notes and not openings %}
   <p class="muted">{{ _("Rien n'attend d'approbation.") }}</p>
   {% endif %}
 </section>
+{% if openings %}
+<section class="card" aria-labelledby="openings-title">
+  <h2 class="card-title" id="openings-title">{{ _("Soldes d'ouverture à approuver") }}</h2>
+  <p class="help">{{ _("Ce que le client devait avant l'application, en un seul total. Une fois approuvé, il compte dans le solde du client à sa date.") }}</p>
+  <ul class="list-plain">
+  {% for o in openings %}
+    <li class="card">
+      <p>{{ _("Solde d'ouverture de %(amount)s MRU au %(day)s", amount=o.amount | money_fr, day=o.row.as_of | date_fr) }} — <a href="/client-accounts/{{ o.client.id }}" dir="auto">{{ o.client.name }}</a></p>
+      <p class="muted">{% if o.row.note %}{{ _("Note : %(note)s", note=o.row.note) }} · {% endif %}{{ _("Saisi par %(who)s", who=names.get(o.row.created_by_user_id, "-")) }}</p>
+      {% if can_decide and o.row.created_by_user_id != me %}
+      <form class="form" method="post" action="/client-accounts/{{ o.client.id }}/opening/{{ o.row.id }}/decision">
+        {% include "_csrf.html" %}
+        <input type="hidden" name="request_key" value="{{ key }}">
+        <input type="hidden" name="back" value="waiting">
+        <div class="field">
+          <label for="note-opening-{{ o.row.id }}">{{ _("Motif (obligatoire pour refuser)") }}</label>
+          <input id="note-opening-{{ o.row.id }}" name="note" type="text" maxlength="500">
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" name="decision" value="approve">{{ _("Approuver") }}</button>
+          <button class="btn" type="submit" name="decision" value="reject">{{ _("Refuser") }}</button>
+        </div>
+      </form>
+      {% elif not can_decide %}
+      <p class="muted">{{ _("En attente du gérant.") }}</p>
+      {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% if notes %}
 <section class="card" aria-labelledby="notes-title">
   <h2 class="card-title" id="notes-title">{{ _("Factures à annuler par un avoir") }}</h2>

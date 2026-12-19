@@ -78,6 +78,8 @@ AI_BUDGET_SET = "ai_budget_set"  # the operator changed an agency's AI budget (t
 AGENCY_DETAILS_SAVED = "agency_details_saved"  # the names of the fields changed, never values
 PARTNER_STATEMENT_DOWNLOADED = "partner_statement_downloaded"  # ids and dates only
 SALES_REPORT_DOWNLOADED = "sales_report_downloaded"  # the two dates only
+# H2: « Ce qu'on nous doit, par ancienneté » or « Encaissements » as Excel: which, and dates only
+MONEY_REPORT_DOWNLOADED = "money_report_downloaded"
 PARTNER_OPENING_ENTERED = "partner_opening_entered"  # ids and the amount only
 PARTNER_REFUND_PROPOSED = "partner_refund_proposed"  # an Amadeus RFND line (F4): ids, amount
 # Clients (phase G1): ids, codes and the names of the fields changed, never a name or a phone.
@@ -100,6 +102,10 @@ CLIENT_CREDIT_NOTE_DECIDED = "client_credit_note_decided"
 CLIENT_CREDIT_NOTE_ISSUED = "client_credit_note_issued"
 # Client documents (phase G4): which one, the client's id and the dates, never a name.
 CLIENT_REPORT_DOWNLOADED = "client_report_downloaded"
+# Client opening balances (phase G6): ids, amounts and dates, never a name, a note or a reason.
+CLIENT_OPENING_ENTERED = "client_opening_balance_entered"
+CLIENT_OPENING_DECIDED = "client_opening_balance_decided"
+CLIENT_OPENING_CANCELLED = "client_opening_balance_cancelled"
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

@@ -202,3 +202,22 @@ def test_naive_clock_is_rejected(limiter_url: str) -> None:
 def test_limit_validates_its_numbers() -> None:
     with pytest.raises(ValueError, match="positive"):
         Limit("x", 0, 60)
+
+
+def test_purge_keeps_a_day_long_window_until_it_is_over(limiter_url: str) -> None:
+    """The weekly advice's daily cap per agency (H4) outlives the hourly purge of short windows."""
+    daily = ratelimit.WEEKLY_ADVICE_AGENCY_DAY
+    assert daily.window_seconds == 24 * 3600
+    engine = make_engine(limiter_url)
+    with make_session_factory(engine)() as s:
+        ratelimit.hit(s, daily, "agency-1", T0)
+        ratelimit.hit(s, LOGIN_PHONE, "old", T0)
+        s.commit()
+        removed = ratelimit.purge_expired_windows(s, T0 + timedelta(hours=3))
+        assert removed == 1  # the login window only
+        assert ratelimit.hit(s, daily, "agency-1", T0 + timedelta(hours=3)).count == 2
+        s.commit()
+        removed = ratelimit.purge_expired_windows(s, T0 + timedelta(days=2, hours=1))
+        left = s.scalar(select(func.count()).select_from(RateLimitBucket))
+    engine.dispose()
+    assert removed == 1 and left == 0

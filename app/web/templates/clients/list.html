@@ -3,6 +3,7 @@
 {% block title %}{{ _("Clients") }}{% endblock %}
 {% block content %}
 {{ waiting_note(waiting) }}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
 <section class="card" aria-labelledby="clients-title">
   <h2 class="card-title" id="clients-title">{{ _("Clients") }}</h2>
   <p class="help">{{ _("Les clients des ventes directes, créés à partir des ventes. Les partenaires ont leur propre compte.") }}</p>
@@ -56,5 +57,22 @@
   {% else %}
   <p class="muted">{{ _("Aucun client pour le moment.") }}</p>
   {% endif %}
+</section>
+<section class="card" aria-labelledby="new-client-title">
+  <h2 class="card-title" id="new-client-title">{{ _("Nouveau client") }}</h2>
+  <p class="help">{{ _("Pour un client qui devait de l'argent avant l'application et n'a encore aucune vente saisie : créez-le, puis saisissez son solde d'ouverture dans son compte. Sa prochaine vente sous ce nom lui sera rattachée. Si le client existe déjà, il est affiché au lieu d'en créer un autre.") }}</p>
+  <form class="form" method="post" action="/clients/new">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="request_key" value="{{ request_key }}">
+    <div class="field">
+      <label for="new-name">{{ _("Nom") }}</label>
+      <input id="new-name" name="name" type="text" required maxlength="120" autocomplete="off" value="{{ form.name }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <div class="field">
+      <label for="new-phone">{{ _("Numéro de téléphone (facultatif)") }}</label>
+      <input id="new-phone" name="phone" type="tel" inputmode="tel" maxlength="64" autocomplete="off" value="{{ form.phone }}"{% if error %} aria-describedby="form-error"{% endif %}>
+    </div>
+    <button class="btn btn-primary" type="submit">{{ _("Créer le client") }}</button>
+  </form>
 </section>
 {% endblock %}

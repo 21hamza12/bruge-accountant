@@ -22,6 +22,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.client_invoices import STATUS_LABELS
+from app.client_openings import OpeningDebts
 from app.client_reports import (
     RECOMPUTED_NOTE,
     TO_CHECK,
@@ -39,6 +40,8 @@ DATE_FORMAT: Final = "dd/mm/yyyy"
 UNPAID_TITLE: Final = "FACTURES IMPAYÉES"
 SITUATION_TITLE: Final = "SITUATION DE CLIENT"
 APART_TITLE: Final = "À annuler par un avoir (hors totaux, ne pas relancer)"
+OPENINGS_TITLE: Final = "Soldes d'ouverture (hors factures, hors totaux)"
+OPENINGS_COLUMNS: Final = ("Client", "Code", "Date du solde", "Solde d'ouverture", "Reste")
 PENDING: Final = "Annulation en attente du gérant"
 TO_CANCEL: Final = "À annuler par un avoir"
 UNPAID_COLUMNS: Final = (
@@ -124,9 +127,16 @@ def _invoice_row(ws: Worksheet, row: int, r: UnpaidRow, name: str, code: str, no
         _text(ws, row, 10, note)
 
 
-def build_unpaid_xlsx(found: UnpaidList, *, agency_name: str, currency: str) -> bytes:
+def build_unpaid_xlsx(
+    found: UnpaidList,
+    *,
+    agency_name: str,
+    currency: str,
+    openings: OpeningDebts | None = None,
+) -> bytes:
     """« Factures impayées »: per client, its invoices and a subtotal, then the total; the
-    invoices to cancel apart, out of every total."""
+    opening balances still owed (G6: not invoices) and the invoices to cancel apart, out of
+    every total."""
     wb, ws = _new("Factures impayées")
     _text(ws, 1, 1, agency_name, bold=True)
     _text(ws, 2, 1, UNPAID_TITLE, bold=True)
@@ -148,6 +158,21 @@ def build_unpaid_xlsx(found: UnpaidList, *, agency_name: str, currency: str) -> 
     _money(ws, row, 6, found.total, bold=True)
     _money(ws, row, 7, found.paid, bold=True)
     _money(ws, row, 8, found.remaining, bold=True)
+    if openings is not None and openings.rows:
+        row += 2
+        _text(ws, row, 1, OPENINGS_TITLE, bold=True)
+        row += 1
+        _head(ws, row, OPENINGS_COLUMNS)
+        for o in openings.rows:
+            row += 1
+            _text(ws, row, 1, o.client.name)
+            _text(ws, row, 2, o.client.code)
+            _date(ws, row, 3, o.as_of)
+            _money(ws, row, 4, o.amount)
+            _money(ws, row, 5, o.remaining)
+        row += 1
+        _text(ws, row, 1, "Total", bold=True)
+        _money(ws, row, 5, openings.total, bold=True)
     if found.apart:
         row += 2
         _text(ws, row, 1, APART_TITLE, bold=True)

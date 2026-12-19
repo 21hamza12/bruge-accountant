@@ -75,6 +75,7 @@ class Reminder:
     today: date
     block: Mapping[str, str]  # the agency's details, as printed on its documents
     currency: str = "MRU"
+    opening: Decimal = ZERO  # what the opening balance still owes (G6), in ``outside``
 
     @property
     def empty(self) -> bool:
@@ -95,7 +96,8 @@ class Reminder:
     @property
     def outside(self) -> Decimal:
         """What the account owes besides these invoices (sales not invoiced, cash given back
-        beyond what a sale allows, invoices left out): the reminder does not ask for it."""
+        beyond what a sale allows, invoices left out, the opening balance): the reminder does
+        not ask for it."""
         return max(ZERO, self.balance - self.total)
 
     @property
@@ -187,6 +189,7 @@ def prepare_reminder(
         balance=acc.balance,
         today=day,
         block=block,
+        opening=acc.opening_owed,
     )
 
 

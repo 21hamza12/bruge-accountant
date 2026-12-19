@@ -26,6 +26,7 @@ from starlette.responses import RedirectResponse, Response
 
 from app import audit
 from app import client_invoices as ci
+from app import client_openings as co
 from app import client_reminders as reminders
 from app import client_reports as cr
 from app import export_client_reports as export
@@ -83,6 +84,7 @@ def unpaid(request: Request, db: Db, clock: Now, auth: Auth) -> Response:
         headers=NO_STORE,
         **shell_context(db, auth, ACTIVE_CLIENTS),
         found=cr.unpaid_invoices(db, auth.user, today=clock().date()),
+        openings=co.opening_debts(db, auth.user),
         labels=ci.STATUS_LABELS,
     )
 
@@ -94,6 +96,7 @@ def unpaid_print(request: Request, db: Db, clock: Now, auth: Auth) -> Response:
         "client_reports/unpaid_print.html",
         headers=NO_STORE,
         found=cr.unpaid_invoices(db, auth.user, today=clock().date()),
+        openings=co.opening_debts(db, auth.user),
         block=ci._agency_block(db, auth.user.agency_id),
         labels=ci.STATUS_LABELS,
     )
@@ -105,7 +108,10 @@ def unpaid_xlsx(request: Request, db: Db, clock: Now, auth: Auth) -> Response:
     today = clock().date()
     found = cr.unpaid_invoices(db, auth.user, today=today)
     agency = _agency(db, auth)
-    content = export.build_unpaid_xlsx(found, agency_name=agency.name, currency=agency.currency)
+    content = export.build_unpaid_xlsx(
+        found, agency_name=agency.name, currency=agency.currency,
+        openings=co.opening_debts(db, auth.user),
+    )  # fmt: skip
     _audit(db, request, auth, clock, report="unpaid", day=today.isoformat())
     return _download(content, export.unpaid_filename(today))
 

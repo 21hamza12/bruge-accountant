@@ -29,6 +29,7 @@ from starlette.responses import Response
 from app import alerting, db_roles
 from app.ai.chat_client import AnthropicChatClient, ChatModelClient
 from app.ai.client import AnthropicTranscriber, TranscribeClient
+from app.branding import PRODUCT_NAME
 from app.clock import Clock, utc_now
 from app.db import make_engine, make_session_factory
 from app.observability import configure_logging, quiet_libraries
@@ -172,7 +173,7 @@ def create_app(
             engine.dispose()
 
     app = FastAPI(
-        title="Bruge Accountant",
+        title=PRODUCT_NAME,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

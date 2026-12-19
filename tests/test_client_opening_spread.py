@@ -345,7 +345,9 @@ def test_a_past_statement_reads_the_same_after_a_backdated_opening_is_approved(
         return int(made.sale.id)
 
     first = sell(date(2026, 3, 1), "10000")
-    client = office.client_of(first).id
+    owner = office.client_of(first)
+    assert owner is not None
+    client = owner.id
     sell(date(2026, 6, 10), "2000")
     pay(office, client, "3000", 0, paid_on="2026-03-01")
     pay(office, client, "4000", 0, paid_on="2026-07-01")

@@ -136,8 +136,10 @@ def add_agency_with_manager(
     name: str,
     phone: str,
     display_name: str,
-    password_hash: str,
+    password_hash: str | None,
     operator: str | None = None,
+    *,
+    currency: str = "MRU",
 ) -> BootstrapResult:
     """Add an agency, its first manager and the ``agency_bootstrapped`` audit event to the
     CALLER's open transaction (nothing is committed), and leave the session bound to the new
@@ -145,8 +147,11 @@ def add_agency_with_manager(
     inside one, so it is all or nothing. On error the caller rolls back and restores the binding.
 
     ``phone`` is E.164 and ``password_hash`` an Argon2 hash; validating and hashing is the
-    caller's job. Works under FORCEd row-level security: both lookups use the narrow policies, the
-    id is taken from the sequence and bound as the tenant before the first INSERT.
+    caller's job. ``password_hash=None`` (the platform owner's page, phase I) leaves the manager
+    without a password and with ``must_change_password``: the caller then issues the first
+    temporary password (``temp_passwords.issue_temporary_password``). Works under FORCEd
+    row-level security: both lookups use the narrow policies, the id is taken from the sequence
+    and bound as the tenant before the first INSERT.
     """
     if get_agency_by_slug(session, slug) is not None:
         raise AlreadyExistsError("slug")
@@ -156,7 +161,7 @@ def add_agency_with_manager(
     agency_id = _next_agency_id(session)
     if agency_id is not None:
         rebind_tenant(session, agency_id)
-    agency = Agency(slug=slug, name=name)
+    agency = Agency(slug=slug, name=name, currency=currency)
     if agency_id is not None:
         agency.id = agency_id
     session.add(agency)
@@ -168,7 +173,7 @@ def add_agency_with_manager(
         role=ROLE_MANAGER,
         display_name=display_name,
         password_hash=password_hash,
-        must_change_password=False,
+        must_change_password=password_hash is None,
     )
     session.add(user)
     session.flush()

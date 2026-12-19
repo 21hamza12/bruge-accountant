@@ -1,8 +1,8 @@
 """Command line interface.
 
 ``python -m app <command>`` with command one of: init-db, add-agency, bootstrap-agency,
-reset-password, ai-budget, ai-smoke, grant-app-role, purge-expired, import, seed-demo,
-link-clients.
+create-owner, reset-password, ai-budget, ai-smoke, grant-app-role, purge-expired, import,
+seed-demo, link-clients.
 
 Exit codes: 0 success, 1 failure (database, file, parse), 2 usage or refusal (bad arguments, a
 name already taken, a role that may not be used), 130 interrupted at the password prompt.
@@ -53,6 +53,7 @@ from app.demo import (
 from app.formatting import money
 from app.ingest import IngestResult, check_bytes, ingest_report, sanitize_filename
 from app.observability import quiet_libraries
+from app.owner.auth import OwnerExistsError, create_owner
 from app.parsing.amadeus import MAX_FILE_BYTES, ParseError, parse_report
 from app.repository import (
     AlreadyExistsError,
@@ -149,6 +150,28 @@ def _build_parser() -> argparse.ArgumentParser:
     boot.add_argument("--manager-phone", required=True, help="the manager's login phone number")
     boot.add_argument("--manager-name", required=True, help="the manager's display name")
     boot.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="read the password from the first line of standard input instead of prompting",
+    )
+
+    owner = sub.add_parser(
+        "create-owner",
+        parents=[db_option],
+        allow_abbrev=False,
+        help="create the platform owner's account (/owner; needs the owner database connection)",
+        description=(
+            "Create the account of the platform owner, who signs in at /owner/login and belongs "
+            "to no agency. The password is read from a prompt (asked twice) or, with "
+            "--password-stdin, from the first line of standard input; it is never accepted as "
+            "an argument and never printed. The owner must choose a new password at the first "
+            "sign-in. Run it with the owner connection like bootstrap-agency: "
+            'DATABASE_URL="$MIGRATION_DATABASE_URL".'
+        ),
+    )
+    owner.add_argument("--phone", required=True, help="the owner's login phone number")
+    owner.add_argument("--name", required=True, help="the owner's display name")
+    owner.add_argument(
         "--password-stdin",
         action="store_true",
         help="read the password from the first line of standard input instead of prompting",
@@ -495,6 +518,46 @@ def _bootstrap(url: str, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _create_owner(url: str, args: argparse.Namespace) -> int:
+    name = " ".join(args.name.split())
+    if not name or len(name) > 100:
+        return _fail("the owner's name must be 1 to 100 characters", EXIT_USAGE)
+    try:
+        phone = normalize_phone(args.phone)
+        password = _read_password(args.password_stdin)
+    except _PromptEnded as exc:
+        print(file=sys.stderr)  # the prompt left the cursor mid-line
+        return _fail(str(exc), exc.code)
+    except (InvalidPhoneError, ValueError) as exc:
+        return _fail(str(exc), EXIT_USAGE)
+    problem = password_policy_error(password, phone)
+    if problem is not None:
+        return _fail(problem, EXIT_USAGE)
+    password_hash = hash_password(password)
+    del password  # only the hash goes any further
+    engine = make_engine(url)
+    try:
+        with make_session_factory(engine)() as session:
+            owner_id = create_owner(
+                session, phone, name, password_hash, utc_now(), operator=_operator()
+            )
+    except OwnerExistsError:
+        return _fail("an owner with this phone number already exists", EXIT_USAGE)
+    except IntegrityError as exc:
+        if not _is_unique_violation(exc):
+            raise
+        return _fail("an owner with this phone number already exists", EXIT_USAGE)
+    finally:
+        engine.dispose()
+    print(
+        "Owner created. Sign in at /owner/login; a new password must be chosen at the first "
+        "sign-in.",
+        file=sys.stderr,
+    )
+    _emit({"owner_id": owner_id, "phone": mask_phone(phone)})
+    return EXIT_OK
+
+
 def _reset_password(url: str, args: argparse.Namespace) -> int:
     try:
         phone = normalize_phone(args.phone)
@@ -818,11 +881,11 @@ def _database_failure(exc: SQLAlchemyError) -> int:
     lowered = detail.lower()
     if "no such table" in lowered or "does not exist" in lowered:
         return _fail("database is not ready; run: init-db", EXIT_FAILURE)
-    if "permission denied" in lowered:
+    if "permission denied" in lowered or "row-level security" in lowered:
         return _fail(
             f"database error: {detail}\nAdministrative commands (add-agency, bootstrap-agency, "
-            "ai-budget) need the owner connection, not the web application's role: run them with "
-            "DATABASE_URL set to the value of MIGRATION_DATABASE_URL.",
+            "create-owner, ai-budget) need the owner connection, not the web application's role: "
+            "run them with DATABASE_URL set to the value of MIGRATION_DATABASE_URL.",
             EXIT_FAILURE,
         )
     return _fail(f"database error: {detail}", EXIT_FAILURE)
@@ -925,6 +988,8 @@ def _dispatch(args: argparse.Namespace, url: str) -> int:
         return _add_agency(url, args.slug, args.name)
     if args.command == "bootstrap-agency":
         return _bootstrap(url, args)
+    if args.command == "create-owner":
+        return _create_owner(url, args)
     if args.command == "reset-password":
         return _reset_password(url, args)
     if args.command == "ai-budget":
@@ -945,7 +1010,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     if raw_argv[:1] == ["seed-demo"] and environment_is_production():
         return _fail("seed-demo never runs in production (ENV=production)", EXIT_USAGE)
-    if raw_argv[:1] in (["bootstrap-agency"], ["seed-demo"]):
+    if raw_argv[:1] in (["bootstrap-agency"], ["seed-demo"], ["create-owner"]):
         refusal = _password_argument_error(raw_argv)
         if refusal is not None:
             return _fail(refusal, EXIT_USAGE)

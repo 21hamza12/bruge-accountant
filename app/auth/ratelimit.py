@@ -121,6 +121,12 @@ CLIENT_READ_USER = Limit("client_read_user", 600, 3600)
 CLIENT_WRITE_USER = Limit("client_write_user", 300, 3600)
 # Guesses at the current password of a logged-in account (stolen-session brute force).
 PASSWORD_CHANGE_USER = Limit("password_change_user", 5, 15 * 60)
+# The platform owner (phase I). Sign-in: 5 failures in 15 minutes per phone, on top of the
+# shared LOGIN_IP flood guard (failures only, like the agencies' login).
+OWNER_LOGIN_PHONE = Limit("owner_login_phone", 5, 15 * 60)
+# Every owner write (add an agency, suspend, reactivate, record or cancel a payment): 120 an hour
+# for each owner stops a script or a stuck client, not a person.
+OWNER_WRITE = Limit("owner_write", 120, 3600)
 
 
 @dataclass(frozen=True)

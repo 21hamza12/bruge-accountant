@@ -1,6 +1,7 @@
 """The command line against Postgres row-level security, in both deployment modes.
 
-``add-agency`` needs the owner connection (the app role may not insert agencies); ``import`` runs
+``add-agency`` needs the owner connection (the app role may insert an agency only under the
+platform owner's binding, since migration 0026); ``import`` runs
 with the connection the application uses: the app role, or the owner in single-role mode.
 """
 
@@ -98,6 +99,8 @@ def test_the_app_role_cannot_add_agencies_and_is_told_which_connection_to_use(
         pytest.skip("the owner is the app connection in single-role mode")
     code, out, err = run(capsys, "add-agency", "nope", "Nope", "--db", rls_db.app_url)
     assert (code, out) == (1, "")
-    assert "permission denied" in err
+    # Since 0026 the app role may INSERT an agency, but only under the owner's binding
+    # (the RESTRICTIVE owner_only_insert policy): the CLI still needs the owner connection.
+    assert "permission denied" in err or "row-level security" in err
     assert "MIGRATION_DATABASE_URL" in err
     assert "Traceback" not in err

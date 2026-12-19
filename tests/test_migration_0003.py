@@ -28,7 +28,9 @@ from tests.rls_support import tables_missing_rls
 # privileges the application role must hold on each table, and nothing else
 READ_WRITE = {"SELECT", "INSERT", "UPDATE"}
 EXPECTED_TABLE_PRIVILEGES = {
-    "agencies": {"SELECT"},
+    # INSERT and UPDATE since 0026: the platform owner adds and suspends agencies from the web
+    # (owner_only_insert and owner_only_update keep both to the owner binding).
+    "agencies": READ_WRITE,
     "alembic_version": {"SELECT"},
     "uploads": READ_WRITE,
     "tickets": READ_WRITE,

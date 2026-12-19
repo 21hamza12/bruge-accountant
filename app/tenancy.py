@@ -23,6 +23,10 @@ Rules of the binding:
   database would no longer have the setting while ``session.info`` still said "bound". They raise
   :class:`TenantBindingError` there instead (the simpler of the two fixes: no event to keep in
   step). Bind first, then open savepoints.
+* The platform owner (phase I) has a binding of its own, ``app.owner_id`` (:func:`bind_owner`),
+  re-applied by the same listener. A session never carries both from a request:
+  :func:`bind_tenant` and :func:`bind_owner` refuse each other; only the owner's admin steps use
+  :func:`rebind_tenant` for the time of one transaction (adding an agency).
 * Row-level security contains forgotten-filter and IDOR bugs. It does not contain SQL injection:
   a query that can run ``set_config`` can switch tenant. That is why ``set_config`` may only
   appear in this module (code guard) and all SQL goes through the ORM.
@@ -40,8 +44,23 @@ INFO_KEY = "bruge.agency_id"
 
 # The only other settings the application may set. They feed the narrow SELECT policies of
 # migration 0003 that let a login (exact phone), a session lookup (exact token hash) or the admin
-# CLI (exact agency slug) find one row before the tenant is known.
-LOOKUP_KEYS = frozenset({"app.login_phone", "app.session_token_hash", "app.agency_slug"})
+# CLI (exact agency slug) find one row before the tenant is known; and the two of migration 0026
+# that do the same for the platform owner's sign-in and session (phase I).
+LOOKUP_KEYS = frozenset(
+    {
+        "app.login_phone",
+        "app.session_token_hash",
+        "app.agency_slug",
+        "app.owner_login_phone",
+        "app.owner_session_token_hash",
+    }
+)
+
+# The platform owner's binding (phase I, migration 0026): a second setting, read by the owner
+# policies only (``app_current_owner_id()``). Separate from the tenant on purpose: an agency
+# request never carries it, and ``bind_tenant`` / ``bind_owner`` refuse each other.
+OWNER_SETTING = "app.owner_id"
+OWNER_INFO_KEY = "lyam.owner_id"
 
 
 def set_config_statement(key: str, value: str) -> Any:
@@ -95,13 +114,19 @@ def bind_tenant(session: Session, agency_id: int) -> None:
     """Scope this session to one agency, now and in every later transaction.
 
     Binding the agency the session already has does nothing. Binding a different one raises
-    :class:`TenantBindingError`: use :func:`rebind_tenant` where switching is the intent.
+    :class:`TenantBindingError`: use :func:`rebind_tenant` where switching is the intent. A
+    session that has the platform owner bound is refused too: an agency request never mixes with
+    the owner's binding (only the owner's own admin step uses :func:`rebind_tenant`).
     """
     _check_agency_id(agency_id)
     current = bound_tenant(session)
     if current == agency_id:
         return  # nothing changes, so a savepoint is no problem
     _refuse_in_savepoint(session)
+    if bound_owner(session) is not None:
+        raise TenantBindingError(
+            "the session has the platform owner bound; an agency binding is refused"
+        )
     if current is not None:
         raise TenantBindingError(
             f"the session is already bound to agency {current}; refusing to re-point it to "
@@ -147,10 +172,56 @@ def lookup_scope(session: Session, key: str, value: str) -> None:
         _set_config(session.connection(), key, value)
 
 
+def bound_owner(session: Session) -> int | None:
+    """The platform owner this session is bound to, if any."""
+    value = session.info.get(OWNER_INFO_KEY)
+    return value if isinstance(value, int) else None
+
+
+def bind_owner(session: Session, owner_id: int) -> None:
+    """Bind the platform owner (phase I), now and in every later transaction: the owner policies
+    of migration 0026 compare ``app.owner_id`` with it. Same rules as :func:`bind_tenant`: the
+    same owner again does nothing, another owner raises, never inside a savepoint. A session that
+    has an agency bound is refused: the owner's pages never run under a tenant binding."""
+    if isinstance(owner_id, bool) or not isinstance(owner_id, int):
+        raise TypeError("owner_id must be an int")
+    if owner_id <= 0:
+        raise ValueError("owner_id must be positive")
+    current = bound_owner(session)
+    if current == owner_id:
+        return
+    _refuse_in_savepoint(session)
+    if current is not None:
+        raise TenantBindingError(
+            f"the session is already bound to owner {current}; refusing to re-point it"
+        )
+    if bound_tenant(session) is not None:
+        raise TenantBindingError("the session has an agency bound; an owner binding is refused")
+    session.info[OWNER_INFO_KEY] = owner_id
+    if _is_postgres(session.get_bind()):
+        was_open = session.in_transaction()
+        connection = session.connection()  # begins a transaction; after_begin then applies it
+        if was_open:
+            _set_config(connection, OWNER_SETTING, str(owner_id))
+
+
+def unbind_owner(session: Session) -> None:
+    """Forget the bound owner, now (inside a transaction the setting is emptied at once)."""
+    _refuse_in_savepoint(session)
+    had_binding = session.info.pop(OWNER_INFO_KEY, None) is not None
+    if had_binding and _is_postgres(session.get_bind()) and session.in_transaction():
+        _set_config(session.connection(), OWNER_SETTING, "")
+
+
 def _after_begin(session: Session, transaction: SessionTransaction, connection: Connection) -> None:
+    if not _is_postgres(connection):
+        return
     agency_id = bound_tenant(session)
-    if agency_id is not None and _is_postgres(connection):
+    if agency_id is not None:
         _set_config(connection, TENANT_SETTING, str(agency_id))
+    owner_id = bound_owner(session)
+    if owner_id is not None:
+        _set_config(connection, OWNER_SETTING, str(owner_id))
 
 
 event.listen(Session, "after_begin", _after_begin)

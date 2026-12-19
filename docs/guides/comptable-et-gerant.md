@@ -405,11 +405,12 @@ de ces pages ne montre un coût, un profit ou une marge.
   aujourd'hui. Fichier Excel.
 - **Encaissements** : sur la période choisie (aujourd'hui, cette semaine, ce mois, le mois
   dernier ou des dates), l'argent reçu **par mode de paiement** et **par jour** : les paiements
-  des clients (« RG… »), les ventes payées au comptoir (le prix resté en fin de journée, puis
-  chaque hausse **au-dessus de ce que la vente a déjà reçu**, le jour où elle est saisie : un
-  prix baissé puis remonté sans argent rendu n'est pas reçu deux fois ; s'il a été remonté après
-  un remboursement au comptoir, il est reçu de nouveau jusqu'à ce qui a été rendu ; une vente
-  qui a été sur « Crédit » n'est payée que par ses paiements enregistrés) et les paiements des
+  des clients (« RG… »), les ventes payées au comptoir (comme le compte du client les lit :
+  ce que la vente garde, plus ce qui a été rendu au comptoir dans sa limite ; le prix resté en
+  fin de journée, puis chaque hausse, le jour où elle est saisie ; un prix baissé puis remonté
+  sans argent rendu n'est pas reçu deux fois ; ce qui a été rendu au-delà de la limite est dû
+  par le client (son compte et « Créances par ancienneté ») ; une vente qui a été sur
+  « Crédit » n'est payée que par ses paiements enregistrés) et les paiements des
   partenaires. **L'argent rendu aux clients** a sa propre colonne, puis le **net**. Ne sont pas
   comptés, et sont signalés : un paiement annulé, un remboursement qui attend le gérant, une
   **vente au comptoir annulée** pour ce qui n'a pas été rendu (« Ventes annulées sans

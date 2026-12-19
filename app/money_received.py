@@ -9,21 +9,27 @@ amounts received only: no cost, no profit, no margin.
   out and counted apart;
 * **sales paid at the counter**: a direct sale never on « Crédit » in any version (a « counter
   sale », the rule of ``client_accounts``: a credit sale is paid only by recorded payments,
-  whatever its method says), read from the prices of its till (``Version.counts``: the price
-  that stood at the end of a day), under the sale's method now. Its first price is received on
-  the day the sale is filed under. A later price counts only for the part above what the sale
-  still holds: what it received so far minus the counted cash given back on it at the counter
-  before that day (``refunded_on`` strictly before the day the price was saved). So a price
-  lowered then raised back with no cash given back receives nothing new (1 000, 800, 1 000:
-  1 000 received), a price raised above its highest receives the part above, and a price raised
-  back after cash went back receives again up to what went back (1 000, 800 with 200 given
-  back, 1 000: 1 000 received, 200 given back, 200 received). A price lowered is never money
-  received again: what went back is a refund at the counter (below). A sale of the period now
-  holding a cancelled ticket (decision 31) is counted apart too, so its price gets corrected;
-* a **voided counter sale** counts in the totals only up to the counted cash given back on it
-  at the counter (any day), its oldest receipts first: « received 1 000, gave back 1 000 »
-  shows both. What is left of it is not shown as received: it is listed apart, « Ventes
-  annulées sans remboursement » (the sales and the amount of their receipts in the period);
+  whatever its method says), under the sale's method now. **How much** follows the client
+  ledger, read through its own ``SaleItem`` (``SaleRow.item``, as every account reads the sale),
+  over the sale's whole history whatever the period asked: ``keeps + min(counter_given,
+  allowed)`` (``counter_total``): what the sale keeps now plus the counted cash given back on it
+  at the counter that the ledger allows (``allowed = rises − keeps``). **On which day**
+  (``receipts``): from the prices of its till (``Version.counts``: the price that stood at the
+  end of a day, ``SaleItem.till``), the first price on the day the sale is filed under, then each
+  price rise on the day it was saved, oldest first, until that total is spent; a rise it does
+  not reach receives nothing. So 1 000 → 800 → 1 000 with nothing given back receives 1 000;
+  with 200 given back (before or after the raise, within the limit or by the manager beyond
+  it) 1 000 then 200 on the day of the raise, 200 given back: net 1 000, and the ledger owes
+  nothing either way. A price lowered with nothing given back yet receives the lower price (the
+  difference is what may still go back at the counter, ``counter_room``). A sale of the period
+  now holding a cancelled ticket (decision 31) is counted apart too, so its price gets
+  corrected; while it waits, it receives at most what its till shows (the ledger counts it
+  only once corrected);
+* a **voided counter sale** (or one whose every ticket is cancelled: it keeps nothing) thus
+  counts in the totals ``min(counter_given, allowed)`` (``allowed`` is then its price rises),
+  its oldest receipts first: « received 1 000, gave back 1 000 » shows both. What its till
+  received day by day beyond that is not shown as received: it is listed apart, « Ventes
+  annulées sans remboursement » (the sales and the amount dated in the period);
 * **partner payments** (``partner_payments``) on their day. A partner payment typed wrongly is
   corrected by an ``AJUSTEMENT`` line, which is not money: the payment stays in the totals, and
   the period's approved ``AJUSTEMENT`` lines are listed apart by sign (« Ajustements
@@ -32,6 +38,15 @@ amounts received only: no cost, no profit, no margin.
 **Money given back** is shown on its own column, never netted silently: client refunds that count
 (at the counter, or from the credit), on the day typed, under their method. A refund waiting for
 the manager is not counted (shown apart). The net is received minus given back.
+
+**How the two pages reconcile**, per counter sale: received − given back at the counter =
+``keeps − max(0, counter_given − allowed)``. The last term is the ledger's counter debt
+(``SaleItem.counter_owed``, on « Créances » and the client's account): cash given back beyond
+what the sale allows is given back here and owed there, so the net here plus the debt there
+is what the sale keeps. The exceptions, documented: a voided sale is on no account (its debt,
+were cash ever given back beyond its price rises, shows as a negative net here only); a sale
+waiting for its price counts nothing on the ledger until corrected; a counter sale later put
+on « Crédit » leaves this page while what went back on it stays (the only negative).
 
 Not money: an invoice, a partner's ``RFND`` or ``AJUSTEMENT`` line (a change of what the partner
 owes), a sale on « Crédit ». Everything is read as the sales stand today: a counter sale later
@@ -44,6 +59,7 @@ period, each bounded by the period's dates (or by the sales those select).
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -55,12 +71,15 @@ from sqlalchemy.orm import Session, aliased
 from app.client_accounts import (
     METHOD_LABELS,
     STATE_COUNTED,
+    SaleRow,
     Version,
     _counter_refunds,
     _ever_on_credit,
     _histories,
+    _is_all_cancelled,
     _is_to_correct,
 )
+from app.client_ledger import SaleItem
 from app.formatting import date_fr
 from app.models import (
     AG_DIRECT,
@@ -289,31 +308,38 @@ class _Counter:
     voided: Apart
 
 
-def receipts(
-    till: list[Version], filed_on: date, given_back: list[tuple[date, Decimal]]
-) -> list[tuple[date, Decimal]]:
-    """``(day, amount)`` of the cash a counter sale received, from the prices of its till
-    (oldest first) and the counted cash given back on it at the counter (``(refunded_on,
-    amount)``). The first price on the day the sale is filed under; each later price for the
-    part above what the sale still holds then (received so far minus what went back strictly
-    before the day it was saved, never below zero), on the day it was saved."""
+def receipts(till: Sequence[Version], filed_on: date, total: Decimal) -> list[tuple[date, Decimal]]:
+    """``(day, amount)`` of ``total``, the cash a counter sale received, spread on the days of
+    its till (oldest first): the first price on the day the sale is filed under, then each
+    price rise on the day it was saved (never before the sale's day), oldest first, each at
+    most the rise, until ``total`` is spent. A rise ``total`` does not reach receives nothing;
+    ``total`` beyond the sum of the rises is not spread (it has no day in the till)."""
     out: list[tuple[date, Decimal]] = []
-    received = ZERO
+    left = total
     for n, version in enumerate(till):
-        day = filed_on if n == 0 else max(version.day, filed_on)
-        back = sum((a for d, a in given_back if d < version.day), ZERO) if n else ZERO
-        fresh = version.pb - max(ZERO, received - back)
-        if fresh > 0:
-            out.append((day, fresh))
-            received += fresh
+        step = version.pb if n == 0 else max(ZERO, version.pb - till[n - 1].pb)
+        take = min(step, left)
+        if take > 0:
+            out.append((filed_on if n == 0 else max(version.day, filed_on), take))
+            left -= take
     return out
 
 
+def counter_total(item: SaleItem) -> Decimal:
+    """What a counter sale received over its whole history, as the client ledger has it:
+    what it keeps plus the counted cash given back on it at the counter that it allows
+    (``keeps + min(counter_given, allowed)``). So, per sale, received minus given back at the
+    counter is ``keeps - max(0, counter_given - allowed)``, the last term being the ledger's
+    counter debt (``SaleItem.counter_owed``) whenever the ledger counts the sale."""
+    return item.keeps + min(item.counter_given, item.allowed)
+
+
 def _counter_money(db: Session, agency_id: int, start: date, end: date) -> _Counter:
-    """The cash the counter sales received in the period (``receipts``), the sales of the
-    period holding a cancelled ticket, and what voided sales received beyond the cash given
-    back on them (left out of the totals). Three queries: the sales of the period, or with a
-    version saved in it, then their versions, then the cash given back on them."""
+    """The cash the counter sales received in the period (``counter_total`` spread by
+    ``receipts``), the sales of the period holding a cancelled ticket, and what sales that keep
+    nothing (voided, or every ticket cancelled) received day by day beyond that (left out of the
+    totals). Three queries: the sales of the period, or with a version saved in it, then their
+    versions, then the cash given back on them."""
     since = datetime.combine(start, time.min, tzinfo=UTC)
     saved_since = (
         select(SaleVersion.id)
@@ -326,8 +352,8 @@ def _counter_money(db: Session, agency_id: int, start: date, end: date) -> _Coun
         .exists()
     )
     query = (
-        select(Sale.id, ReportDay.day, Sale.status, _Current.payment_method, _Current.pb,
-               _Current.tickets)
+        select(Sale.id, ReportDay.day, Sale.status, _Current.version_no,
+               _Current.payment_method, _Current.pb, _Current.tickets)
         .select_from(Sale)
         .join(
             _Current,
@@ -352,34 +378,37 @@ def _counter_money(db: Session, agency_id: int, start: date, end: date) -> _Coun
     )  # fmt: skip
     ids = query.with_only_columns(Sale.id)
     histories = _histories(db, agency_id, ids)
-    back: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
-    for sale_id, amount, state, day, _client, _counted in _counter_refunds(db, agency_id, ids):
+    given: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for sale_id, amount, state, _day, _client, _counted in _counter_refunds(db, agency_id, ids):
         if sale_id is not None and state == STATE_COUNTED:
-            back[int(sale_id)].append((day, amount))
+            given[int(sale_id)] += amount
     found: list[tuple[date, str, Decimal]] = []
     to_correct, voided = Apart(), Apart()
-    for sale_id, day, status, method, pb, tickets in db.execute(query.order_by(Sale.id)):
+    for sale_id, day, status, number, method, pb, tickets in db.execute(query.order_by(Sale.id)):
+        lines = lines_from_json(tickets)
+        history = histories.get(int(sale_id), ())
         in_period = start <= day <= end
-        if in_period and status == SALE_ACTIVE and _is_to_correct(lines_from_json(tickets)):
+        if in_period and status == SALE_ACTIVE and _is_to_correct(lines):
             to_correct = Apart(to_correct.count + 1, to_correct.amount + pb)
-        till = [v for v in histories.get(int(sale_id), ()) if v.direct and v.counts]
-        got = receipts(till, day, back.get(int(sale_id), []))
-        if status == SALE_VOIDED:
-            # counted only up to the cash given back on it, oldest receipts first
-            covered = sum((a for _d, a in back.get(int(sale_id), [])), ZERO)
-            kept: list[tuple[date, Decimal]] = []
-            left_out = ZERO
-            for d, amount in got:
-                take = min(amount, max(ZERO, covered))
-                covered -= take
-                if take > 0:
-                    kept.append((d, take))
-                if amount > take and start <= d <= end:
-                    left_out += amount - take
+        # the ledger's own reading of the sale (``SaleRow.item``, as every account reads it)
+        item = SaleRow(
+            sale_id=int(sale_id), version_no=number, day=day, tickets=(), pb=pb,
+            payment_method=method, on_credit=False, to_correct=_is_to_correct(lines),
+            owner=None, linked=False, waiting=None, all_cancelled=_is_all_cancelled(lines),
+            voided=status == SALE_VOIDED, history=history, counter_given=given[int(sale_id)],
+        ).item()  # fmt: skip
+        till = [v for v in history if v.direct and v.counts]
+        if tuple(v.pb for v in till) != item.till:
+            raise ValueError("the till does not match the ledger's")  # a bug, never a wrong sum
+        got = receipts(till, day, counter_total(item))
+        found.extend((d, method, a) for d, a in got if start <= d <= end)
+        if item.keeps == 0:  # voided or every ticket cancelled: the rest is listed apart
+            full = receipts(till, day, item.rises)
+            left_out = sum((a for d, a in full if start <= d <= end), ZERO) - sum(
+                (a for d, a in got if start <= d <= end), ZERO
+            )
             if left_out > 0:
                 voided = Apart(voided.count + 1, voided.amount + left_out)
-            got = kept
-        found.extend((d, method, a) for d, a in got if start <= d <= end)
     return _Counter(found, to_correct, voided)
 
 

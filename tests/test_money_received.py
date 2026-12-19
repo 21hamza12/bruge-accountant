@@ -5,17 +5,20 @@ both breakdowns add up to the grand total. Every name is invented."""
 from __future__ import annotations
 
 import secrets
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import count
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
 from app import client_accounts as ca
 from app import partner_book, sales
+from app.client_ledger import counter_room
 from app.db import make_engine, make_session_factory
-from app.money_received import Figures, Received, money_received
+from app.money_received import Apart, Figures, Received, money_received
+from app.partner_ledger import ZERO
 from app.sales import TicketInput
 from app.tenancy import rebind_tenant
 from tests.client_support import NOW, P1, P2, P3, REASON, TODAY, Office, sale_data
@@ -289,3 +292,217 @@ def test_approved_partner_adjustments_are_listed_apart_never_in_the_totals(
     assert (got.adjust_less.count, got.adjust_less.amount) == (1, D("300"))
     assert money_received(office.db, office.agency_id, TODAY, TODAY).adjust_more.count == 0
     adds_up(got)
+
+
+# --- counter receipts follow the client ledger (second H2 review) -------------------------------
+#
+# Per sale, over its whole history: receipts == keeps + min(counted counter refunds, allowed),
+# so receipts - refunds == keeps - max(0, refunds - allowed), the last term being the ledger's
+# counter debt (``SaleItem.counter_owed``) whenever the ledger counts the sale.
+
+WIDE = (ago(40), later(40))
+
+
+def wide(w: Office) -> Received:
+    return money_received(w.db, w.agency_id, *WIDE)
+
+
+def ledger_row(w: Office, sale_id: int) -> tuple[ca.ClientAccount, ca.SaleRow]:
+    client = w.client_of(sale_id)
+    assert client is not None
+    acc = ca.get_account(w.db, w.accountant, client.id, now=NOW)
+    row = acc.sale(sale_id) or acc.voided_sale(sale_id)
+    assert row is not None
+    return acc, row
+
+
+def split_adds_up(w: Office, lo: date, hi: date) -> None:
+    """Every cut of [lo, hi] in two adds up to the whole, apart amounts included."""
+    whole = money_received(w.db, w.agency_id, lo, hi)
+    adds_up(whole)
+    day = lo
+    while day < hi:
+        a = money_received(w.db, w.agency_id, lo, day)
+        b = money_received(w.db, w.agency_id, day + timedelta(days=1), hi)
+        adds_up(a)
+        adds_up(b)
+        assert a.total.plus(b.total) == whole.total, day
+        apart = a.voided_unrefunded.amount + b.voided_unrefunded.amount
+        assert apart == whole.voided_unrefunded.amount, day
+        day += timedelta(days=1)
+
+
+def cash(w: Office, sale: int, pb: str, held: TicketInput, **kw: Any) -> None:
+    w.edit(sale, sale_data("Beta Client", P2, pb=pb, payment_method="cash", tickets=(held,)), **kw)
+
+
+def at(day: date, hours: int = 0) -> datetime:
+    return datetime.combine(day, NOW.timetz()) + timedelta(hours=hours)
+
+
+def test_s1_a_refund_then_a_raise_back_the_same_day_tells_the_ledgers_story(
+    office: Office,
+) -> None:
+    held = tk(10)
+    sale = office.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    cash(office, sale, "800", held)  # later(1)
+    give_back(office, sale, "200", later(2), now=at(later(2), -1))
+    cash(office, sale, "1000", held)  # later(2), after the refund
+    got = wide(office)
+    assert counter_by_day(got) == {ago(10).isoformat(): D("1000"), later(2).isoformat(): D("200")}
+    assert (got.total.counter, got.total.given_back, got.total.net) == (D(1200), D(200), D(1000))
+    acc, _row = ledger_row(office, sale)
+    line = acc.line(sale)
+    assert line is not None and line.counter_owed == 0 and acc.totals.balance == 0
+    split_adds_up(office, ago(12), later(4))
+
+
+def test_s2_a_refund_beyond_the_limit_after_a_raise_back_is_received_again(
+    office: Office,
+) -> None:
+    held = tk(10)
+    sale = office.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    cash(office, sale, "800", held)
+    cash(office, sale, "1000", held)  # later(2)
+    give_back(office, sale, "200", later(3), beyond_limit=True)
+    got = wide(office)
+    assert counter_by_day(got) == {ago(10).isoformat(): D("1000"), later(2).isoformat(): D("200")}
+    assert (got.total.counter, got.total.given_back, got.total.net) == (D(1200), D(200), D(1000))
+    acc, _row = ledger_row(office, sale)
+    line = acc.line(sale)
+    assert line is not None and line.counter_owed == 0 and acc.totals.balance == 0
+    split_adds_up(office, ago(12), later(4))
+
+
+def test_m2b_a_voided_sale_given_back_its_price_rises_nets_to_nothing(office: Office) -> None:
+    held = tk(10)
+    sale = office.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    cash(office, sale, "800", held)
+    cash(office, sale, "1000", held)
+    sales.void_sale(office.db, office.manager, sale, REASON, now=NOW + timedelta(days=3))
+    office.db.commit()
+    give_back(office, sale, "1200", later(3), beyond_limit=True)
+    got = wide(office)
+    assert (got.total.counter, got.total.given_back, got.total.net) == (D(1200), D(1200), D(0))
+    assert got.voided_unrefunded == Apart()
+    split_adds_up(office, ago(12), later(4))
+
+
+def test_a_voided_sale_with_nothing_or_part_given_back(office: Office) -> None:
+    held = tk(10)
+    sale = office.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    cash(office, sale, "1400", held)  # later(1): 400 more received
+    sales.void_sale(office.db, office.manager, sale, REASON, now=NOW + timedelta(days=2))
+    office.db.commit()
+    got = wide(office)
+    assert got.total == Figures()
+    assert got.voided_unrefunded == Apart(1, D("1400"))
+    give_back(office, sale, "1100", later(2))
+    got = wide(office)
+    assert counter_by_day(got) == {ago(10).isoformat(): D("1000"), later(1).isoformat(): D("100")}
+    assert (got.total.counter, got.total.given_back, got.total.net) == (D(1100), D(1100), D(0))
+    assert got.voided_unrefunded == Apart(1, D("300"))  # the rise of later(1), mostly kept
+    later_only = money_received(office.db, office.agency_id, later(1), later(5))
+    assert later_only.voided_unrefunded == Apart(1, D("300"))
+    split_adds_up(office, ago(12), later(4))
+
+
+def test_a_price_lowered_with_nothing_given_back_yet_receives_the_lower_price(
+    office: Office,
+) -> None:
+    held = tk(10)
+    sale = office.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    cash(office, sale, "800", held)
+    got = wide(office)
+    assert counter_by_day(got) == {ago(10).isoformat(): D("800")}
+    give_back(office, sale, "200", later(1))  # what the ledger allows, given back
+    got = wide(office)
+    assert counter_by_day(got) == {ago(10).isoformat(): D("1000")}
+    assert (got.total.given_back, got.total.net) == (D(200), D(800))
+
+
+def test_cash_given_back_beyond_what_the_ledger_allows_is_owed_there(office: Office) -> None:
+    """A price corrected the same day after its cash went back: given back here, owed on the
+    ledger (« Créances »), and the two agree: net = keeps - counter debt."""
+    held = tk(10)
+    sale = office.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    cash(office, sale, "800", held)  # later(1)
+    give_back(office, sale, "200", later(1), now=at(later(1), 1))
+    cash(office, sale, "1000", held, same_day=True)  # the 800 never stood: nothing allowed
+    got = wide(office)
+    assert (got.total.counter, got.total.given_back, got.total.net) == (D(1000), D(200), D(800))
+    acc, row = ledger_row(office, sale)
+    assert row.item().counter_owed == D(200) and acc.totals.balance == D(200)
+    assert got.total.net == row.item().keeps - row.item().counter_owed
+    split_adds_up(office, ago(12), later(3))
+
+
+# ``(op, ...)`` scripts run through the services, one agency each: « lower »/« raise » (a day
+# later), « fix » (a new price the same day), « give » (within the limit, ``part`` of the room),
+# « beyond » (the manager, up to the price rises), « cancel »/« restore » (its one ticket),
+# « void » (the last change of the sale).
+HISTORIES: Final = (
+    (("lower", 200), ("give", 1), ("raise", 200)),
+    (("lower", 200), ("raise", 200), ("beyond", 1)),
+    (("lower", 200), ("raise", 200), ("void",), ("beyond", 1)),
+    (("lower", 300), ("give", 0.5), ("raise", 500), ("lower", 100), ("beyond", 1)),
+    (("raise", 400), ("lower", 600), ("give", 1), ("fix", 900)),
+    (("lower", 200), ("give", 1), ("fix", 200)),
+    (("cancel",), ("give", 1), ("restore",)),
+    (("cancel",), ("give", 0.5)),
+    (("lower", 400), ("give", 0.5), ("void",), ("give", 0.5)),
+    (("raise", 300), ("void",)),
+    (("lower", 100), ("lower", 100), ("beyond", 1), ("raise", 500), ("lower", 300), ("give", 1)),
+    (("lower", 500), ("raise", 100), ("raise", 100), ("beyond", 0.5), ("void",), ("give", 1)),
+)
+
+
+def _room(w: Office, sale: int, beyond: bool) -> Decimal:
+    _acc, row = ledger_row(w, sale)
+    return counter_room(row.item(), row.counter_asked, beyond=beyond)
+
+
+def _play(w: Office, script: tuple[Any, ...]) -> int:
+    held = tk(10)
+    price = D(1000)
+    sale = w.swept("Beta Client", P2, pb="1000", payment_method="cash", tickets=(held,))
+    for op, *arg in script:
+        day = later(w.edits)
+        if op in ("lower", "raise", "fix"):
+            price += D(arg[0]) * (-1 if op == "lower" else 1)
+            cash(w, sale, str(price), held, same_day=op == "fix")
+        elif op in ("cancel", "restore"):
+            held = replace(held, trnc="CANX" if op == "cancel" else "TKTT")
+            cash(w, sale, str(price), held)
+        elif op == "void":
+            w.edits += 1
+            sales.void_sale(w.db, w.manager, sale, REASON, now=NOW + timedelta(days=w.edits))
+            w.db.commit()
+        else:
+            room = _room(w, sale, op == "beyond")
+            amount = (room * D(str(arg[0]))).quantize(D(1))
+            assert amount > 0, script
+            give_back(w, sale, str(amount), day, now=at(day, 1), beyond_limit=op == "beyond")
+    return sale
+
+
+@pytest.mark.parametrize("n", range(len(HISTORIES)))
+def test_per_sale_receipts_minus_refunds_is_what_it_keeps_less_its_counter_debt(
+    office: Office, n: int
+) -> None:
+    script = HISTORIES[n]
+    sale = _play(office, script)
+    got = wide(office)
+    acc, row = ledger_row(office, sale)
+    item = row.item()
+    given = row.counter_given
+    assert got.total.given_back == given
+    debt = max(ZERO, given - item.allowed)
+    assert got.total.counter == item.keeps + min(given, item.allowed), script
+    assert got.total.counter - given == item.keeps - debt, script
+    if item.counted:  # the ledger counts it: the same debt, its only balance
+        assert item.counter_owed == debt and acc.totals.balance == debt, script
+    # what a sale that keeps nothing received day by day beyond that is listed apart
+    beyond = item.rises - got.total.counter if item.keeps == 0 else ZERO
+    assert got.voided_unrefunded.amount == beyond, script
+    split_adds_up(office, ago(11), later(office.edits + 1))

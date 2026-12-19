@@ -174,24 +174,43 @@ profit or a margin (tested).
   - client payments (`client_payments`) on their `paid_on`; a payment whose cancellation counts
     is left out and counted apart;
   - **counter sales**: a direct sale never on « Crédit » in any version (`_ever_on_credit`),
-    read from the prices of its till (`Version.counts`: the price that stood at the end of a
-    day), under its method now. **Rule (M1)**: the first price is received on the day the sale
-    is filed under; each later price receives `price − max(0, received so far − counted cash
-    given back on it at the counter with refunded_on strictly before the day the price was
-    saved)` when that is positive, on the day it was saved. So 1 000 → 800 → 1 000 with nothing
-    given back receives 1 000; 1 000 → 800 with 200 given back → 1 000 receives 1 000, gives
-    back 200, receives 200; 1 000 → 800 → 1 300 receives 1 000 then 300 (all tested). A price
-    lowered is never money received again (what went back is a counter refund). The client
-    ledger's own limit (`SaleItem.rises`, the most cash may go back) is unchanged. A credit
-    sale, even « dite payée au comptoir », is paid only by its recorded payments. A sale of the
-    period now holding a cancelled ticket is flagged apart so its price gets corrected;
-  - **voided counter sales (M2)**: what such a sale received (the rule above) counts in the
-    totals only up to the counted cash given back on it at the counter (on any day), its oldest
-    receipts first, so « received 1 000, gave back 1 000 » shows both. The rest is left out of
-    the totals and listed apart, « Ventes annulées sans remboursement » (the number of sales and
-    the amount of their receipts dated in the period), on the page and in the Excel (tested:
-    1 000 all given back, 3 000 with 1 200 given back, 500 with nothing: 2 200 received,
-    2 200 given back, 2 sales and 2 300 apart);
+    under its method now. **Rule (second review): the page follows the client ledger.** How
+    much a sale received, over its whole history whatever the period asked, is read from the
+    ledger's own `SaleItem` (`SaleRow.item`, the reading every account uses; `client_ledger.py`
+    is unchanged): `counter_total = keeps + min(counter_given, allowed)`, `allowed = rises −
+    keeps`. On which day (`receipts`): the till (`Version.counts`, the price standing at the end
+    of a day, checked equal to `SaleItem.till`), the first price on the day the sale is filed
+    under, then each price rise on the day it was saved, oldest first, until the total is spent;
+    a rise the total does not reach receives nothing. **The identity, per sale** (tested):
+    `received − given back at the counter = keeps − max(0, counter_given − allowed)`; the last
+    term is the ledger's counter debt (`SaleItem.counter_owed`, on « Créances ») whenever the
+    ledger counts the sale. So cash given back beyond what the ledger allows is given back here
+    and owed there: this page's net plus that debt is what the sale keeps. Cases (all tested
+    through the services): 1 000 → 800 → 1 000, nothing given back: 1 000 received; with 200
+    given back before the raise (S1) or by the manager beyond the limit after it (S2): 1 000
+    then 200 on the day of the raise, 200 given back, net 1 000, ledger 0; 1 000 → 800, nothing
+    given back yet: 800 (the 200 may still go back, `counter_room`); 800 with 200 given back,
+    then corrected to 1 000 the same day: 1 000 received, 200 given back, net 800, and the
+    ledger owes 200. A credit sale, even « dite payée au comptoir », is paid only by its
+    recorded payments. A sale of the period now holding a cancelled ticket is flagged apart so
+    its price gets corrected; while it waits it receives at most what its till shows (the
+    ledger counts it only once corrected: the identity is not checked for it);
+  - **voided counter sales** (and one whose every ticket is cancelled: it keeps nothing): by
+    the same rule they count `min(counter_given, rises)`, oldest receipts first, so « received
+    1 000, gave back 1 000 » shows both. What the till received day by day beyond that is left
+    out of the totals and listed apart, « Ventes annulées sans remboursement » (the number of
+    sales and the amount dated in the period), on the page and in the Excel (tested: 1 000 all
+    given back, 3 000 with 1 200 given back, 500 with nothing: 2 200 received, 2 200 given back,
+    2 sales and 2 300 apart; 1 000 → 800 → 1 000 voided, 1 200 given back by the manager (M2b):
+    1 200 received, 1 200 given back, net 0, nothing apart);
+  - **tests of the rule**: twelve scripted histories through the services, one agency each
+    (lower, raise, a correction the same day, refunds within and beyond the limit, a ticket
+    cancelled then restored, a void, in various orders), assert the identity above, the
+    ledger's debt and balance, the amount apart, and that every cut of the days in two adds up
+    to the whole (also for S1, S2, M2b and the voided cases). Per method, per day and the grand
+    total agree. Nothing is negative except a counter sale later put on « Crédit » (it leaves
+    the page, the cash given back on it stays) and, were cash ever given back on a voided sale
+    beyond its price rises, that sale (on no account, so owed nowhere);
   - partner payments (`partner_payments`) on their `paid_on`. **Rule (M3)**: a partner payment
     typed wrongly is corrected by an `AJUSTEMENT` line, which is not money: the payment stays in
     the totals. The period's approved `AJUSTEMENT` lines (`entry_date` in the period, a decision
@@ -204,6 +223,10 @@ profit or a margin (tested).
   `AJUSTEMENT` line, a sale on « Crédit ». The figures are read as the sales stand today: a
   counter sale later changed to « Crédit » leaves its original day (the page note says so).
   Per method, per day and the grand total add up exactly (tested). Seven queries.
+- **Known limits (LOW, deferred).** On « Ce qu'on nous doit, par ancienneté », the band of a
+  counter debt on a merged client that payments paid is taken as part of the sale's day; on
+  the partner side, after the M4 carry, `oldest` is used only to order the rows (the first day
+  of the account, not the exact day of the oldest open debt).
 - **Speed.** A fixed number of statements whatever the number of clients and partners (a test
   adds clients, sales and partners and compares, after a warm-up read). Ids are never bound as
   growing lists: the client names are read for every active client of the agency in one query;

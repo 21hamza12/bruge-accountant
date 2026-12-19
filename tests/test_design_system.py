@@ -4,6 +4,7 @@ is mirror-safe and responsive without JavaScript, and every page uses the shell 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -270,24 +271,45 @@ def test_error_pages_are_bare_even_for_signed_in_users(env: Env) -> None:
 # --- the stylesheet -----------------------------------------------------------------------------
 
 
+DARK_TOKENS = {
+    "--bg": "#0e0e0e",
+    "--surface": "#161616",
+    "--raised": "#1c1c1f",
+    "--field": "#111113",
+    "--border": "#2c2c30",
+    "--text": "#ededf0",
+    "--text-2": "#c2c2cb",
+    "--text-3": "#9d9da9",
+    "--accent": "#8f9bff",
+    "--accent-1": "#2c66f5",
+    "--accent-2": "#5a4cf5",
+    "--accent-soft": "#1f2346",
+    "--amber": "#f0b357",
+    "--amber-soft": "#2b2112",
+    "--green": "#5fd394",
+    "--green-soft": "#11291c",
+    "--red": "#ff8f8f",
+    "--red-soft": "#321717",
+    "--radius": "14px",
+    "--tap": "2.75rem",
+}
+
+
+def root_block() -> str:
+    match = re.search(r":root\s*\{([^}]*)\}", CSS)
+    assert match
+    return match.group(1)
+
+
 def test_the_stylesheet_defines_the_design_tokens() -> None:
-    for token, value in {
-        "--bg": "#f6f6f8",
-        "--surface": "#ffffff",
-        "--border": "#ececef",
-        "--text": "#17171c",
-        "--text-2": "#4a4a55",
-        "--text-3": "#6b6b76",
-        "--accent": "#5b4ce0",
-        "--accent-soft": "#e4e0fb",
-        "--amber": "#a15c07",
-        "--amber-soft": "#fdf1de",
-        "--green": "#1e7a4c",
-        "--radius": "14px",
-        "--tap": "2.75rem",
-    }.items():
-        assert re.search(rf"{re.escape(token)}:\s*{re.escape(value)}", CSS), token
+    """Phase I: the dark « Iris » look. The values live in the first ``:root`` block."""
+    root = root_block()
+    for token, value in DARK_TOKENS.items():
+        assert re.search(rf"{re.escape(token)}:\s*{re.escape(value)}", root), token
+    assert re.search(r"color-scheme:\s*dark", root)
+    assert "--gradient: linear-gradient(135deg, var(--accent-1), var(--accent-2))" in root
     assert '"Geist"' in CSS and '"Geist Mono"' in CSS
+    assert re.search(r'--font:\s*"Geist",', root)  # one line to change the face
     assert "font-variant-numeric: tabular-nums" in CSS
 
 
@@ -340,9 +362,196 @@ def test_the_home_page_is_reachable_from_every_nav_link(env: Env) -> None:
     assert {"/", "/uploads", "/staff", "/password/change"} <= hrefs
 
 
-def test_the_manifest_and_the_meta_tag_share_the_accent_colour(client: TestClient) -> None:
+def test_the_manifest_and_the_meta_tag_share_the_page_colour(client: TestClient) -> None:
+    """Phase I: the browser's bar is the dark page itself (it was the accent on the light theme)."""
     manifest = client.get("/static/manifest.webmanifest").json()
     meta = re.search(r'<meta name="theme-color" content="([^"]+)">', render("offline.html"))
     assert meta
-    assert manifest["theme_color"] == meta.group(1) == "#5b4ce0"
-    assert manifest["background_color"] == "#f6f6f8"
+    assert manifest["theme_color"] == meta.group(1) == DARK_TOKENS["--bg"]
+    assert manifest["background_color"] == DARK_TOKENS["--bg"]
+
+
+# --- phase I: contrast of the dark theme, computed from the tokens -------------------------------
+
+
+def luminance(colour: str) -> float:
+    channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(foreground: str, background: str) -> float:
+    lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def tokens_of(block: str) -> dict[str, str]:
+    return dict(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6})\b", block))
+
+
+DARK = tokens_of(root_block())
+SURFACES = ("bg", "surface", "raised", "subtle", "hover", "field", "border-soft")
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("name", ["text", "text-2", "text-3", "text-4", "accent"])
+def test_dark_text_reaches_4_5_to_1_on_every_dark_surface(name: str, surface: str) -> None:
+    assert contrast(DARK[f"--{name}"], DARK[f"--{surface}"]) >= 4.5, (name, surface)
+
+
+def test_the_main_text_on_the_page_is_well_above_aa() -> None:
+    assert contrast(DARK["--text"], DARK["--bg"]) >= 7.0
+    assert contrast(DARK["--text"], DARK["--surface"]) >= 7.0
+
+
+@pytest.mark.parametrize("status", ["amber", "green", "red", "accent"])
+def test_status_colours_reach_4_5_to_1_on_their_tint_and_on_the_surfaces(status: str) -> None:
+    assert contrast(DARK[f"--{status}"], DARK[f"--{status}-soft"]) >= 4.5, status
+    for surface in SURFACES:
+        assert contrast(DARK[f"--{status}"], DARK[f"--{surface}"]) >= 4.5, (status, surface)
+
+
+@pytest.mark.parametrize("stop", ["--accent-1", "--accent-2"])
+def test_white_text_on_the_gradient_reaches_4_5_to_1_on_both_stops(stop: str) -> None:
+    assert DARK["--accent-ink"] == "#ffffff"
+    assert contrast(DARK["--accent-ink"], DARK[stop]) >= 4.5, stop
+
+
+@pytest.mark.parametrize("surface", ["surface", "subtle", "field", "bg", "raised"])
+def test_dark_control_edges_reach_3_to_1(surface: str) -> None:
+    assert contrast(DARK["--border-input"], DARK[f"--{surface}"]) >= 3.0, surface
+    assert contrast(DARK["--red-edge"], DARK["--surface"]) >= 3.0  # the danger button
+
+
+def test_the_chat_composer_gradient_hairline_reaches_3_to_1() -> None:
+    for stop in ("--accent-1", "--accent-2"):
+        assert contrast(DARK[stop], DARK["--field"]) >= 3.0, stop
+        assert contrast(DARK[stop], DARK["--surface"]) >= 3.0, stop
+    rule = re.search(r"\.chat-form textarea:not\(:focus-visible\)\s*\{([^}]*)\}", CSS)
+    assert rule and "var(--gradient) border-box" in rule.group(1)
+
+
+def test_the_focus_ring_is_the_readable_accent() -> None:
+    assert re.search(r":focus-visible\s*\{\s*outline:\s*2px solid var\(--accent\)", CSS)
+    assert contrast(DARK["--accent"], DARK["--bg"]) >= 3.0
+
+
+# --- phase I: paper stays white -----------------------------------------------------------------
+
+PRINT_TEMPLATES = (
+    "client_invoices/print.html",
+    "client_reports/reminder_print.html",
+    "client_reports/situation_print.html",
+    "client_reports/unpaid_print.html",
+)
+
+
+def doc_body_block() -> str:
+    match = re.search(r"\n\.doc-body\s*\{([^}]*)\}", CSS)
+    assert match
+    return match.group(1)
+
+
+def print_root_block() -> str:
+    media = CSS.split("@media print {")[1]
+    match = re.search(r":root\s*\{([^}]*)\}", media)
+    assert match
+    return match.group(1)
+
+
+@pytest.mark.parametrize("block", [doc_body_block, print_root_block], ids=["screen", "paper"])
+def test_printed_documents_take_back_the_light_tokens(block: Callable[[], str]) -> None:
+    text = block()
+    assert re.search(r"color-scheme:\s*light", text)
+    light = tokens_of(text)
+    for name in ("--bg", "--surface", "--raised", "--field"):
+        assert light[name] == "#ffffff", name
+    assert light["--text"] == "#17171c" and light["--border"] == "#ececef"  # as before phase I
+    for name in ("--text", "--text-2", "--text-3", "--text-4"):
+        assert contrast(light[name], "#ffffff") >= 4.5, name
+    for status in ("amber", "green", "red", "accent"):  # the pills of the reminder tables
+        assert contrast(light[f"--{status}"], light[f"--{status}-soft"]) >= 4.5, status
+    # every dark token a document uses is taken back
+    used = set(re.findall(r"var\((--[\w-]+)\)", CSS.split("/* --- Printable documents")[1]))
+    used |= {"--amber", "--amber-soft", "--red", "--red-soft", "--text-3"}  # pills, .muted
+    assert used - {"--mono", "--font", "--radius", "--radius-md", "--radius-sm", "--tap"} <= set(
+        light
+    ) | {"--shadow"}
+
+
+def test_the_paper_page_itself_is_light() -> None:
+    assert re.search(r"html:has\(> \.doc-body\)\s*\{[^}]*color-scheme:\s*light", CSS)
+    assert re.search(r"\.doc-body\s*\{[^}]*background:\s*var\(--surface\)", CSS)
+
+
+@pytest.mark.parametrize("template", PRINT_TEMPLATES)
+def test_each_print_template_is_a_doc_body_without_the_dark_decoration(template: str) -> None:
+    source = (TEMPLATES_DIR / template).read_text(encoding="utf-8")
+    assert '<body class="doc-body">' in source
+    assert 'class="orb"' not in source and '{% extends "base.html" %}' not in source
+    assert '<link rel="stylesheet" href="/static/app.css">' in source
+
+
+# --- phase I: the product's name, the shell and the decoration -----------------------------------
+
+
+def test_the_product_is_called_lyam_through_one_constant(client: TestClient) -> None:
+    from app.branding import PRODUCT_NAME
+    from app.web.templating import ENV
+
+    assert PRODUCT_NAME == "LYAM"
+    page = ENV.from_string('{% extends "base.html" %}').render(lang="fr", dir="ltr")
+    assert f"<title>{PRODUCT_NAME}</title>" in page
+    card = render("auth/login.html", form_token="t")  # noqa: S106
+    assert f'<span class="brand-name">{PRODUCT_NAME}</span>' in card
+    assert f'<span class="brand-mark" aria-hidden="true">{PRODUCT_NAME[0]}</span>' in card
+    manifest = client.get("/static/manifest.webmanifest").json()
+    assert manifest["name"] == manifest["short_name"] == PRODUCT_NAME
+    assert f'const CACHE = "{PRODUCT_NAME.lower()}-static-v' in (WEB_DIR / "sw.js").read_text(
+        encoding="utf-8"
+    )
+    for path in [*TEMPLATES_DIR.rglob("*.html"), STATIC / "manifest.webmanifest"]:
+        assert "Bruge Accountant" not in path.read_text(encoding="utf-8"), path
+
+
+def test_the_signed_out_card_has_the_decorative_orb() -> None:
+    html = render("offline.html")
+    assert '<span class="orb" aria-hidden="true"></span>' in html
+    assert re.search(r"\.orb::before\s*\{[^}]*conic-gradient", CSS)
+    assert re.search(r"\.orb::after\s*\{[^}]*radial-gradient", CSS)
+    reduced = CSS.split("@media (prefers-reduced-motion: reduce)")[1].split("}\n}")[0]
+    assert re.search(r"\.orb::before\s*\{\s*animation:\s*none", reduced)
+
+
+def test_the_top_bar_has_breadcrumbs_with_the_product_the_agency_and_the_page(env: Env) -> None:
+    env.load()
+    with env.manager_a() as c:
+        html = c.get("/uploads").text
+    top = html.split('<header class="topbar">')[1].split("</header>")[0]
+    crumbs = re.search(
+        r'<nav class="crumbs" aria-label="Fil d(?:&#39;|\')Ariane">(.*?)</nav>', top, re.S
+    )
+    assert crumbs
+    items = [
+        re.sub(r"<[^>]+>", "", li).strip() for li in re.findall(r"<li>(.*?)</li>", crumbs.group(1))
+    ]
+    assert items == ["LYAM", "Agence A", "Rapports récents"]
+    assert '<h1 class="page-title">Rapports récents</h1>' in top
+    assert re.search(r"\.crumbs li \+ li::before\s*\{[^}]*rotate\(var\(--chevron-forward\)\)", CSS)
+
+
+def test_the_home_pages_have_quick_action_cards(env: Env) -> None:
+    env.load()
+    with env.manager_a() as m, env.staff_a() as s:
+        pages = {"manager": m.get("/").text, "staff": s.get("/").text}
+    for who, html in pages.items():
+        quick = html.split('<nav class="quick-actions"')[1].split("</nav>")[0]
+        assert 'class="card-link quick-card" href="/days"' in quick, who
+        no_inline_style(html)
+    assert re.search(r"\.quick-card\s*\{[^}]*min-block-size:\s*3\.5rem", CSS)
+
+
+def test_the_active_nav_item_has_the_gradient_tick_on_the_start_side() -> None:
+    rule = re.search(r'\.nav-link\[aria-current="page"\]::before\s*\{([^}]*)\}', CSS)
+    assert rule and "inset-inline-start: 0" in rule.group(1)
+    assert "var(--gradient)" in rule.group(1)

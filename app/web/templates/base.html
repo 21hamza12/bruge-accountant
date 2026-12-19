@@ -5,9 +5,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#5b4ce0">
+  <meta name="theme-color" content="#0e0e0e">
   <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
-  <title>{% block title %}{{ _("Bruge Accountant") }}{% endblock %}</title>
+  <title>{% block title %}{{ product_name }}{% endblock %}</title>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icon-192.png" type="image/png">
   <link rel="stylesheet" href="/static/app.css">
@@ -129,7 +129,16 @@
       <header class="topbar">
         <div class="topbar-title">
           <span class="brand-mark" aria-hidden="true">{{ shell.initial }}</span>
-          <h1 class="page-title">{% block heading %}{{ self.title() }}{% endblock %}</h1>
+          <div class="topbar-heading">
+            <nav class="crumbs" aria-label="{{ _("Fil d'Ariane") }}">
+              <ol>
+                <li><span class="product-name">{{ product_name }}</span></li>
+                <li>{{ shell.agency.name }}</li>
+                <li>{{ self.title() }}</li>
+              </ol>
+            </nav>
+            <h1 class="page-title">{% block heading %}{{ self.title() }}{% endblock %}</h1>
+          </div>
         </div>
         <div class="topbar-tools">
           <a class="btn btn-primary upload-cta" href="/uploads/new">{{ icon("upload", small=true) }}{{ _("Envoyer un rapport") }}</a>
@@ -138,10 +147,11 @@
       <main class="main" id="main">
 {% else %}
   <main class="bare" id="main">
+    <span class="orb" aria-hidden="true"></span>
     <div class="card bare-card{% block bare_width %}{% endblock %}">
       <div class="bare-brand">
-        <span class="brand-mark" aria-hidden="true">B</span>
-        <span class="brand-name">{{ _("Bruge Accountant") }}</span>
+        <span class="brand-mark" aria-hidden="true">{{ product_name[:1] }}</span>
+        <span class="brand-name">{{ product_name }}</span>
       </div>
       <h1 class="bare-title">{{ self.heading() }}</h1>
       <div class="bare-body">

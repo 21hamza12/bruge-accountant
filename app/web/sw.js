@@ -1,7 +1,7 @@
 "use strict";
 // Offline support, deliberately small. It stores only static files and the offline page; HTML
 // from any other route (which will hold tenant data) is never put in a cache.
-const CACHE = "bruge-static-v1";
+const CACHE = "lyam-static-v1";
 const OFFLINE_URL = "/offline";
 const PRECACHE = [OFFLINE_URL, "/static/app.css", "/static/htmx.min.js"];
 

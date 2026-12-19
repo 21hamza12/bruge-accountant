@@ -395,7 +395,9 @@ de ces pages ne montre un coût, un profit ou une marge.
   total par ligne et par colonne. L'âge se compte depuis le **jour de chaque dette** (le jour de
   la vente, d'une ligne, d'un remboursement à rendre, du solde d'ouverture d'un partenaire).
   Les paiements paient d'abord les dettes **les plus anciennes** : ce qui reste dû est le plus
-  récent. Le total d'un client est exactement le solde de son compte ; un client fusionné est
+  récent. L'argent rendu au comptoir au-delà de ce que la vente permet se compte depuis le jour
+  où il a été rendu. Un partenaire désactivé reste listé (ce qu'il doit reste dû), marqué
+  « inactif ». Le total d'un client est exactement le solde de son compte ; un client fusionné est
   sur le client gardé ; « Dettes sans nom » regroupe les ventes à crédit sans client. Un client
   **en crédit** et un partenaire à qui **l'agence doit** de l'argent sont listés à part, jamais
   déduits des colonnes. Une vente avec un billet annulé ne compte pas tant que son prix n'est
@@ -404,8 +406,16 @@ de ces pages ne montre un coût, un profit ou une marge.
 - **Encaissements** : sur la période choisie (aujourd'hui, cette semaine, ce mois, le mois
   dernier ou des dates), l'argent reçu **par mode de paiement** et **par jour** : les paiements
   des clients (« RG… »), les ventes payées au comptoir (le prix resté en fin de journée, puis
-  chaque hausse le jour où elle est saisie ; une vente qui a été sur « Crédit » n'est payée que
-  par ses paiements enregistrés) et les paiements des partenaires. **L'argent rendu aux
-  clients** a sa propre colonne, puis le **net**. Ne sont pas comptés, et sont signalés : un
-  paiement annulé, un remboursement qui attend le gérant. Une vente au comptoir avec un billet
-  annulé est signalée pour que son prix soit corrigé. Fichier Excel.
+  chaque hausse **au-dessus de ce que la vente a déjà reçu**, le jour où elle est saisie : un
+  prix baissé puis remonté sans argent rendu n'est pas reçu deux fois ; s'il a été remonté après
+  un remboursement au comptoir, il est reçu de nouveau jusqu'à ce qui a été rendu ; une vente
+  qui a été sur « Crédit » n'est payée que par ses paiements enregistrés) et les paiements des
+  partenaires. **L'argent rendu aux clients** a sa propre colonne, puis le **net**. Ne sont pas
+  comptés, et sont signalés : un paiement annulé, un remboursement qui attend le gérant, une
+  **vente au comptoir annulée** pour ce qui n'a pas été rendu (« Ventes annulées sans
+  remboursement » : rien ne montre que cet argent a été gardé), et les **ajustements
+  partenaires** approuvés de la période (« Ajustements partenaires à vérifier », en plus et en
+  moins) : un paiement partenaire saisi par erreur se corrige par un ajustement, et le paiement
+  reste dans les totaux. Une vente au comptoir avec un billet annulé est signalée pour que son
+  prix soit corrigé. Les chiffres sont lus sur les ventes telles qu'elles sont aujourd'hui : une
+  vente au comptoir passée plus tard en « Crédit » quitte son jour d'origine. Fichier Excel.

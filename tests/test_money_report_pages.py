@@ -12,15 +12,19 @@ import re
 import openpyxl
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from app import partner_book, sales
 from app.auth import ratelimit
+from app.models import Partner, User
 from app.sales import SaleInput
+from app.tenancy import rebind_tenant
 from tests.client_support import P1, P2, sale_data
 from tests.page_support import Env, fr
 from tests.test_client_pages import ACCOUNTANT_PHONE, env, store  # noqa: F401
 from tests.test_query_counts import statements
 from tests.test_sale_pages import make_partner
-from tests.web_support import PASSWORD_S, add_user, audit_events
+from tests.web_support import PASSWORD_S, T0, add_user, audit_events, owner_session
 
 __all__ = ["env"]
 
@@ -169,3 +173,43 @@ def test_the_pages_are_rate_limited(
     monkeypatch.setattr(ratelimit, name, ratelimit.Limit(limit.name, 2, 3600))
     with env.manager_a() as c:
         assert [c.get(path).status_code for _ in range(3)] == [200, 200, 429]
+
+
+def test_a_voided_sale_kept_whole_an_adjustment_and_an_inactive_partner_are_said(env: Env) -> None:
+    """« Ventes annulées sans remboursement » and « Ajustements partenaires à vérifier » are on
+    the page and in the Excel, never in the totals; an inactive partner still owes, marked."""
+    pid = make_partner(env, "Partenaire Parti")
+    (voided, _sale) = store(
+        env,
+        sale_data("Beta Comptoir", None, pb="6100", payment_method="cash"),
+        partner_sale(pid),
+    )
+    accountant_id = add_user(
+        env.db.owner_url, env.seeded.agency_a, ACCOUNTANT_PHONE, role="accountant"
+    )
+    with owner_session(env.db.owner_url) as s:
+        rebind_tenant(s, env.seeded.agency_a)
+        manager = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
+        clerk = s.scalars(select(User).where(User.id == accountant_id)).one()
+        sales.void_sale(s, manager, voided, "saisie en double", now=T0)
+        line = partner_book.add_line(
+            s, clerk, pid, kind="AJUSTEMENT", amount="4300", direction="moins",
+            reason="paiement saisi faux", request_key="cle-ajustement-page-0001",
+            entry_date=T0.date().isoformat(), now=T0,
+        )  # fmt: skip
+        partner_book.decide_line(s, manager, pid, line.row.id, decision="approve", now=T0)
+        s.get_one(Partner, pid).is_active = False
+        s.commit()
+    with env.manager_a() as c:
+        got = html.unescape(c.get(f"{RECEIVED}?period=today").text)
+        assert "Ventes annulées sans remboursement : 1 (" + fr(6100) in got
+        assert "Ajustements partenaires à vérifier" in got and fr(4300) in got
+        assert "corrige par un ajustement" in got and "telles qu'elles sont aujourd'hui" in got
+        assert "Aucun encaissement sur cette période." in got  # 6 100 is not received
+        values = cells(c.get(f"{RECEIVED_X}?period=today").content)
+        assert any(isinstance(v, str) and "Ventes annulées sans remboursement" in v for v in values)
+        assert any(isinstance(v, str) and "Ajustements partenaires" in v for v in values)
+        assert 6100 in values and 4300 in values
+        owed = html.unescape(c.get(OWED).text)
+        assert "Partenaire Parti" in owed and "inactif" in owed
+        assert "Partenaire Parti (inactif)" in cells(c.get(OWED_X).content)

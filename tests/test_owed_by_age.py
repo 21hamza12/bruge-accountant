@@ -5,25 +5,27 @@ shows; partners are first in, first out. Every name is invented."""
 from __future__ import annotations
 
 import secrets
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from itertools import count
 from typing import Any
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app import client_accounts as ca
 from app import client_invoices as ci
-from app import clients, partner_book
+from app import clients, partner_book, partners
+from app import owed_by_age as oba
 from app.db import make_engine, make_session_factory
-from app.owed_by_age import AgedRow, Table, band_of, owed_report
+from app.owed_by_age import AgedRow, Table, band_of, owed_report, partner_position
 from app.sales import TicketInput
 from app.tenancy import rebind_tenant
 from tests.client_support import NOW, P1, P2, P3, TODAY, Office, sale_data
 from tests.conftest import migrate
 from tests.test_partner_book import NOW as PNOW
-from tests.test_partner_book import OCT_3, OCT_20, World, badi_period, partner_sale, ticket
+from tests.test_partner_book import OCT_3, OCT_16, OCT_20, World, badi_period, partner_sale, ticket
 
 D = Decimal
 _DOCS = count(3946100001)
@@ -248,3 +250,122 @@ def test_what_the_agency_owes_a_partner_is_apart_and_not_netted(w: World) -> Non
     rebind_tenant(w.db, w.other_agency_id)
     other = owed_report(w.db, w.other_agency_id, today, today)
     assert other.partners.rows == () and other.partners.apart == ()
+
+
+def test_cash_given_back_beyond_what_a_sale_allows_is_aged_from_the_day_it_went_back(
+    office: Office,
+) -> None:
+    held = tk(90)
+    sale = office.swept("Epsilon Client", P1, pb="1000", payment_method="cash", tickets=(held,))
+    eps = office.client_of(sale).id  # type: ignore[union-attr]
+    lowered = sale_data("Epsilon Client", P1, pb="500", payment_method="cash", tickets=(held,))
+    office.edit(sale, lowered)
+    ca.request_refund(
+        office.db, office.manager, eps, amount="500", method="cash", reason="rendu au comptoir",
+        request_key=key(), refunded_on=TODAY.isoformat(), sale_id=sale, now=NOW,
+    )  # fmt: skip
+    office.db.commit()
+    raised = sale_data("Epsilon Client", P1, pb="1000", payment_method="cash", tickets=(held,))
+    office.edit(sale, raised, same_day=True)  # the price back: the 500 given back is now owed
+    report = owed_report(office.db, office.agency_id, TODAY, TODAY)
+    row = row_of(report.clients, eps)
+    assert row.bands == (D("500"), D("0"), D("0"), D("0")) and row.oldest == TODAY
+    check_every_client(office, report.clients)
+    # the day before, nothing had gone back: nothing owed
+    assert owed_report(office.db, office.agency_id, ago(1), TODAY).clients.rows == ()
+
+
+def full_bands(acc: partner_book.Account, au: date) -> tuple[Decimal, ...]:
+    """The bands from every snapshot (the computation before M4)."""
+    balance, debts = partner_position(acc, au)
+    return oba._spread(au, debts)[0] if balance > 0 else (D(0),) * 4
+
+
+def test_old_closed_periods_are_read_from_their_totals_never_their_snapshots(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    badi_period(w)  # opening, ADM, RFND, AJUSTEMENT approved and rejected, payment of 80 000
+    w.close(actor=w.accountant)  # 1-15 October
+    w.sell(partner_sale(w.partner, ticket("3940000012", "5000")), OCT_20)  # 5 300, still open
+    read: list[int] = []
+    real = oba._recent_snapshots
+
+    def counted(*args: Any) -> dict[int, Any]:
+        found = real(*args)
+        read.append(len(found))
+        return found
+
+    monkeypatch.setattr(oba, "_recent_snapshots", counted)
+    sql: list[str] = []
+    bind = w.db.get_bind()
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        sql.append(statement)
+
+    event.listen(bind, "before_cursor_execute", seen)
+    try:
+        for today, bands in (
+            (date(2026, 12, 15), (D("0"), D("0"), D("5300.00"), D("1163.00"))),  # 56 and 73 days
+            (date(2026, 11, 20), (D("0"), D("0"), D("6463.00"), D("0"))),  # 31 and 48 days
+            (PNOW.date(), (D("5300.00"), D("1163.00"), D("0"), D("0"))),
+        ):
+            read.clear()
+            sql.clear()
+            report = owed_report(w.db, w.agency_id, today, today)
+            snapshot_reads = sum("snapshot" in s and "partner_periods" in s for s in sql)
+            row = row_of(report.partners, w.partner.id)
+            acc = partner_book.get_account(w.db, w.manager, w.partner.id, today, snapshots=True)
+            assert row.bands == bands == full_bands(acc, today), today
+            assert row.total == acc.balance == D("6463.00")
+            # 1-15 October ends more than 61 days before 15 December: its snapshot is not read
+            assert read == ([0] if today == date(2026, 12, 15) else [1]), today
+            assert snapshot_reads == 1, sql
+    finally:
+        event.remove(bind, "before_cursor_execute", seen)
+    # a day in the past, the old period still counts through its closing balance
+    back = owed_report(w.db, w.agency_id, date(2026, 12, 15), date(2026, 12, 27))
+    assert row_of(back.partners, w.partner.id).bands == (D("0"), D("0"), D("5300.00"), D("1163.00"))
+
+
+def test_two_closed_periods_one_old_one_recent_keep_the_first_in_first_out(w: World) -> None:
+    badi_period(w)
+    w.close(actor=w.accountant)
+    w.sell(partner_sale(w.partner, ticket("3940000013", "5000")), OCT_20)
+    w.set_days("closed", OCT_16, date(2026, 10, 31))
+    w.close(start=OCT_16, actor=w.accountant, now=datetime(2026, 11, 2, 9, 0, tzinfo=UTC))
+    for today in (date(2026, 12, 20), date(2026, 12, 10), date(2027, 2, 1)):
+        acc = partner_book.get_account(w.db, w.manager, w.partner.id, today, snapshots=True)
+        for au in (today, OCT_20, date(2026, 10, 19), OCT_3):
+            report = owed_report(w.db, w.agency_id, au, today)
+            got = next((r.bands for r in report.partners.rows if r.ref == w.partner.id), None)
+            assert (got or (D(0),) * 4) == full_bands(acc, au), (today, au)
+
+
+def test_an_inactive_partner_still_owes_and_is_marked(w: World) -> None:
+    w.sell(partner_sale(w.partner, ticket("3940000014", "1000")), OCT_3)  # 1 300
+    partners.deactivate_partner(w.db, w.manager, w.partner, now=PNOW)
+    w.db.commit()
+    today = PNOW.date()
+    row = row_of(owed_report(w.db, w.agency_id, today, today).partners, w.partner.id)
+    assert row.total == D("1300.00") and row.inactive
+
+
+def test_the_partner_bands_are_checked_against_the_account_today(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    badi_period(w)
+    w.close(actor=w.accountant)
+    today = PNOW.date()
+    owed_report(w.db, w.agency_id, today, today)  # holds on the scenario
+    real = oba.partner_position
+
+    def off_by_one(*args: Any, **kw: Any) -> Any:
+        balance, debts = real(*args, **kw)
+        if not debts:
+            return balance, debts
+        return balance + 1, [(debts[0][0], debts[0][1] + 1), *debts[1:]]
+
+    monkeypatch.setattr(oba, "partner_position", off_by_one)
+    with pytest.raises(ValueError, match="balance"):
+        owed_report(w.db, w.agency_id, today, today)
+    owed_report(w.db, w.agency_id, OCT_20, today)  # a past day is not the account's balance

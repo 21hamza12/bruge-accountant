@@ -52,13 +52,17 @@ def _widths(ws: Worksheet, widths: Sequence[int]) -> None:
         ws.column_dimensions[chr(ord("A") + n)].width = width
 
 
+def _marked(label: str, *, inactive: bool) -> str:
+    return f"{label} (inactif)" if inactive else label
+
+
 def _aged(wb: openpyxl.Workbook, title: str, who: str, table: Table, apart_title: str) -> None:
     ws = wb.create_sheet(title)
     _head(ws, 1, (who, "Code", *(label for _k, label, _lo, _hi in BANDS), "Total"))
     row = 1
     for r in table.rows:
         row += 1
-        _text(ws, row, 1, r.label)
+        _text(ws, row, 1, _marked(r.label, inactive=r.inactive))
         _text(ws, row, 2, r.code)
         for n, amount in enumerate((*r.bands, r.total), start=3):
             _number(ws, row, n, amount, MONEY_FORMAT)
@@ -71,7 +75,7 @@ def _aged(wb: openpyxl.Workbook, title: str, who: str, table: Table, apart_title
         _text(ws, row, 1, apart_title, bold=True)
         for a in table.apart:
             row += 1
-            _text(ws, row, 1, a.label)
+            _text(ws, row, 1, _marked(a.label, inactive=a.inactive))
             _text(ws, row, 2, a.code)
             _number(ws, row, 3, a.amount, MONEY_FORMAT)
         row += 1
@@ -149,6 +153,9 @@ def build_received_xlsx(report: Received, *, agency_name: str, currency: str, to
         ("Paiements clients annulés (non comptés)", report.cancelled_payments),
         ("Remboursements en attente du gérant (non comptés)", report.pending_refunds),
         ("Ventes au comptoir avec un billet annulé (prix à corriger)", report.to_correct),
+        ("Ventes annulées sans remboursement (hors des totaux)", report.voided_unrefunded),
+        ("Ajustements partenaires à vérifier, en plus (hors des totaux)", report.adjust_more),
+        ("Ajustements partenaires à vérifier, en moins (hors des totaux)", report.adjust_less),
     )
     row += 3
     _head(ws, row, ("À part", "Nombre", "Montant"))

@@ -9,23 +9,36 @@ amounts received only: no cost, no profit, no margin.
   out and counted apart;
 * **sales paid at the counter**: a direct sale never on « Crédit » in any version (a « counter
   sale », the rule of ``client_accounts``: a credit sale is paid only by recorded payments,
-  whatever its method says), active or voided since, counted as the client ledger counts the
-  till (``SaleItem.rises``): the first P.B that stood at the end of a day, on the day the sale is
-  filed under, then each later increase on the day it was saved, under the sale's method now.
-  A price lowered later is not money received again: what went back is a refund at the counter
-  (below). A sale of the period now holding a cancelled ticket (decision 31) is counted apart
-  too, so its price gets corrected;
-* **partner payments** (``partner_payments``) on their day.
+  whatever its method says), read from the prices of its till (``Version.counts``: the price
+  that stood at the end of a day), under the sale's method now. Its first price is received on
+  the day the sale is filed under. A later price counts only for the part above what the sale
+  still holds: what it received so far minus the counted cash given back on it at the counter
+  before that day (``refunded_on`` strictly before the day the price was saved). So a price
+  lowered then raised back with no cash given back receives nothing new (1 000, 800, 1 000:
+  1 000 received), a price raised above its highest receives the part above, and a price raised
+  back after cash went back receives again up to what went back (1 000, 800 with 200 given
+  back, 1 000: 1 000 received, 200 given back, 200 received). A price lowered is never money
+  received again: what went back is a refund at the counter (below). A sale of the period now
+  holding a cancelled ticket (decision 31) is counted apart too, so its price gets corrected;
+* a **voided counter sale** counts in the totals only up to the counted cash given back on it
+  at the counter (any day), its oldest receipts first: « received 1 000, gave back 1 000 »
+  shows both. What is left of it is not shown as received: it is listed apart, « Ventes
+  annulées sans remboursement » (the sales and the amount of their receipts in the period);
+* **partner payments** (``partner_payments``) on their day. A partner payment typed wrongly is
+  corrected by an ``AJUSTEMENT`` line, which is not money: the payment stays in the totals, and
+  the period's approved ``AJUSTEMENT`` lines are listed apart by sign (« Ajustements
+  partenaires à vérifier »), never netted.
 
 **Money given back** is shown on its own column, never netted silently: client refunds that count
 (at the counter, or from the credit), on the day typed, under their method. A refund waiting for
 the manager is not counted (shown apart). The net is received minus given back.
 
 Not money: an invoice, a partner's ``RFND`` or ``AJUSTEMENT`` line (a change of what the partner
-owes), a sale on « Crédit ».
+owes), a sale on « Crédit ». Everything is read as the sales stand today: a counter sale later
+put on « Crédit » leaves the day it was received.
 
-Every breakdown adds up exactly to the grand total (``Decimal``). Five queries whatever the
-period, each bounded by the period's dates.
+Every breakdown adds up exactly to the grand total (``Decimal``). Seven queries whatever the
+period, each bounded by the period's dates (or by the sales those select).
 """
 
 from __future__ import annotations
@@ -39,17 +52,28 @@ from typing import Any, Final
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from app.client_accounts import METHOD_LABELS, _ever_on_credit, _histories, _is_to_correct
+from app.client_accounts import (
+    METHOD_LABELS,
+    STATE_COUNTED,
+    Version,
+    _counter_refunds,
+    _ever_on_credit,
+    _histories,
+    _is_to_correct,
+)
 from app.formatting import date_fr
 from app.models import (
     AG_DIRECT,
     DECISION_APPROVE,
+    ENTRY_AJUSTEMENT,
     SALE_ACTIVE,
     SALE_VOIDED,
     ClientAccountDecision,
     ClientPayment,
     ClientPaymentCancellation,
     ClientRefund,
+    PartnerEntry,
+    PartnerEntryDecision,
     PartnerPayment,
     ReportDay,
     Sale,
@@ -119,6 +143,11 @@ class Received:
     cancelled_payments: Apart  # client payments whose cancellation counts: left out
     pending_refunds: Apart  # refunds waiting for the manager: not counted
     to_correct: Apart  # counter sales of the period now holding a cancelled ticket (decision 31)
+    # voided counter sales: what they received in the period beyond the cash given back on them
+    voided_unrefunded: Apart = Apart()
+    # the period's approved partner AJUSTEMENT lines, by sign (amounts positive): not money
+    adjust_more: Apart = Apart()  # the partner owes more
+    adjust_less: Apart = Apart()  # in the partner's favour
 
 
 def _cancel_counts() -> Any:
@@ -171,12 +200,9 @@ def money_received(db: Session, agency_id: int, start: date, end: date) -> Recei
             cancelled = Apart(cancelled.count + 1, cancelled.amount + amount)
         else:
             add(method, day, Figures(client=amount))
-    to_correct = Apart()
-    for day, method, amount, holds_cancelled in _counter_money(db, agency_id, start, end):
-        if holds_cancelled is not None:
-            to_correct = Apart(to_correct.count + 1, to_correct.amount + holds_cancelled)
-        if amount > 0 and start <= day <= end:
-            add(method, day, Figures(counter=amount))
+    counter = _counter_money(db, agency_id, start, end)
+    for day, method, amount in counter.receipts:
+        add(method, day, Figures(counter=amount))
     for day, method, amount in db.execute(
         select(PartnerPayment.paid_on, PartnerPayment.method, PartnerPayment.amount).where(
             PartnerPayment.agency_id == agency_id,
@@ -185,6 +211,7 @@ def money_received(db: Session, agency_id: int, start: date, end: date) -> Recei
         )
     ):
         add(method, day, Figures(partner=amount))
+    more, less = _adjustments(db, agency_id, start, end)
     pending = Apart()
     for day, method, amount, needs_approval, decision in db.execute(
         select(
@@ -221,18 +248,72 @@ def money_received(db: Session, agency_id: int, start: date, end: date) -> Recei
         for m in sorted(methods, key=lambda m: (order.get(m, len(order)), m))
     )
     by_day = tuple(Line(d.isoformat(), date_fr(d), days[d]) for d in _days(start, end) if d in days)
-    return Received(start, end, by_method, by_day, total, cancelled, pending, to_correct)
+    return Received(
+        start, end, by_method, by_day, total, cancelled, pending, counter.to_correct,
+        voided_unrefunded=counter.voided, adjust_more=more, adjust_less=less,
+    )  # fmt: skip
 
 
-def _counter_money(
-    db: Session, agency_id: int, start: date, end: date
-) -> list[tuple[date, str, Decimal, Decimal | None]]:
-    """``(day, method, amount, P.B when it now holds a cancelled ticket)`` of the cash the
-    counter sales received, as the client ledger counts it (``SaleItem.rises``): the first P.B
-    of the till on the day the sale is filed under, then each later increase of the till on
-    the day it was saved. Only the price that stood at the end of a day counts, a voided sale
-    or one holding a cancelled ticket received what its till says. Two queries: the sales of
-    the period, or with a version saved in it, then their versions."""
+def _adjustments(db: Session, agency_id: int, start: date, end: date) -> tuple[Apart, Apart]:
+    """The approved partner ``AJUSTEMENT`` lines dated in the period: (the partner owes more,
+    in its favour), amounts positive. One query."""
+    more, less = Apart(), Apart()
+    for (amount,) in db.execute(
+        select(PartnerEntry.amount)
+        .join(
+            PartnerEntryDecision,
+            and_(
+                PartnerEntryDecision.agency_id == PartnerEntry.agency_id,
+                PartnerEntryDecision.entry_id == PartnerEntry.id,
+            ),
+        )
+        .where(
+            PartnerEntry.agency_id == agency_id,
+            PartnerEntry.kind == ENTRY_AJUSTEMENT,
+            PartnerEntry.entry_date >= start,
+            PartnerEntry.entry_date <= end,
+            PartnerEntryDecision.decision == DECISION_APPROVE,
+        )
+    ):
+        if amount > 0:
+            more = Apart(more.count + 1, more.amount + amount)
+        else:
+            less = Apart(less.count + 1, less.amount - amount)
+    return more, less
+
+
+@dataclass(frozen=True)
+class _Counter:
+    receipts: list[tuple[date, str, Decimal]]  # (day, method, amount) received in the period
+    to_correct: Apart
+    voided: Apart
+
+
+def receipts(
+    till: list[Version], filed_on: date, given_back: list[tuple[date, Decimal]]
+) -> list[tuple[date, Decimal]]:
+    """``(day, amount)`` of the cash a counter sale received, from the prices of its till
+    (oldest first) and the counted cash given back on it at the counter (``(refunded_on,
+    amount)``). The first price on the day the sale is filed under; each later price for the
+    part above what the sale still holds then (received so far minus what went back strictly
+    before the day it was saved, never below zero), on the day it was saved."""
+    out: list[tuple[date, Decimal]] = []
+    received = ZERO
+    for n, version in enumerate(till):
+        day = filed_on if n == 0 else max(version.day, filed_on)
+        back = sum((a for d, a in given_back if d < version.day), ZERO) if n else ZERO
+        fresh = version.pb - max(ZERO, received - back)
+        if fresh > 0:
+            out.append((day, fresh))
+            received += fresh
+    return out
+
+
+def _counter_money(db: Session, agency_id: int, start: date, end: date) -> _Counter:
+    """The cash the counter sales received in the period (``receipts``), the sales of the
+    period holding a cancelled ticket, and what voided sales received beyond the cash given
+    back on them (left out of the totals). Three queries: the sales of the period, or with a
+    version saved in it, then their versions, then the cash given back on them."""
     since = datetime.combine(start, time.min, tzinfo=UTC)
     saved_since = (
         select(SaleVersion.id)
@@ -269,22 +350,37 @@ def _counter_money(
             or_(ReportDay.day >= start, saved_since),
         )
     )  # fmt: skip
-    histories = _histories(db, agency_id, query.with_only_columns(Sale.id))
-    out: list[tuple[date, str, Decimal, Decimal | None]] = []
+    ids = query.with_only_columns(Sale.id)
+    histories = _histories(db, agency_id, ids)
+    back: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+    for sale_id, amount, state, day, _client, _counted in _counter_refunds(db, agency_id, ids):
+        if sale_id is not None and state == STATE_COUNTED:
+            back[int(sale_id)].append((day, amount))
+    found: list[tuple[date, str, Decimal]] = []
+    to_correct, voided = Apart(), Apart()
     for sale_id, day, status, method, pb, tickets in db.execute(query.order_by(Sale.id)):
-        flagged = pb if status == SALE_ACTIVE and _is_to_correct(lines_from_json(tickets)) else None
-        if flagged is not None and not start <= day <= end:
-            flagged = None
+        in_period = start <= day <= end
+        if in_period and status == SALE_ACTIVE and _is_to_correct(lines_from_json(tickets)):
+            to_correct = Apart(to_correct.count + 1, to_correct.amount + pb)
         till = [v for v in histories.get(int(sale_id), ()) if v.direct and v.counts]
-        if not till:
-            if flagged is not None:
-                out.append((day, method, ZERO, flagged))
-            continue
-        out.append((day, method, till[0].pb, flagged))
-        for before, after in zip(till, till[1:], strict=False):
-            if after.pb > before.pb:
-                out.append((max(after.day, day), method, after.pb - before.pb, None))
-    return out
+        got = receipts(till, day, back.get(int(sale_id), []))
+        if status == SALE_VOIDED:
+            # counted only up to the cash given back on it, oldest receipts first
+            covered = sum((a for _d, a in back.get(int(sale_id), [])), ZERO)
+            kept: list[tuple[date, Decimal]] = []
+            left_out = ZERO
+            for d, amount in got:
+                take = min(amount, max(ZERO, covered))
+                covered -= take
+                if take > 0:
+                    kept.append((d, take))
+                if amount > take and start <= d <= end:
+                    left_out += amount - take
+            if left_out > 0:
+                voided = Apart(voided.count + 1, voided.amount + left_out)
+            got = kept
+        found.extend((d, method, a) for d, a in got if start <= d <= end)
+    return _Counter(found, to_correct, voided)
 
 
 def _days(start: date, end: date) -> list[date]:

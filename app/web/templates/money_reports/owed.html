@@ -17,7 +17,7 @@
       <tbody>
       {% for row in table.rows %}
         <tr>
-          <td>{% if row.ref and link %}<a href="{{ link }}{{ row.ref }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}{% if row.code %} <span class="agent-code">{{ row.code }}</span>{% endif %}</td>
+          <td>{% if row.ref and link %}<a href="{{ link }}{{ row.ref }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}{% if row.code %} <span class="agent-code">{{ row.code }}</span>{% endif %}{% if row.inactive %} <span class="pill pill-neutral">{{ _("inactif") }}</span>{% endif %}</td>
           {% for amount in row.bands %}<td class="num col-end">{{ amount | money_fr }}</td>{% endfor %}
           <td class="num col-end">{{ row.total | money_fr }}</td>
         </tr>
@@ -47,7 +47,7 @@
       <tbody>
       {% for a in table.apart %}
         <tr>
-          <td>{% if link %}<a href="{{ link }}{{ a.ref }}">{{ a.label }}</a>{% else %}{{ a.label }}{% endif %}{% if a.code %} <span class="agent-code">{{ a.code }}</span>{% endif %}</td>
+          <td>{% if link %}<a href="{{ link }}{{ a.ref }}">{{ a.label }}</a>{% else %}{{ a.label }}{% endif %}{% if a.code %} <span class="agent-code">{{ a.code }}</span>{% endif %}{% if a.inactive %} <span class="pill pill-neutral">{{ _("inactif") }}</span>{% endif %}</td>
           <td class="num col-end">{{ a.amount | money_fr }}</td>
         </tr>
       {% endfor %}

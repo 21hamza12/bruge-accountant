@@ -142,36 +142,68 @@ profit or a margin (tested).
     (`client_situation.as_of`), and `compute_account` spreads the payments. Each open line
     (`Line.remaining`: a sale, a counter debt, money given back from the credit and owed again)
     is aged from its own day, so a client's bands add up exactly to its balance (checked; a
-    mismatch raises). A merged client counts on the client kept; a provisional line counts, as
+    mismatch raises). The counter-debt part of a sale's line (cash given back beyond what the
+    sale allows) is aged from the day each refund opened it, as « Situation de client » dates
+    it (`client_situation._sale_moves`), not from the sale's day; what payments left of the line
+    is its newest part (sale 90 days ago, 500 given back beyond today: 0–15). A merged client counts on the client kept; a provisional line counts, as
     on the account page; a sale holding a cancelled ticket counts nothing (decision 31); an
     invoice or a credit note moves nothing. **A client in credit** is not in the bands: it is
     listed apart, « Clients en crédit ». « Dettes sans nom » is one row (credit sales without a
     client, at their P.B, as « Comptes clients » totals them).
-  - **Partners.** The account of every partner of the agency (`partner_book._load` with the
-    snapshots: a closed period's lines come from its snapshot). The ledger allocates nothing,
-    so **first in, first out**, as `oldest_unpaid` does: the balance at the end of `au` (the
-    opening line when dated on or before `au`, every sale, counted line and payment dated on or
-    before it) is the newest debts, the oldest of them cut to what remains; a line waiting for
-    a decision counts for nothing. Today the total is the account's balance (tested). A
-    **negative balance** (the agency owes the partner) is listed apart, « Ce que l'agence doit
-    aux partenaires », never netted into the bands.
+  - **Partners.** The account of every partner of the agency (`partner_book._load`, the
+    snapshots deferred). The ledger allocates nothing, so **first in, first out**, as
+    `oldest_unpaid` does: the balance at the end of `au` (the opening line when dated on or
+    before `au`, every sale, counted line and payment dated on or before it) is the newest
+    debts, the oldest of them cut to what remains; a line waiting for a decision counts for
+    nothing. **Only recent snapshots are read**: anything dated 61 days or more before `au` is
+    « Plus de 60 jours » whatever its day, so one query (`_recent_snapshots`) reads the
+    snapshots of the closed periods ending after `au` − 61 days; the closed periods before them
+    count through the `closing_balance` stored on the last of them (it holds the opening and
+    everything before). The period rows store no list of debts, only totals, but none is needed:
+    what the recent debts do not cover is all over 60 days, so the bands stay **exact** (tested
+    against the full computation on a history longer than 61 days, with one old and one recent
+    closed period, at several days). Only the `oldest` day used to order the rows is then the
+    first day of the account rather than the exact day of the oldest open debt. When `au` is
+    today the partner's bands (or its negative balance) must equal the account's balance, else
+    `ValueError` as on the client side (tested). A **negative balance** (the agency owes the
+    partner) is listed apart, « Ce que l'agence doit aux partenaires », never netted into the
+    bands. An **inactive partner** stays listed (money owed is owed), marked « inactif » on the
+    page and in the Excel.
 - **« Encaissements »** (`/money-received`, the period picker of H1, a named period not over is
   read up to today). Sources, every place money received is recorded:
   - client payments (`client_payments`) on their `paid_on`; a payment whose cancellation counts
     is left out and counted apart;
   - **counter sales**: a direct sale never on « Crédit » in any version (`_ever_on_credit`),
-    active or voided since, counted as the client ledger counts the till (`SaleItem.rises`):
-    its first P.B that stood at the end of a day, on the day the sale is filed under, then each
-    later increase on the day it was saved; a price lowered later is not money received again
-    (what went back is a counter refund). A credit sale, even « dite payée au comptoir », is
-    paid only by its recorded payments. A sale of the period now holding a cancelled ticket is
-    flagged apart so its price gets corrected;
-  - partner payments (`partner_payments`) on their `paid_on`.
+    read from the prices of its till (`Version.counts`: the price that stood at the end of a
+    day), under its method now. **Rule (M1)**: the first price is received on the day the sale
+    is filed under; each later price receives `price − max(0, received so far − counted cash
+    given back on it at the counter with refunded_on strictly before the day the price was
+    saved)` when that is positive, on the day it was saved. So 1 000 → 800 → 1 000 with nothing
+    given back receives 1 000; 1 000 → 800 with 200 given back → 1 000 receives 1 000, gives
+    back 200, receives 200; 1 000 → 800 → 1 300 receives 1 000 then 300 (all tested). A price
+    lowered is never money received again (what went back is a counter refund). The client
+    ledger's own limit (`SaleItem.rises`, the most cash may go back) is unchanged. A credit
+    sale, even « dite payée au comptoir », is paid only by its recorded payments. A sale of the
+    period now holding a cancelled ticket is flagged apart so its price gets corrected;
+  - **voided counter sales (M2)**: what such a sale received (the rule above) counts in the
+    totals only up to the counted cash given back on it at the counter (on any day), its oldest
+    receipts first, so « received 1 000, gave back 1 000 » shows both. The rest is left out of
+    the totals and listed apart, « Ventes annulées sans remboursement » (the number of sales and
+    the amount of their receipts dated in the period), on the page and in the Excel (tested:
+    1 000 all given back, 3 000 with 1 200 given back, 500 with nothing: 2 200 received,
+    2 200 given back, 2 sales and 2 300 apart);
+  - partner payments (`partner_payments`) on their `paid_on`. **Rule (M3)**: a partner payment
+    typed wrongly is corrected by an `AJUSTEMENT` line, which is not money: the payment stays in
+    the totals. The period's approved `AJUSTEMENT` lines (`entry_date` in the period, a decision
+    `approve`; waiting or rejected ones are not shown) are listed apart by sign, « Ajustements
+    partenaires à vérifier » (en plus / en moins, count and amount), never netted into the
+    totals, on the page and in the Excel; the page note says so.
   Money **given back** to clients (`client_refunds` that count, at the counter or from the
   credit, on their `refunded_on`) has its own column, then the net; a refund waiting for the
   manager is not counted and is said apart. Not money: invoices, a partner's `RFND` or
-  `AJUSTEMENT` line, a sale on « Crédit ». Per method, per day and the grand total add up
-  exactly (tested).
+  `AJUSTEMENT` line, a sale on « Crédit ». The figures are read as the sales stand today: a
+  counter sale later changed to « Crédit » leaves its original day (the page note says so).
+  Per method, per day and the grand total add up exactly (tested). Seven queries.
 - **Speed.** A fixed number of statements whatever the number of clients and partners (a test
   adds clients, sales and partners and compares, after a warm-up read). Ids are never bound as
   growing lists: the client names are read for every active client of the agency in one query;
@@ -181,6 +213,10 @@ profit or a margin (tested).
   name and dates only; `MONEY_REPORT_READ_USER` (300 an hour) and `MONEY_REPORT_EXPORT_USER`
   (60 an hour) for each user. A bad date is the app's 400 page (tested with `0001-01-01`,
   `9999-12-31`, words).
+- **Owner questions.** Should a voided counter sale with no refund count as money received (it
+  is now left out of the totals and listed apart)? Should the accountant see « Encaissements » at
+  all: its counter column is the P.B of the counter sales by day (no cost, no profit), which the
+  accountant does not otherwise see as a daily cash figure.
 - **Not done / to decide.** The partner age starts on the day of each sale or line, not on the
   due date of its half-month (15 days after the period); the owner may prefer « en retard » by
   due date. A past `au` is recomputed from the sales as they are today (the note of G4). The

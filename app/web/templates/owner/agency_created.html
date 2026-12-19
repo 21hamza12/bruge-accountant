@@ -1,0 +1,10 @@
+{% extends "owner/_layout.html" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+<section class="card" aria-labelledby="temp-title">
+  <h2 class="card-title" id="temp-title">{{ _("Responsable") }} : {{ created.manager_name }} ({{ created.phone }})</h2>
+  <p class="notice">{{ _("Communiquez ce mot de passe au responsable maintenant. Il ne sera plus jamais affiché, il est valable 30 minutes et ne peut servir qu'une seule fois. Il se connecte sur la page de connexion habituelle avec son numéro de téléphone.") }}</p>
+  <p class="secret"><code>{{ created.temporary_password }}</code></p>
+  <p><a class="btn btn-primary" href="/owner/agencies/{{ created.agency_id }}">{{ _("Voir l'agence") }}</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,77 @@
+{#- The platform owner's pages (phase I): the same shell and classes as base.html, with the
+    owner's own navigation. Standalone on purpose: base.html's shell needs an agency. -#}
+{% from "_icons.html" import icon %}
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#5b4ce0">
+  <meta name="robots" content="noindex">
+  <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
+  <title>{% block title %}{% endblock %} · {{ _("LYAM, propriétaire") }}</title>
+  <link rel="icon" href="/static/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body data-csrf-token="{{ csrf_token }}" data-hx-headers='{{ {"X-CSRF-Token": csrf_token}|tojson }}'>
+  <a class="skip-link" href="#main">{{ _("Aller au contenu") }}</a>
+  <div class="shell">
+    <div class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">L</span>
+        <span class="brand-text">
+          <span class="brand-name">{{ _("LYAM") }}</span>
+          <span class="brand-sub">{{ _("Espace propriétaire") }}</span>
+        </span>
+      </div>
+      <nav class="nav" aria-label="{{ _('Navigation principale') }}">
+        <a class="nav-link" href="/owner"{% if owner_shell.active == "agencies" %} aria-current="page"{% endif %}>
+          <span class="nav-label">{{ icon("partners") }}{{ _("Agences") }}</span>
+        </a>
+        <a class="nav-link" href="/owner/agencies/new"{% if owner_shell.active == "new" %} aria-current="page"{% endif %}>
+          <span class="nav-label">{{ icon("team") }}{{ _("Ajouter une agence") }}</span>
+        </a>
+        <a class="nav-link" href="/owner/payments"{% if owner_shell.active == "payments" %} aria-current="page"{% endif %}>
+          <span class="nav-label">{{ icon("cash") }}{{ _("Paiements reçus") }}</span>
+        </a>
+      </nav>
+      <div class="side-foot">
+        <a class="nav-link" href="/owner/password">
+          <span class="nav-label">{{ icon("user") }}{{ _("Mot de passe") }}</span>
+        </a>
+        <div class="user-block">
+          <span class="avatar" aria-hidden="true">{{ (owner_shell.owner.display_name or "?")[:1]|upper }}</span>
+          <span class="user-text">
+            <span class="user-name">{{ owner_shell.owner.display_name }}</span>
+            <span class="user-role">{{ _("Propriétaire") }}</span>
+          </span>
+          <form class="inline-form" method="post" action="/owner/logout">
+            {% include "_csrf.html" %}
+            <button class="btn btn-quiet btn-icon" type="submit" aria-label="{{ _('Se déconnecter') }}" title="{{ _('Se déconnecter') }}">{{ icon("logout") }}</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="content-col">
+      <header class="topbar">
+        <div class="topbar-title">
+          <span class="brand-mark" aria-hidden="true">L</span>
+          <h1 class="page-title">{% block heading %}{{ self.title() }}{% endblock %}</h1>
+        </div>
+      </header>
+      <main class="main" id="main">
+{% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+
+  <nav class="tabbar" aria-label="{{ _('Navigation') }}">
+    <a class="tab" href="/owner"{% if owner_shell.active == "agencies" %} aria-current="page"{% endif %}>{{ icon("partners") }}<span class="tab-label">{{ _("Agences") }}</span></a>
+    <a class="tab" href="/owner/agencies/new"{% if owner_shell.active == "new" %} aria-current="page"{% endif %}>{{ icon("team") }}<span class="tab-label">{{ _("Ajouter") }}</span></a>
+    <a class="tab" href="/owner/payments"{% if owner_shell.active == "payments" %} aria-current="page"{% endif %}>{{ icon("cash") }}<span class="tab-label">{{ _("Paiements") }}</span></a>
+    <a class="tab" href="/owner/password">{{ icon("user") }}<span class="tab-label">{{ _("Compte") }}</span></a>
+  </nav>
+</body>
+</html>

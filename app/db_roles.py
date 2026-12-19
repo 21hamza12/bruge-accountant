@@ -26,13 +26,16 @@ from sqlalchemy.exc import SQLAlchemyError
 ROLE_ENV_VAR = "APP_DB_ROLE"
 _ROLE_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
-# table -> privileges for the app role. Read-only: agencies and alembic_version. DELETE exists
+# table -> privileges for the app role. Read-only: alembic_version. DELETE exists
 # only where a narrow policy limits it: sessions and temporary passwords (purge and revocation),
 # audit events (the 400-day retention policy), sign links and rate limit buckets. Never on
 # tickets, uploads, users or agencies. A test fails when a table is missing here and from
 # GRANT_EXEMPT, so a future table cannot silently go without a decision.
 GRANTS = {
-    "agencies": "SELECT",
+    # Phase I (migration 0026): the platform owner adds agencies from the web (INSERT, still
+    # through ``tenant_isolation``: id = the bound tenant) and suspends them (UPDATE, which the
+    # RESTRICTIVE ``owner_only_update`` policy allows under the owner binding only). Was SELECT.
+    "agencies": "SELECT, INSERT, UPDATE",
     "alembic_version": "SELECT",
     "uploads": "SELECT, INSERT, UPDATE",
     "tickets": "SELECT, INSERT, UPDATE",
@@ -116,7 +119,17 @@ GRANTS = {
     "client_opening_balance_cancellations": "SELECT, INSERT",
     # Phase H4 (migration 0025). The weekly advice is append-only (a regeneration is a new row).
     "weekly_advice": "SELECT, INSERT",
+    # Phase I (migration 0026): the platform owner. The web never creates an owner (the
+    # ``create-owner`` command does, with the owner connection): it reads and updates the owner's
+    # own row (password change). Sessions are written and revoked, never deleted by the web.
+    # Payments to the owner and their cancellations are append-only.
+    "platform_owners": "SELECT, UPDATE",
+    "owner_sessions": "SELECT, INSERT, UPDATE",
+    "owner_payments": "SELECT, INSERT",
+    "owner_payment_cancellations": "SELECT, INSERT",
 }
+# What the app role held on ``agencies`` before migration 0026: its downgrade puts this back.
+AGENCIES_BEFORE_0026 = "SELECT"
 # The tables migration 0003 grants on, frozen. 0003 passes this to ``apply_grants`` instead of
 # relying on GRANTS, which later phases extend: a fresh ``alembic upgrade head`` runs 0003 before
 # those tables exist, and a GRANT on a missing table fails. Never edit this list; a later
@@ -327,3 +340,22 @@ def revoke_table_grants(connection: Connection, role: str, tables: Iterable[str]
     who, where = quote_role(role), _quote(schema)
     for name in tables:
         connection.execute(DDL(f"REVOKE ALL ON {where}.{_quote(name)} FROM {who}"))  # type: ignore[no-untyped-call]
+
+
+_PRIVILEGE_WORDS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
+
+
+def set_table_privileges(
+    connection: Connection, role: str, table_name: str, privileges: str
+) -> None:
+    """Replace ``role``'s privileges on one table by exactly ``privileges`` (plain words of
+    SELECT, INSERT, UPDATE, DELETE). For a downgrade that gives a table back the privileges it had
+    before (migration 0026 on ``agencies``)."""
+    words = [word.strip() for word in privileges.split(",")]
+    if not words or any(word not in _PRIVILEGE_WORDS for word in words):
+        raise ValueError(f"unexpected privileges: {privileges!r}")
+    schema = _current_schema(connection)
+    who, where = quote_role(role), _quote(schema)
+    target = f"{where}.{_quote(table_name)}"
+    connection.execute(DDL(f"REVOKE ALL ON {target} FROM {who}"))  # type: ignore[no-untyped-call]
+    connection.execute(DDL(f"GRANT {', '.join(words)} ON {target} TO {who}"))  # type: ignore[no-untyped-call]

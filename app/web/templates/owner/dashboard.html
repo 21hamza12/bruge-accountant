@@ -1,0 +1,60 @@
+{% extends "owner/_layout.html" %}
+{% from "owner/_totals.html" import currency_totals %}
+{% block title %}{{ _("Agences") }}{% endblock %}
+{% block content %}
+<section class="kpis" aria-label="{{ _('Chiffres clés') }}">
+  <div class="card kpi">
+    <div class="kpi-head"><span>{{ _("Agences actives") }}</span></div>
+    <div class="kpi-body"><span class="kpi-value">{{ active_count }}</span></div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-head"><span>{{ _("Agences suspendues") }}</span></div>
+    <div class="kpi-body"><span class="kpi-value">{{ suspended_count }}</span></div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-head"><span>{{ _("Total reçu") }}</span></div>
+    <div class="kpi-body"><span class="kpi-note">{{ currency_totals(grand_totals) }}</span></div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="agencies-title">
+  <h2 class="card-title" id="agencies-title">{{ _("Agences") }}</h2>
+  {% if rows %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Agences (défilement horizontal)') }}">
+    <table class="table" aria-labelledby="agencies-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ _("Agence") }}</th>
+          <th scope="col">{{ _("Identifiant") }}</th>
+          <th scope="col">{{ _("Devise") }}</th>
+          <th scope="col">{{ _("État") }}</th>
+          <th scope="col">{{ _("Créée le") }}</th>
+          <th scope="col">{{ _("Comptes actifs") }}</th>
+          <th scope="col">{{ _("Dernière activité") }}</th>
+          <th scope="col">{{ _("Dernier paiement") }}</th>
+          <th scope="col">{{ _("Total payé") }}</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td><a href="/owner/agencies/{{ row.agency.id }}">{{ row.agency.name }}</a></td>
+          <td><code>{{ row.agency.slug }}</code></td>
+          <td>{{ row.agency.currency }}</td>
+          <td>{% if row.agency.is_suspended %}<span class="pill pill-red">{{ _("Suspendue") }}</span>{% else %}<span class="pill pill-green">{{ _("Active") }}</span>{% endif %}</td>
+          <td class="num">{{ row.agency.created_at.date()|date_fr }}</td>
+          <td class="num">{{ row.staff }}</td>
+          <td class="num">{% if row.last_activity %}{{ row.last_activity.date()|date_fr }}{% else %}-{% endif %}</td>
+          <td class="num">{% if row.last_payment %}{{ row.last_payment.paid_on|date_fr }} · {{ row.last_payment.amount|money_fr }} {{ row.last_payment.currency }}{% else %}-{% endif %}</td>
+          <td>{{ currency_totals(row.totals) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">{{ _("Aucune agence pour l'instant.") }}</p>
+  {% endif %}
+  <p><a class="btn btn-primary" href="/owner/agencies/new">{{ _("Ajouter une agence") }}</a></p>
+</section>
+{% endblock %}

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event, update
+from sqlalchemy.orm import Session
 
 from app import client_accounts as ca
 from app import client_invoices as ci
@@ -20,6 +21,7 @@ from app import clients, sales
 from app.client_accounts import AccountConflict, AccountForbidden, AccountNotFound
 from app.formatting import NARROW_NBSP
 from app.models import Agency, Client
+from app.tenancy import bind_owner
 from tests.client_support import NOW, P1, P2, REASON, TODAY, Office
 from tests.test_client_invoices import credit, invoice, key, office, pay, ticket
 
@@ -208,10 +210,16 @@ def test_control_and_format_characters_never_reach_the_isolated_names(office: Of
     office.db.execute(
         update(Client).where(Client.id == cid).values(name="Alpha\u2069\u202e Client\x07")
     )
-    office.db.execute(
-        update(Agency).where(Agency.id == office.agency_id).values(name="\u202eAgence\u2069 Test")
-    )
     office.db.commit()
+    # Only the platform owner's binding may change an agency row (migration 0026).
+    with Session(office.db.get_bind()) as owner_db:
+        bind_owner(owner_db, 1)
+        owner_db.execute(
+            update(Agency)
+            .where(Agency.id == office.agency_id)
+            .values(name="\u202eAgence\u2069 Test")
+        )
+        owner_db.commit()
     office.db.expire_all()
     text = rem.prepare_reminder(office.db, office.accountant, cid, today=TODAY).text
     assert "\u202e" not in text and "\x07" not in text

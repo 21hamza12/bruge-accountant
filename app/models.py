@@ -69,6 +69,13 @@ class Agency(Base):
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )
+    # Migration 0026 (phase I): set by the platform owner; NULL means active. A suspended
+    # agency's users cannot sign in and their sessions stop resolving (app.auth).
+    suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    @property
+    def is_suspended(self) -> bool:
+        return self.suspended_at is not None
 
 
 class Upload(Base):
@@ -2940,6 +2947,162 @@ class ClientOpeningBalanceCancellation(Base):
     opening_id: Mapped[int] = mapped_column(BigIntType)
     reason: Mapped[str] = mapped_column(Text)
     cancelled_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+# --- Phase I: the platform owner (migration 0026) ---------------------------------------------
+
+OWNER_PAYMENT_METHODS = ("cash", "transfer", "mobile_money", "other")
+MAX_OWNER_NOTE = 200
+OWNER_DATE_FLOOR = "2020-01-01"
+
+
+class PlatformOwner(Base):
+    """The person who sells LYAM to the agencies: a platform account that belongs to no agency.
+    Created by the ``create-owner`` command only (the application role cannot INSERT here); signs
+    in at ``/owner/login``. Row-level security: the exact-phone lookup, then the owner's own row
+    under the owner binding (``app.owner_id``)."""
+
+    __tablename__ = "platform_owners"
+    __table_args__ = (
+        UniqueConstraint("phone", name="uq_platform_owners_phone"),
+        CheckConstraint(PHONE_E164_CHECK, name="phone_e164"),
+        CheckConstraint("length(trim(display_name)) BETWEEN 1 AND 100", name="display_name"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    phone: Mapped[str] = mapped_column(String(20))
+    display_name: Mapped[str] = mapped_column(Text)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, onupdate=_now, server_default=func.now()
+    )
+
+
+class OwnerSession(Base):
+    """A server-side session of the platform owner; only the sha256 of the cookie token."""
+
+    __tablename__ = "owner_sessions"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_owner_sessions_token_hash"),
+        CheckConstraint("length(token_hash) = 64", name="token_hash_length"),
+        ForeignKeyConstraint(
+            ["owner_id"],
+            ["platform_owners.id"],
+            name="fk_owner_sessions_owner",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_owner_sessions_owner", "owner_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(BigIntType)
+    token_hash: Mapped[str] = mapped_column(String(64))
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+    idle_expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    absolute_expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class OwnerPayment(Base):
+    """Append-only: a payment an agency made to the platform owner, recorded by hand (cash,
+    transfer, mobile money: outside the application). A mistake is cancelled
+    (``owner_payment_cancellations``), never edited or deleted. Readable under the owner binding
+    only: no agency policy exists."""
+
+    __tablename__ = "owner_payments"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint(
+            "length(currency) = 3 AND upper(currency) = currency", name="currency_code"
+        ),
+        CheckConstraint(_in_list("method", OWNER_PAYMENT_METHODS), name="method"),
+        CheckConstraint(f"paid_on >= '{OWNER_DATE_FLOOR}'", name="paid_on_floor"),
+        CheckConstraint(
+            "(period_from IS NULL AND period_to IS NULL) OR "
+            "(period_from IS NOT NULL AND period_to IS NOT NULL AND period_from <= period_to)",
+            name="period",
+        ),
+        CheckConstraint(
+            f"note IS NULL OR length(trim(note)) BETWEEN 1 AND {MAX_OWNER_NOTE}",
+            name="note_length",
+        ),
+        CheckConstraint(REQUEST_KEY_CHECK, name="request_key_length"),
+        ForeignKeyConstraint(
+            ["recorded_by_owner_id"],
+            ["platform_owners.id"],
+            name="fk_owner_payments_recorded_by",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_owner_payments_agency_paid_on", "agency_id", "paid_on"),
+        Index("ix_owner_payments_paid_on", "paid_on"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    currency: Mapped[str] = mapped_column(String(3))
+    paid_on: Mapped[date] = mapped_column(Date)
+    method: Mapped[str] = mapped_column(String(16))
+    period_from: Mapped[date | None] = mapped_column(Date)
+    period_to: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(Text)
+    recorded_by_owner_id: Mapped[int] = mapped_column(BigIntType)
+    request_key: Mapped[str | None] = mapped_column(String(MAX_REQUEST_KEY))
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
+Index(
+    "ix_owner_payments_request_key",
+    OwnerPayment.recorded_by_owner_id,
+    OwnerPayment.request_key,
+    unique=True,
+    sqlite_where=OwnerPayment.request_key.is_not(None),
+    postgresql_where=OwnerPayment.request_key.is_not(None),
+)
+
+
+class OwnerPaymentCancellation(Base):
+    """Append-only: the owner cancels a payment recorded by mistake, with a reason; once per
+    payment (the payment row itself never changes)."""
+
+    __tablename__ = "owner_payment_cancellations"
+    __table_args__ = (
+        UniqueConstraint("payment_id", name="uq_owner_payment_cancellations_payment"),
+        CheckConstraint(f"length(trim(reason)) >= {MIN_REASON_LENGTH}", name="reason_length"),
+        ForeignKeyConstraint(
+            ["payment_id"],
+            ["owner_payments.id"],
+            name="fk_owner_payment_cancellations_payment",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["cancelled_by_owner_id"],
+            ["platform_owners.id"],
+            name="fk_owner_payment_cancellations_cancelled_by",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    payment_id: Mapped[int] = mapped_column(BigIntType)
+    reason: Mapped[str] = mapped_column(Text)
+    cancelled_by_owner_id: Mapped[int] = mapped_column(BigIntType)
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=_now, server_default=func.now()
     )

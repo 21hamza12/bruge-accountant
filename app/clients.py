@@ -30,7 +30,9 @@ former name; changing or removing a phone withdraws the pairs that use it. Eithe
 withdrawn pair linked by itself wait again, their former client kept.
 
 **Double clicks and stale pages.** Attaching twice to the same client, saving the same name twice
-and merging twice change nothing more. « Nouveau client » carries a ``request_key``. The attach
+and merging twice change nothing more. « Nouveau client » (from a sale, or by hand on the list
+since G6: ``create_client``, for a client who owes from before the application) carries a
+``request_key``. The attach
 form carries the sale's version and the client it showed; if either moved, it is refused.
 
 Every write takes ``client_links.lock_clients`` first. Audit events hold ids, and the names of the
@@ -557,8 +559,17 @@ def suggestions(db: Session, actor: User, line: SaleLine) -> list[ClientRow]:
 # --- writing ----------------------------------------------------------------------------------
 
 
-def _typed(db: Session, agency_id: int, name: str, phone: str, *, own: Client | None) -> Identity:
-    """The name and phone of a form, checked; the phone must not be another client's."""
+def _typed(
+    db: Session,
+    agency_id: int,
+    name: str,
+    phone: str,
+    *,
+    own: Client | None,
+    phone_check: bool = True,
+) -> Identity:
+    """The name and phone of a form, checked; the phone must not be another client's (unless
+    ``phone_check`` is False)."""
     text = " ".join(clean_text(name).split())
     if not text:
         raise ClientError(NAME_REQUIRED)
@@ -575,7 +586,7 @@ def _typed(db: Session, agency_id: int, name: str, phone: str, *, own: Client | 
         raise ClientError(NAME_IS_PLACEHOLDER)
     if number is not None and number in client_links.reserved_phones(db, agency_id):
         raise ClientError(PHONE_RESERVED)
-    if number is not None:
+    if number is not None and phone_check:
         for other in client_links.clients_with_phone(db, agency_id, number):
             if own is None or other.id != own.id:
                 raise ClientConflict(PHONE_TAKEN.format(code=other.code))
@@ -830,6 +841,71 @@ def attach_sale_to_new(
     _audit(db, audit.CLIENT_CREATED, actor, now, ip, client_id=client.id, code=client.code)
     _attach(db, actor, version, client, current, now, ip, new=True)
     return client
+
+
+@dataclass(frozen=True)
+class Created:
+    client: Client
+    created: bool  # False: the client existed already (same identity, or the same form again)
+    # the client returned had no phone (nor any client merged into it): the phone typed was not
+    # saved, and the page says so
+    phone_dropped: bool = False
+
+
+def create_client(
+    db: Session,
+    actor: User,
+    *,
+    name: str,
+    phone: str = "",
+    request_key: str,
+    now: datetime,
+    ip: str | None = None,
+) -> Created:
+    """« Nouveau client » (G6): a client who owes from before the application and has no sale
+    in it yet, so that an opening balance can be typed on its account. The name is cleaned as a
+    sale's (``client_links.identity``), so a later sale with that name (and that phone, when one
+    is given) links to it (``client_links.match``). An active client with the same name, and the
+    same phone or none on either side, is returned instead of a second one; the name and the
+    phones are those of its group (the clients merged into it included), so a name and a phone
+    of a client merged into another return the client kept. A phone typed for a client returned
+    that has none is not saved (``Created.phone_dropped``: the page says so). The same form
+    posted again returns the client it created."""
+    _require(db, actor, "create_client", now, ip)
+    try:
+        key = partner_book.check_request_key(request_key)
+    except UserError as exc:
+        raise ClientError(str(exc)) from None
+    agency_id = actor.agency_id
+    who = _typed(db, agency_id, name, phone, own=None, phone_check=False)
+
+    def existing() -> Client | None:
+        written = db.scalars(
+            select(Client).where(Client.agency_id == agency_id, Client.request_key == key)
+        ).one_or_none()
+        if written is None:
+            return None
+        if written.edited_by_user_id != actor.id or written.name_key != who.key:
+            raise ClientConflict(KEY_REUSED)
+        return _client(db, agency_id, written.merged_into_id or written.id)
+
+    found = existing()
+    if found is not None:
+        return Created(found, False)
+    client_links.lock_clients(db, agency_id)
+    found = existing()  # a double click that waited behind the first one
+    if found is not None:
+        return Created(found, False)
+    for same in client_links.clients_named(db, agency_id, who.key):
+        phones = client_links.group_phones(db, same)
+        if who.phone is None or who.phone in phones:
+            return Created(same, False)
+        if not phones:
+            return Created(same, False, phone_dropped=True)
+    who = _typed(db, agency_id, name, phone, own=None)  # the phone must be nobody else's
+    client = client_links.new_client(db, agency_id, who, now, by_user_id=actor.id, request_key=key)
+    _audit(db, audit.CLIENT_CREATED, actor, now, ip, client_id=client.id)
+    return Created(client, True)
 
 
 def edit_client(

@@ -27,6 +27,7 @@ from starlette.responses import RedirectResponse, Response
 from app import client_accounts as ca
 from app import client_invoices as ci
 from app import client_links, permissions
+from app import client_openings as co
 from app.auth import ratelimit
 from app.client_accounts import (
     AccountConflict,
@@ -62,6 +63,12 @@ DONE = {
     "annule": "Paiement annulé.",
     "retire": "Choix retiré : le paiement va maintenant aux ventes impayées les plus anciennes.",
     "decide": "Décision enregistrée.",
+    "ouverture": "Solde d'ouverture enregistré : il compte dans le solde.",
+    "ouv_attente": "Solde d'ouverture enregistré : il compte une fois approuvé par le gérant.",
+    "ouv_annule": "Solde d'ouverture annulé.",
+    "fusionne": (
+        "Ce client a été fusionné avec celui-ci : saisissez le solde d'ouverture sur ce compte."
+    ),
 }
 Done = Annotated[str | None, Query(alias="fait", max_length=16)]
 
@@ -129,7 +136,9 @@ def _list_page(
         query=query,
         today=clock().date(),
         waiting=waiting,
-        approvals=len(ca.waiting_items(db, auth.user)) + len(ci.waiting_requests(db, auth.user)),
+        approvals=len(ca.waiting_items(db, auth.user))
+        + len(ci.waiting_requests(db, auth.user))
+        + len(co.waiting_openings(db, auth.user)),
     )
 
 
@@ -170,7 +179,9 @@ def _waiting_page(
 ) -> Response:
     items = ca.waiting_items(db, auth.user, explain=True)
     notes = ci.waiting_requests(db, auth.user)
+    openings = co.waiting_openings(db, auth.user)
     authors = {i.created_by_user_id for i in items} | {n.request.created_by_user_id for n in notes}
+    authors |= {o.row.created_by_user_id for o in openings}
     return page(
         "client_accounts/waiting.html",
         status_code=status_code,
@@ -178,6 +189,7 @@ def _waiting_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         items=items,
         notes=notes,
+        openings=openings,
         names=ca.user_names(db, auth.user.agency_id, authors),
         payments=sale_forms.PAYMENT_NAME,
         can_decide=permissions.can_approve_client_correction(auth.user),
@@ -228,12 +240,14 @@ def _account_page(
     notice: str | None = None,
     error: str | None = None,
     status_code: int = 200,
+    opening_form: dict[str, str] | None = None,
 ) -> Response:
     waiting = client_links.sweep(db, auth.user.agency_id, clock())
     acc = _account_or_404(db, auth, client_id)
     if isinstance(acc, Response):
         return acc
     ids = {p.row.received_by_user_id for p in acc.payments}
+    ids |= {o.row.created_by_user_id for o in acc.openings}
     ids |= {c.row.created_by_user_id for p in acc.payments for c in p.cancellations}
     ids |= {r.row.created_by_user_id for r in acc.refunds}
     elsewhere = {c for s in acc.sales for c in s.given_elsewhere(acc.client.id)}
@@ -261,6 +275,10 @@ def _account_page(
         notice=notice,
         error=error,
         key=new_key(),
+        opening_form=opening_form or {"request_key": new_key()},
+        opening_labels=co.STATE_LABELS,
+        manager=permissions.can_approve_client_correction(auth.user),
+        me=auth.user.id,
     )
 
 
@@ -339,7 +357,7 @@ def payment_add(
             db, auth.user, client_id, amount=form["amount"], method=form["method"],
             paid_on=form["paid_on"], reference=form["reference"],
             received_by_user_id=parse_db_id(form["received_by"]), chosen=chosen,
-            request_key=form["request_key"], now=clock(), ip=client_ip(request),
+            request_key=form["request_key"], clock=clock, ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
@@ -496,3 +514,97 @@ def withdraw(
         status, message = _status(db, exc)
         return _account_page(db, auth, clock, client_id, error=message, status_code=status)
     return _go(client_id, "retire")
+
+
+# --- the opening balance (G6) ---------------------------------------------------------------
+
+
+@router.post("/{client_id}/opening")
+def opening_add(
+    client_id: ClientId, request: Request, db: Db, clock: Now, auth: Auth, posted: Posted
+) -> Response:
+    _write(db, request, auth, clock)
+    form = {name: _text(posted, name) for name in ("amount", "as_of", "note", "request_key")}
+    confirmed = posted.get("confirm_sales") == "1"
+    client = _client_or_404(db, auth, client_id)
+    if client.merged_into_id is not None:  # point to the client kept, never write here
+        return _go(client.merged_into_id, "fusionne")
+    try:
+        written = co.enter_opening(
+            db, auth.user, client.id, amount=form["amount"], as_of=form["as_of"],
+            note=form["note"], request_key=form["request_key"], confirmed=confirmed,
+            clock=clock, ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except (ClientAccountError, DBAPIError) as exc:
+        status, message = _status(db, exc)
+        _fresh_key_if_stale(exc, form)
+        if isinstance(exc, co.SalesBefore):
+            form["overlap"] = "1"  # the form shows the confirmation tick
+        return _account_page(
+            db, auth, clock, client_id, error=message, status_code=status, opening_form=form
+        )
+    if not written.created:
+        return _go(client_id, "deja")
+    return _go(client_id, "ouv_attente" if written.row.needs_approval else "ouverture")
+
+
+def _opening_client(db: Session, auth: AuthContext, client_id: int) -> int:
+    """The active client whose account the path names (404 for another agency's)."""
+    client = _client_or_404(db, auth, client_id)
+    return client.merged_into_id or client.id
+
+
+@router.post("/{client_id}/opening/{opening_id}/decision")
+def opening_decide(
+    client_id: ClientId,
+    opening_id: DbId,
+    request: Request,
+    db: Db,
+    clock: Now,
+    auth: Auth,
+    posted: Posted,
+) -> Response:
+    _write(db, request, auth, clock)
+    owner = _opening_client(db, auth, client_id)
+    back = _text(posted, "back") == "waiting"
+    try:
+        ca.check_request_key(_text(posted, "request_key"))
+        co.decide_opening(
+            db, auth.user, opening_id, decision=_text(posted, "decision"),
+            note=_text(posted, "note"), client_id=owner, clock=clock, ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except (ClientAccountError, DBAPIError) as exc:
+        status, message = _status(db, exc)
+        if back:
+            return _waiting_page(db, auth, error=message, status_code=status)
+        return _account_page(db, auth, clock, owner, error=message, status_code=status)
+    if back:
+        return RedirectResponse("/client-accounts/waiting?fait=decide", status_code=303)
+    return _go(owner, "decide")
+
+
+@router.post("/{client_id}/opening/{opening_id}/cancel")
+def opening_cancel(
+    client_id: ClientId,
+    opening_id: DbId,
+    request: Request,
+    db: Db,
+    clock: Now,
+    auth: Auth,
+    posted: Posted,
+) -> Response:
+    _write(db, request, auth, clock)
+    owner = _opening_client(db, auth, client_id)
+    try:
+        ca.check_request_key(_text(posted, "request_key"))
+        co.cancel_opening(
+            db, auth.user, opening_id, reason=_text(posted, "reason"), client_id=owner,
+            clock=clock, ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except (ClientAccountError, DBAPIError) as exc:
+        status, message = _status(db, exc)
+        return _account_page(db, auth, clock, owner, error=message, status_code=status)
+    return _go(owner, "ouv_annule")

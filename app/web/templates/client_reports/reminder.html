@@ -28,7 +28,7 @@
   </div>
   {% endif %}
   {% if found.provisional %}<p class="help">{{ ngettext("%(num)d vente en attente de vérification (« vente à vérifier ») n'est pas dans la relance.", "%(num)d ventes en attente de vérification (« vente à vérifier ») ne sont pas dans la relance.", found.provisional) }}</p>{% endif %}
-  <p class="help">{{ _("Solde du compte aujourd'hui :") }} {{ balance_words(found.balance) }}.{% if found.outside %} {% if found.empty %}{{ _("%(amount)s MRU du compte ne sont pas dans la relance (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% else %}{{ _("La relance ne demande que les factures ci-dessus : %(amount)s MRU du compte n'y sont pas (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% endif %}{% endif %}</p>
+  <p class="help">{{ _("Solde du compte aujourd'hui :") }} {{ balance_words(found.balance) }}.{% if found.outside %} {% if found.empty %}{{ _("%(amount)s MRU du compte ne sont pas dans la relance (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% else %}{{ _("La relance ne demande que les factures ci-dessus : %(amount)s MRU du compte n'y sont pas (ventes non facturées, argent rendu au comptoir, factures à annuler).", amount=found.outside | money_fr) }}{% endif %}{% if found.opening %} {{ _("Dont le solde d'ouverture : %(amount)s MRU (dû avant l'application, sans facture).", amount=found.opening | money_fr) }}{% endif %}{% endif %}</p>
 </section>
 {% if not found.empty %}
 <section class="card" aria-labelledby="reminder-text-title">

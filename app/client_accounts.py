@@ -83,11 +83,13 @@ from sqlalchemy.orm import Session, aliased
 
 from app import audit, client_links, money, permissions, reasons
 from app.client_ledger import (
+    KIND_OPENING,
     KIND_REFUND,
     KIND_SALE,
     AccountTotals,
     Allocation,
     Line,
+    OpeningItem,
     PaymentItem,
     RefundItem,
     SaleItem,
@@ -97,7 +99,7 @@ from app.client_ledger import (
     standing,
 )
 from app.client_links import in_group, root_id
-from app.clock import utc_now
+from app.clock import Clock, utc_now
 from app.comparison import TRNC_CANX
 from app.errors import UserError
 from app.formatting import date_fr, money_fr
@@ -118,6 +120,9 @@ from app.models import (
     SALE_VOIDED,
     Client,
     ClientAccountDecision,
+    ClientOpeningBalance,
+    ClientOpeningBalanceCancellation,
+    ClientOpeningBalanceDecision,
     ClientPayment,
     ClientPaymentCancellation,
     ClientPaymentChoice,
@@ -138,6 +143,7 @@ CREDIT = "credit"
 WAIT_FORMER = "former"  # counted on the client it belonged to before it started waiting
 WAIT_SUGGESTED = "suggested"  # counted on the client suggested for it
 STATE_PENDING, STATE_COUNTED, STATE_REJECTED = "pending", "counted", "rejected"
+STATE_CANCELLED = "cancelled"  # an opening balance the manager cancelled (G6)
 METHOD_LABELS = {
     "cash": "Espèces",
     "bankily": "Bankily",
@@ -564,12 +570,76 @@ class Payment:
         return any(c.state == STATE_PENDING for c in self.cancellations)
 
 
+@dataclass(frozen=True)
+class Opening:
+    """An opening balance (G6, decision 32): what the client owed before the application, one
+    total. It counts (``client_ledger.OpeningItem``, dated ``as_of``) once it needs no approval
+    or the manager approved it, until the manager cancels it. It **starts to count**
+    (``counts_from``) when the manager entered it, or when the manager approved the
+    accountant's: a payment recorded until then pays it last, with what it has left once every
+    other line is paid."""
+
+    row: ClientOpeningBalance
+    owner: int  # the active client it stands for (merges followed)
+    decision: ClientOpeningBalanceDecision | None
+    cancellation: ClientOpeningBalanceCancellation | None
+
+    @property
+    def state(self) -> str:
+        if self.cancellation is not None:
+            return STATE_CANCELLED
+        if not self.row.needs_approval:
+            return STATE_COUNTED
+        if self.decision is None:
+            return STATE_PENDING
+        return STATE_COUNTED if self.decision.decision == DECISION_APPROVE else STATE_REJECTED
+
+    @property
+    def counted(self) -> bool:
+        return self.state == STATE_COUNTED
+
+    @property
+    def live(self) -> bool:
+        """Pending or counted: a client has at most one (entered on it or on its group)."""
+        return self.state in (STATE_PENDING, STATE_COUNTED)
+
+    @property
+    def cancelled_on(self) -> date | None:
+        """The day (UTC) its cancellation counted, never before its own day."""
+        if self.cancellation is None:
+            return None
+        return max(self.row.as_of, _utc_day(self.cancellation.created_at))
+
+    @property
+    def counts_from(self) -> datetime | None:
+        """The moment it started to count (UTC): its entry when it needed no approval, else the
+        manager's approval (also once cancelled: it had counted). None while it waits or once
+        refused."""
+        if self.state not in (STATE_COUNTED, STATE_CANCELLED):
+            return None
+        if self.decision is None:
+            return self.row.created_at
+        return self.decision.created_at
+
+    @property
+    def counted_on(self) -> date | None:
+        """The day (UTC) it started to count, never before ``as_of`` (« Situation de client »
+        dates it there, as a refund: a period already printed never changes). None while it
+        waits or once refused."""
+        moment = self.counts_from
+        return None if moment is None else max(self.row.as_of, _utc_day(moment))
+
+    def item(self) -> OpeningItem:
+        return OpeningItem(self.row.id, self.row.as_of, self.row.amount, self.counts_from)
+
+
 @dataclass
 class _Loaded:
     sales: list[SaleRow] = field(default_factory=list)
     payments: list[Payment] = field(default_factory=list)
     refunds: list[Refund] = field(default_factory=list)
     voided: list[SaleRow] = field(default_factory=list)  # paid at the counter, then voided
+    openings: list[Opening] = field(default_factory=list)  # every state, oldest first
 
 
 _Linked = aliased(Client)
@@ -765,9 +835,9 @@ def _sales(db: Session, agency_id: int, wanted: Any, *, voided: bool = False) ->
 def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
     """Everything of the accounts of ``members`` (a SQL selection of client ids: one group), or
     of the whole agency (``None``: then only the sales that can move a balance are read: those
-    ever on credit, those money was given back on, and those holding a cancelled ticket). Six
-    queries; three more for a group (its voided direct sales, and the cash given back at the
-    counter on its sales from any client)."""
+    ever on credit, those money was given back on, and those holding a cancelled ticket). Seven
+    queries (the seventh: the opening balances, G6); three more for a group (its voided direct
+    sales, and the cash given back at the counter on its sales from any client)."""
     loaded = _Loaded()
     refunded = select(ClientRefund.sale_id).where(
         ClientRefund.agency_id == agency_id, ClientRefund.sale_id.is_not(None)
@@ -888,7 +958,50 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
         counter = []
     loaded.sales = _with_counter(loaded.sales, counter)
     loaded.voided = _with_counter(loaded.voided, counter)
+    loaded.openings = _openings(db, agency_id, members)
     return loaded
+
+
+def _openings(db: Session, agency_id: int, members: Any | None) -> list[Opening]:
+    """The opening balances of ``members`` (or of the whole agency), with their decision and
+    cancellation: one query."""
+    member = aliased(Client)
+    whose = [ClientOpeningBalance.agency_id == agency_id]
+    if members is not None:
+        whose.append(ClientOpeningBalance.client_id.in_(members))
+    rows = db.execute(
+        select(
+            ClientOpeningBalance,
+            root_id(member),
+            ClientOpeningBalanceDecision,
+            ClientOpeningBalanceCancellation,
+        )
+        .join(
+            member,
+            and_(
+                member.agency_id == ClientOpeningBalance.agency_id,
+                member.id == ClientOpeningBalance.client_id,
+            ),
+        )
+        .outerjoin(
+            ClientOpeningBalanceDecision,
+            and_(
+                ClientOpeningBalanceDecision.agency_id == ClientOpeningBalance.agency_id,
+                ClientOpeningBalanceDecision.opening_id == ClientOpeningBalance.id,
+            ),
+        )
+        .outerjoin(
+            ClientOpeningBalanceCancellation,
+            and_(
+                ClientOpeningBalanceCancellation.agency_id == ClientOpeningBalance.agency_id,
+                ClientOpeningBalanceCancellation.opening_id == ClientOpeningBalance.id,
+            ),
+        )
+        .where(*whose)
+        .order_by(ClientOpeningBalance.as_of, ClientOpeningBalance.id)
+        .execution_options(populate_existing=True)
+    )
+    return [Opening(row, int(owner), decision, cancel) for row, owner, decision, cancel in rows]
 
 
 # sale, amount, state, day, client, the day it counted (``counted_day``)
@@ -968,7 +1081,8 @@ def _counter_refunds(db: Session, agency_id: int, sale_ids: Any) -> list[Counter
 
 def _payment_items(payments: Iterable[Payment]) -> list[PaymentItem]:
     return [
-        PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted) for p in payments
+        PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted, p.row.created_at)
+        for p in payments
     ]
 
 
@@ -983,10 +1097,18 @@ def _refund_items(refunds: Iterable[Refund]) -> list[RefundItem]:
 
 
 def _compute(
-    sales: Sequence[SaleRow], payments: Sequence[Payment], refunds: Sequence[Refund]
+    sales: Sequence[SaleRow],
+    payments: Sequence[Payment],
+    refunds: Sequence[Refund],
+    openings: Sequence[Opening],
 ) -> AccountTotals:
+    """The account of these rows; ``openings`` in every state (only those that count are
+    owed)."""
     return compute_account(
-        [s.item() for s in sales], _payment_items(payments), _refund_items(refunds)
+        [s.item() for s in sales],
+        _payment_items(payments),
+        _refund_items(refunds),
+        openings=[o.item() for o in openings if o.counted],
     )
 
 
@@ -1001,6 +1123,26 @@ class ClientAccount:
     payments: tuple[Payment, ...]  # oldest first
     refunds: tuple[Refund, ...]
     voided_sales: tuple[SaleRow, ...] = ()  # voided direct sales
+    openings: tuple[Opening, ...] = ()  # every state, oldest first (G6)
+
+    @property
+    def live_opening(self) -> Opening | None:
+        """The opening balance pending or counted (the newest when merged clients brought
+        several)."""
+        live = [o for o in self.openings if o.live]
+        return live[-1] if live else None
+
+    @property
+    def opening_total(self) -> Decimal:
+        """The opening balances that count, as typed (in ``totals.owed_total``)."""
+        return sum((o.row.amount for o in self.openings if o.counted), ZERO)
+
+    @property
+    def opening_owed(self) -> Decimal:
+        """What the opening balances that count still owe today (payments go to the oldest
+        first)."""
+        lines = (x for x in self.totals.lines if x.kind == KIND_OPENING)
+        return sum((x.remaining for x in lines), ZERO)
 
     @property
     def provisional(self) -> tuple[SaleRow, ...]:
@@ -1043,9 +1185,15 @@ class ClientAccount:
         return sum((r.row.amount for r in waiting), ZERO)
 
     @property
+    def pending_openings(self) -> Decimal:
+        """The opening balances the accountant entered, waiting for the manager (G6): once
+        approved they are owed, so the credit they would take is not given back meanwhile."""
+        return sum((o.row.amount for o in self.openings if o.state == STATE_PENDING), ZERO)
+
+    @property
     def available_credit(self) -> Decimal:
         """What may be given back from the credit (``client_ledger.refundable_credit``)."""
-        return refundable_credit(self.totals, self.pending_refunds)
+        return refundable_credit(self.totals, self.pending_refunds + self.pending_openings)
 
     @property
     def payable(self) -> tuple[SaleRow, ...]:
@@ -1072,7 +1220,8 @@ class ClientAccount:
     def waiting_count(self) -> int:
         refunds = sum(1 for r in self.refunds if r.state == STATE_PENDING)
         cancels = sum(1 for p in self.payments if p.cancel_pending)
-        return refunds + cancels
+        openings = sum(1 for o in self.openings if o.state == STATE_PENDING)
+        return refunds + cancels + openings
 
 
 def _members(agency_id: int, client_id: int) -> Any:
@@ -1084,11 +1233,12 @@ def _account(db: Session, agency_id: int, client: Client) -> ClientAccount:
     sales = [s for s in loaded.sales if s.owner == client.id]
     return ClientAccount(
         client=client,
-        totals=_compute(sales, loaded.payments, loaded.refunds),
+        totals=_compute(sales, loaded.payments, loaded.refunds, loaded.openings),
         sales=tuple(sales),
         payments=tuple(loaded.payments),
         refunds=tuple(loaded.refunds),
         voided_sales=tuple(s for s in loaded.voided if s.owner == client.id),
+        openings=tuple(loaded.openings),
     )
 
 
@@ -1096,7 +1246,7 @@ def cancellation_leaves_owing(acc: ClientAccount, payment_id: int) -> Decimal:
     """What the client would owe for money already given back from its credit if the payment
     ``payment_id`` stopped counting (« Annuler ce paiement »)."""
     payments = [p for p in acc.payments if p.row.id != payment_id]
-    after = _compute(acc.sales, payments, acc.refunds)
+    after = _compute(acc.sales, payments, acc.refunds, acc.openings)
     return sum((x.remaining for x in after.lines if x.kind == KIND_REFUND), ZERO)
 
 
@@ -1191,7 +1341,10 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
     refunds: dict[int, list[Refund]] = defaultdict(list)
     for r in loaded.refunds:
         refunds[r.owner].append(r)
-    owners = {o for o in sales if o is not None} | set(payments) | set(refunds)
+    openings: dict[int, list[Opening]] = defaultdict(list)
+    for o in loaded.openings:
+        openings[o.owner].append(o)
+    owners = {o for o in sales if o is not None} | set(payments) | set(refunds) | set(openings)
     rose = {  # « prix remonté après un remboursement », on a counted line
         owner: sum(1 for s in found if s.rose_after_refund and not s.to_correct)
         for owner, found in sales.items()
@@ -1199,10 +1352,14 @@ def account_list(db: Session, actor: User, query: str = "", page: int = 1) -> Ac
     }
     computed: dict[int, tuple[AccountTotals, int, int]] = {}
     for owner in owners:  # (totals, sales to correct, requests waiting)
-        totals = _compute(sales.get(owner, []), payments.get(owner, []), refunds.get(owner, []))
+        mine = openings.get(owner, [])
+        totals = _compute(
+            sales.get(owner, []), payments.get(owner, []), refunds.get(owner, []), mine
+        )
         waiting = sum(1 for r in refunds.get(owner, []) if r.state == STATE_PENDING) + sum(
             1 for p in payments.get(owner, []) for c in p.cancellations if c.state == STATE_PENDING
         )
+        waiting += sum(1 for o in mine if o.state == STATE_PENDING)
         fix = len(totals.to_correct)
         if totals.balance != 0 or fix or waiting or rose.get(owner):
             computed[owner] = (totals, fix, waiting)
@@ -1414,6 +1571,7 @@ def money_on_sales(db: Session, agency_id: int, sale_ids: Collection[int]) -> di
             [s for s in loaded.sales if s.owner == owner],
             [p for p in loaded.payments if p.owner == owner],
             [r for r in loaded.refunds if r.owner == owner],
+            [o for o in loaded.openings if o.owner == owner],
         )
         for sale_id in ids:
             line = totals.line(KIND_SALE, sale_id)
@@ -1501,10 +1659,13 @@ def record_payment(
     chosen: Sequence[int] = (),
     now: datetime | None = None,
     ip: str | None = None,
+    clock: Clock = utc_now,
 ) -> Written:
     """Money received from a client. ``chosen``: the sales it pays first (ticked); the rest of
-    the money follows the oldest unpaid sales, an excess stays as a credit."""
-    moment = now or utc_now()
+    the money follows the oldest unpaid sales, an excess stays as a credit. ``now``: one fixed
+    moment for everything; without it, ``clock`` is read for the checks and again, for the
+    row's ``created_at``, once the clients lock is held."""
+    moment = now or clock()
     _require(db, actor, "record_client_payment", moment, ip)
     key = check_request_key(request_key)
     value = _amount(amount)
@@ -1547,6 +1708,8 @@ def record_payment(
         raise ClientAccountError(BAD_RECEIVER)
     ref = _reference(reference)
     client_links.lock_clients(db, agency_id)
+    if now is None:  # the stamp is read once the lock is held: never before a payment, an
+        moment = clock()  # opening balance or a decision written by whoever held it before
     found = existing()  # a double click that waited behind the first one
     if found is not None:
         return found
@@ -1750,7 +1913,9 @@ def _check_refund(
                 )
             )  # fmt: skip
         return True
-    room = refundable_credit(acc.totals, acc.pending_refunds - waiting_besides)
+    room = refundable_credit(
+        acc.totals, acc.pending_refunds - waiting_besides + acc.pending_openings
+    )
     if value <= room:
         return False
     if acc.totals.held_for_prices > 0:

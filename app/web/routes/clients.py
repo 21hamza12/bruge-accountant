@@ -59,6 +59,12 @@ DONE = {
     "oublie": "Nom oublié. Les ventes qu'il avait rattachées toutes seules attendent une "
     "vérification dans « Ventes sans client ».",
     "verifier": "Vente remise à vérifier : elle attend dans « Ventes sans client ».",
+    "cree": "Client créé. Pour ce qu'il devait avant l'application, ouvrez son compte et "
+    "saisissez son solde d'ouverture.",
+    "existe": "Ce client existe déjà : le voici. Aucun autre client n'a été créé.",
+    "existe_tel": "Ce client existe déjà : le voici. Aucun autre client n'a été créé. Il n'a pas "
+    "de téléphone : le numéro saisi n'a pas été enregistré ; ajoutez-le avec « Modifier » s'il "
+    "est le sien.",
 }
 Done = Annotated[str | None, Query(alias="fait", max_length=16)]
 
@@ -110,17 +116,29 @@ def _client_or_404(db: Session, auth: AuthContext, client_id: int) -> Client:
 
 
 def _list_page(
-    db: Session, auth: AuthContext, clock: Clock, query: str = "", number: int = 1
+    db: Session,
+    auth: AuthContext,
+    clock: Clock,
+    query: str = "",
+    number: int = 1,
+    *,
+    form: dict[str, str] | None = None,
+    error: str | None = None,
+    status_code: int = 200,
 ) -> Response:
     waiting = _sweep(db, auth, clock)
     return page(
         "clients/list.html",
+        status_code=status_code,
         headers=NO_STORE,
         **shell_context(db, auth, ACTIVE_CLIENTS),
         found=clients.list_clients(db, auth.user, query, number),
         query=query,
         unattached=clients.unattached_count(db, auth.user),
         waiting=waiting,
+        form=form or {"name": "", "phone": ""},
+        request_key=partner_book.new_request_key(),
+        error=error,
     )
 
 
@@ -135,6 +153,26 @@ def client_search(request: Request, db: Db, clock: Now, auth: Auth, posted: Post
     _read(db, request, auth, clock)
     number = parse_db_id(posted.get("page")) or 1
     return _list_page(db, auth, clock, _text(posted, "q").strip(), min(number, MAX_PAGE))
+
+
+@router.post("/new")
+def new_client(request: Request, db: Db, clock: Now, auth: Auth, posted: Posted) -> Response:
+    """« Nouveau client » (G6): a client with no sale yet, for an opening balance; the client
+    with the same identity when one exists."""
+    _write(db, request, auth, clock)
+    form = {name: _text(posted, name) for name in ("name", "phone")}
+    try:
+        made = clients.create_client(
+            db, auth.user, name=form["name"], phone=form["phone"],
+            request_key=_text(posted, "request_key"), now=clock(), ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except (ClientError, DBAPIError) as exc:
+        status, message = _problem(db, exc)
+        return _list_page(db, auth, clock, form=form, error=message, status_code=status)
+    if made.created:
+        return _go(made.client.id, "cree")
+    return _go(made.client.id, "existe_tel" if made.phone_dropped else "existe")
 
 
 # --- sales without a client (before /{client_id}) ---------------------------------------------

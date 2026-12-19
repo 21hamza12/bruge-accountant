@@ -389,6 +389,16 @@ def has_phone(db: Session, client: Client) -> bool:
     return found is not None
 
 
+def group_phones(db: Session, client: Client) -> set[str]:
+    """The phones of the client and of the clients merged into it."""
+    found = db.scalars(
+        select(Client.phone).where(
+            Client.agency_id == client.agency_id, in_group(client.id), Client.phone.is_not(None)
+        )
+    )
+    return {phone for phone in found if phone is not None}
+
+
 def group_has_name(db: Session, client: Client, key: str) -> bool:
     """The client, or one merged into it, has this name."""
     found = db.scalars(

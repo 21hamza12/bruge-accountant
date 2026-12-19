@@ -41,7 +41,7 @@ would seem to owe nothing.
 | Sale | the current version of every active **direct** sale of the client: its P.B | + |
 | Payment at the sale | a **counter sale** (never on « Crédit » in any of its versions) is paid in full that day | − |
 | Payment received later | recorded by the accountant or the manager: date, amount, method, reference | − |
-| Opening balance | the unpaid invoices of the old software, on the switch-over day | + |
+| Opening balance | what the client owed before the application: one total and its date, typed once (decision 32, G6) | + |
 
 - A later payment is spread over the **oldest** unpaid sales first, unless the accountant picks the
   sales it pays. A part payment leaves the rest owed (decision 9). Money paid in excess stays as a
@@ -139,7 +139,8 @@ Each one: tests first, security review, full local suite, GitHub tests, then the
 | **G3** | Invoices: pick a client, pick the tickets, create, print, credit note | – |
 | **G4** | « Factures impayées », « Situation de client », due-soon and overdue alerts, prepared reminders, chat lookups | – |
 | **G0** | The agencies' Excel invoice in the layout they know: one tab per month, the two halves side by side, the same columns, the totals box and the payments with « Solde net ». Replaces the layout of slice F3; the figures and the frozen periods do not change | the owner's OK on the sample |
-| **G5** | Switch-over: the unpaid invoices of the old software, entered once per client | the list, on that day |
+| **G5** | Prepared reminders and the review points of G4 | – |
+| **G6** | Opening balances: one total per client owed before the application (decision 32; replaces the import of the old software's unpaid invoices, which cannot be listed) | the totals, on the first day |
 
 ## G0 as built (17 Dec 2026)
 
@@ -476,8 +477,8 @@ and only the price that stood at the end of a day counts for the limit.
   agency in six queries plus the page's clients (only the sales ever on credit, given back
   on, or holding a cancelled ticket can move a balance, and their versions), whatever the
   number of clients.
-- **For G3 and G5.** `client_ledger.compute_account` takes `openings` (G5's unpaid invoices,
-  owed like the oldest sale) and returns every line's price, paid and remaining, and each
+- **For G3 and G6.** `client_ledger.compute_account` takes `openings` (G6's opening balances,
+  owed like the oldest debt) and returns every line's price, paid and remaining, and each
   payment's allocations: an invoice can show what is already paid on its sales from them.
   `may_change_client` is where G3 adds « on a live invoice ».
 - **What the rules guarantee** (`tests/test_client_ledger.py`, over random histories with
@@ -627,7 +628,7 @@ each live invoice from the account; « Factures impayées », « Situation de cl
 reminders read them (and `Line.said_paid` and `provisional`). **`InvoiceView.to_cancel`**: the
 invoice asks for what its sales no longer owe (above); a reminder must leave it out, or show it
 apart as « À annuler par un avoir », until its credit note. Its `remaining_today` counts only
-the sales that still count (a price lowered and only partly paid is covered since G4). G5's opening balances are
+the sales that still count (a price lowered and only partly paid is covered since G4). G6's opening balances are
 `openings` of `compute_account`: never invoiced here (`invoice_figures` takes sale lines only).
 
 **For the owner to decide.** Whether a said-paid sale should rather be invoiceable with a
@@ -817,8 +818,7 @@ Arabic glyphs, which depend on the fonts of the computer.
 ## 9. G5 as built (18 Dec 2026)
 
 This slice is the prepared reminders G4 left out and the points the review of G4 deferred. The
-switch-over of the table in §4 (the old software's unpaid invoices entered once per client,
-`openings` of `compute_account`) is **not** in it and still waits for the list of that day. No
+debt from before the application is not in it: it is G6 (§10, opening balances). No
 migration, no new table, no new permission (`can_record_client_payment`: manager, accountant).
 
 **Prepared reminders** (decision 8; `app/client_reminders.py`, `/client-reports/clients/<id>/reminder`
@@ -899,3 +899,151 @@ Only Postgres on GitHub can verify: `sql_ids.among` with psycopg (the array para
 `BIGINT[]` cast) under FORCE RLS, the home page and « Factures impayées » on Postgres, and the
 reminder pages' queries. Not checked by any test: how the letter prints in a real browser, and
 how the pasted text shows in the messaging application the accountant uses.
+
+## 10. Opening balances: the design (decision 32, 18 Dec 2026)
+
+The import of the old software's unpaid invoices planned for the switch-over is **replaced**: the
+agency has no usable list of them. For each client who still owed money before the application
+started, the accountant types **one amount and one date** (« doit 45 000 au 1er janvier »), with
+an optional note. No invoice number, no ticket.
+
+- **Who.** The accountant or the manager enter it; the accountant's counts only once the
+  manager approves it (« en attente du gérant », counted for nothing until then); the manager's
+  counts at once, as a credit note does. A refusal says why. Agents see none of it.
+- **Rules.** At most one live (pending or counted) per client, its group included; `as_of`
+  never in the future nor before 2020-01-01; a merged client is refused with the code of the
+  client kept. A mistake is cancelled by the manager with a reason (a second row), never
+  edited; then another may be entered.
+- **Money.** A counted opening balance is a debt line of the account dated `as_of`
+  (`OpeningItem`). It **starts to count** when the manager enters it, or when the manager
+  approves the accountant's (`Opening.counts_from`): a payment recorded before that moment
+  (`client_payments.created_at`, never the `paid_on` typed) keeps the spread it had, so a sale
+  or an invoice shown paid stays paid and is never reminded again, and only what it still has
+  left once every other line is paid pays the opening balance (oldest first): a credit never
+  stands beside it. Payments recorded after go to the oldest debt first, so to it first. No
+  cost, no profit, never in « Bilan des ventes » nor in revenue: it is not a sale.
+
+## 11. G6 as built (18 Dec 2026)
+
+**Data** (migration 0024, three append-only tables, FORCE RLS, `tenant_read` and
+`tenant_insert` only, no UPDATE or DELETE policy or grant, a trigger refusing UPDATE and DELETE
+on both databases, composite `(agency_id, …)` foreign keys): `client_opening_balances` (client,
+`as_of` ≥ 2020-01-01, amount > 0 `NUMERIC(14,2)`, note cleaned and at most 200 characters,
+`needs_approval`, author, `request_key`, created at; indexes `ix_client_opening_balances_agency_client`
+and the partial unique `ix_client_opening_balances_request_key`), `client_opening_balance_decisions`
+(one per opening balance: approve, or reject with a note of 5 characters at least; decider and
+time) and `client_opening_balance_cancellations` (one per opening balance: reason, the manager,
+time). **No status column changes**: the state (pending, counted, refused, cancelled) is read
+from the other two tables, as for the refunds of G2. For the same reason the one-live-per-client
+rule cannot be a partial unique index (the state is not in the row); `app/client_openings.py`
+checks it under `client_links.lock_clients`, after re-reading the request key.
+
+**Services** (`app/client_openings.py`): `enter_opening`, `decide_opening`, `cancel_opening`
+(the manager only; a pending one is refused, not cancelled), `waiting_openings` (« À
+approuver »), `opening_debts` (« Factures impayées »). Money is parsed by `money.parse_amount`
+(« 45 000 », « 1 500,50 »). Audit: `client_opening_balance_entered`, `…_decided`, `…_cancelled`
+(ids, amounts, dates; never the note or a reason). The account (`client_accounts._load`) reads
+the opening balances of the group in one more query (`Opening`, its decision and cancellation);
+every computation of an account passes them (`_compute` takes them, required), so « Comptes
+clients », the account page, the invoices' state today, « Factures impayées », the alerts, the
+reminders and the chat tools `client_balance` and `client_statement` include them. **Merges**:
+like a payment, an opening balance stays on the client it was entered on and counts on the client
+kept; two clients that each had one both count after a merge (the one-per-client rule only
+stops a new entry, so no money is dropped).
+
+**Where it shows.** The account page: a section « Solde d'ouverture » (the list with its state,
+the note, who typed it, the reason of a refusal or a cancellation; the form while no live one
+exists; « Approuver » / « Refuser » for a manager who did not type it; « Annuler ce solde
+d'ouverture » with a reason for the manager); « Ventes » no longer counts it (a line « Solde
+d'ouverture » shows it); a payment's spread names it. « À approuver » lists those waiting, and
+the home page's « En attente du gérant » counts them (`client_alerts.waiting_count`: one query
+of four counts). « Situation de client » (screen, A4, Excel): « Solde d'ouverture au <date> » on
+its day, the first line of that day; a period starting after it carries it in « Solde au début »
+(never twice); a cancellation is « Annulation du solde d'ouverture … » on the day it was made, so
+a period printed before it does not change. The note is on the screen only, never on the A4
+page or the Excel file. **Since the fix round (19 Dec) the line is dated on the day it
+started to count** (`Opening.counted_on`: the manager's entry or approval, never before
+`as_of`; `OpeningEntry.day`, as `RefundEntry.day` for a refund), labelled « Solde d'ouverture au
+<as_of> »: a period printed before the approval reads the same afterwards. The age of the debt
+(oldest unpaid, « Factures impayées ») stays `as_of`. « Factures impayées » (screen, A4, Excel): a part « Soldes d'ouverture (hors factures) »:
+the client, the date, the amount typed and what remains today; out of the invoices' totals.
+The reminder (G5): its invoice list and text do not change; « outside these invoices » includes
+it and the page says « Dont le solde d'ouverture : … ».
+
+**Tests**: `tests/test_migration_0024.py` (up and down, the models' shape, the Postgres SQL and
+its names, every check, append-only through `_refused`), `tests/test_client_openings.py` (roles,
+approval, refusal, cancellation, one live per client, dates, a double submit, a merge, another
+agency, the oldest-first spread, the statement, the reminder, the unpaid list, « Comptes
+clients », the chat, the home count), `tests/test_client_opening_pages.py` (the pages, a hostile
+note escaped, CSRF, a double submit, 403 for an agent, 404 for another agency's client or
+opening balance and for another client's), and `tests/test_rls.py` (insert for another agency
+refused, grants, the exact policies).
+
+**The fix round (19 Dec).** (1) An opening balance never takes a payment recorded before it
+started to count (`client_ledger`: `OpeningItem.counts_from`, the entry's `created_at` when the
+manager typed it, else the approval's `created_at`; `PaymentItem.recorded_at`, the payment's
+`created_at`; a payment recorded at the same instant or before is served it last). Such a
+payment spreads over the other lines as before (one cursor per set of opening balances a payment
+serves last). Payments recorded after, even with a past `paid_on`, pay it first; ticked sales
+are still paid first. An account with no opening balance computes exactly as before:
+`tests/test_client_opening_spread.py` keeps the G5 spread as a reference and compares it on
+600 random accounts.
+
+**The second fix round (19 Dec): no money idle beside a debt.** The first fix left what such a
+payment had left as a credit beside the opening balance, for ever: a client who paid the net
+was shown « compte soldé » with an opening balance still owed and an oldest unpaid; a second
+payment typed later with an earlier date, or a later payment ticking a sale whose price rose,
+took a sale from the first payment, whose money then sat as a credit barred from the opening
+balance (« Soldes d'ouverture » overstated). **The rule now**: after the oldest-first pass,
+whatever money a payment still has left pays the opening balances, oldest first, including
+the ones it was recorded before. The moment a payment was recorded only decides who is served
+first (the sales keep the payments they had, so an invoice shown « Payée » stays paid); it
+never leaves money idle beside a debt. So a credit and a debt never stand side by side again,
+with no exception, and `compute_account` checks it (a credit beside any line still owed raises:
+a bug). Removed as redundant: `refundable_credit` no longer subtracts what the opening balances
+still owe (with no credit beside a debt it was always 0 once a credit exists); the opening
+balances **waiting** for the manager still hold the credit back (`pending_openings`), as the
+waiting refunds. Evidence: the reviewer's fuzzer on 3 000 random accounts with one or two
+opening balances (0 credit beside an owed opening balance; the same 3 000 identical, line by
+line and allocation by allocation, to the reviewer's reference fix), and
+`tests/test_client_opening_spread.py`: the cases B1–B4 through the services (balance, what the
+opening balance still owes, the credit, « Soldes d'ouverture », the credit that may be given
+back, the chat's `client_balance` never « soldé » with an oldest unpaid), and 1 000 random
+accounts with one or two opening balances (each payment's money used once, no line paid beyond
+what it owes, the balance is the old one plus the opening balances, never a credit while a line
+is owed, the order of the rows changes nothing; an opening balance entered after every payment
+never lowers what a sale was paid). Also: the moment stamped on a payment, an opening balance,
+its decision and its cancellation is read once `client_links.lock_clients` is held (the
+services take the route's `clock`; a fixed `now` still stamps everything, for the tests), so an
+approval waiting behind a payment never carries an earlier time than it. « Nouveau client »:
+the phones compared are those of the client's group, so a name and a phone of a client merged
+into another return the client kept (no « Fusionnez » refusal); a phone typed for an existing
+client that has none is not saved and the page says so (`Created.phone_dropped`,
+`?fait=existe_tel`).
+
+**Migration 0024 was edited before release** (the unique request-key index, first fix round):
+a database that ran an earlier copy of this branch's 0024 must be rebuilt from scratch (or
+downgraded below 0024 with that earlier copy, then upgraded again). None is known: the branch
+was never deployed.
+
+**For the owner to decide.** (1) Answered in the second fix round: a payment recorded before
+an opening balance counted keeps paying the sales, and its leftover pays the opening balance.
+(2) Answered in the fix round: the statement dates it on the day it started to
+count. Also in the fix round: `refundable_credit` subtracts the opening balances waiting for the manager
+(`ClientAccount.pending_openings`), as the refunds waiting; the entry form warns about counted
+sales dated on or before `as_of` (`client_openings.SalesBefore`, their count and total) and
+saves only with the confirmation tick; the request key is its author's (lookup and the unique
+index `ix_client_opening_balances_request_key` on agency, author, key, migration 0024 edited in
+place, not released); an approval's note may be short or empty (the decisions' checks:
+`note_length` is « not blank », `reject_has_note` asks 5 characters of a refusal).
+
+(3) Answered in the fix round: « Nouveau client » on « Clients » (`clients.create_client`, the
+accountant or the manager; the name cleaned as a sale's, so a later sale with that name links to
+it; an active client with the same name, and the same phone or none, is shown instead of a
+second one; CSRF, the clients' write limit, a request key of its author, audit
+`client_created` with the id only; no migration: `clients.request_key` exists since G1).
+
+Only Postgres on GitHub can verify: RLS and grants on the three tables, the plpgsql trigger,
+the UPDATE and DELETE refusals as the app role, two people entering an opening balance for the
+same client at once (the advisory lock), and the account and home-page queries with the extra
+read.

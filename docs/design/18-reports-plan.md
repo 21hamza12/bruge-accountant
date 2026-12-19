@@ -124,7 +124,128 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
   chart (31 days at most) is also said in words (`aria-label`), and the « Par jour » table holds
   the same amounts.
 
-## 5. H3 as built
+## 5. H2 as built
+
+Two pages for the **manager and the accountant** (`permissions.can_see_totals`: amounts owed and
+received are not profit), linked from the menu beside « Bilan des ventes »; agents get the 403
+page and no link. No migration. Figures: `app/owed_by_age.py`, `app/money_received.py`; Excel:
+`app/export_money_reports.py` (the cell helpers of `export_sales_report`, so every typed text is
+cleaned, neutralised and a string cell); routes: `app/web/routes/money_reports.py`; templates
+`money_reports/owed.html` and `received.html`. Neither page, nor its Excel, holds a cost, a
+profit or a margin (tested).
+
+- **« Ce qu'on nous doit, par ancienneté »** (`/owed-by-age?au=AAAA-MM-JJ`, today by default,
+  not in the future, not before 2020-01-01: `client_accounts.parse_day`). Bands 0–15, 16–30,
+  31–60 and over 60 days, counted from the day of each debt to `au`.
+  - **Clients.** Nothing is recomputed: the whole agency is read as « Comptes clients » reads
+    it (`client_accounts._load`), each account cut at `au` as « Situation de client » cuts it
+    (`client_situation.as_of`), and `compute_account` spreads the payments. Each open line
+    (`Line.remaining`: a sale, a counter debt, money given back from the credit and owed again)
+    is aged from its own day, so a client's bands add up exactly to its balance (checked; a
+    mismatch raises). The counter-debt part of a sale's line (cash given back beyond what the
+    sale allows) is aged from the day each refund opened it, as « Situation de client » dates
+    it (`client_situation._sale_moves`), not from the sale's day; what payments left of the line
+    is its newest part (sale 90 days ago, 500 given back beyond today: 0–15). A merged client counts on the client kept; a provisional line counts, as
+    on the account page; a sale holding a cancelled ticket counts nothing (decision 31); an
+    invoice or a credit note moves nothing. **A client in credit** is not in the bands: it is
+    listed apart, « Clients en crédit ». « Dettes sans nom » is one row (credit sales without a
+    client, at their P.B, as « Comptes clients » totals them).
+  - **Partners.** The account of every partner of the agency (`partner_book._load`, the
+    snapshots deferred). The ledger allocates nothing, so **first in, first out**, as
+    `oldest_unpaid` does: the balance at the end of `au` (the opening line when dated on or
+    before `au`, every sale, counted line and payment dated on or before it) is the newest
+    debts, the oldest of them cut to what remains; a line waiting for a decision counts for
+    nothing. **Only recent snapshots are read**: anything dated 61 days or more before `au` is
+    « Plus de 60 jours » whatever its day, so one query (`_recent_snapshots`) reads the
+    snapshots of the closed periods ending after `au` − 61 days; the closed periods before them
+    count through the `closing_balance` stored on the last of them (it holds the opening and
+    everything before). The period rows store no list of debts, only totals, but none is needed:
+    what the recent debts do not cover is all over 60 days, so the bands stay **exact** (tested
+    against the full computation on a history longer than 61 days, with one old and one recent
+    closed period, at several days). Only the `oldest` day used to order the rows is then the
+    first day of the account rather than the exact day of the oldest open debt. When `au` is
+    today the partner's bands (or its negative balance) must equal the account's balance, else
+    `ValueError` as on the client side (tested). A **negative balance** (the agency owes the
+    partner) is listed apart, « Ce que l'agence doit aux partenaires », never netted into the
+    bands. An **inactive partner** stays listed (money owed is owed), marked « inactif » on the
+    page and in the Excel.
+- **« Encaissements »** (`/money-received`, the period picker of H1, a named period not over is
+  read up to today). Sources, every place money received is recorded:
+  - client payments (`client_payments`) on their `paid_on`; a payment whose cancellation counts
+    is left out and counted apart;
+  - **counter sales**: a direct sale never on « Crédit » in any version (`_ever_on_credit`),
+    under its method now. **Rule (second review): the page follows the client ledger.** How
+    much a sale received, over its whole history whatever the period asked, is read from the
+    ledger's own `SaleItem` (`SaleRow.item`, the reading every account uses; `client_ledger.py`
+    is unchanged): `counter_total = keeps + min(counter_given, allowed)`, `allowed = rises −
+    keeps`. On which day (`receipts`): the till (`Version.counts`, the price standing at the end
+    of a day, checked equal to `SaleItem.till`), the first price on the day the sale is filed
+    under, then each price rise on the day it was saved, oldest first, until the total is spent;
+    a rise the total does not reach receives nothing. **The identity, per sale** (tested):
+    `received − given back at the counter = keeps − max(0, counter_given − allowed)`; the last
+    term is the ledger's counter debt (`SaleItem.counter_owed`, on « Créances ») whenever the
+    ledger counts the sale. So cash given back beyond what the ledger allows is given back here
+    and owed there: this page's net plus that debt is what the sale keeps. Cases (all tested
+    through the services): 1 000 → 800 → 1 000, nothing given back: 1 000 received; with 200
+    given back before the raise (S1) or by the manager beyond the limit after it (S2): 1 000
+    then 200 on the day of the raise, 200 given back, net 1 000, ledger 0; 1 000 → 800, nothing
+    given back yet: 800 (the 200 may still go back, `counter_room`); 800 with 200 given back,
+    then corrected to 1 000 the same day: 1 000 received, 200 given back, net 800, and the
+    ledger owes 200. A credit sale, even « dite payée au comptoir », is paid only by its
+    recorded payments. A sale of the period now holding a cancelled ticket is flagged apart so
+    its price gets corrected; while it waits it receives at most what its till shows (the
+    ledger counts it only once corrected: the identity is not checked for it);
+  - **voided counter sales** (and one whose every ticket is cancelled: it keeps nothing): by
+    the same rule they count `min(counter_given, rises)`, oldest receipts first, so « received
+    1 000, gave back 1 000 » shows both. What the till received day by day beyond that is left
+    out of the totals and listed apart, « Ventes annulées sans remboursement » (the number of
+    sales and the amount dated in the period), on the page and in the Excel (tested: 1 000 all
+    given back, 3 000 with 1 200 given back, 500 with nothing: 2 200 received, 2 200 given back,
+    2 sales and 2 300 apart; 1 000 → 800 → 1 000 voided, 1 200 given back by the manager (M2b):
+    1 200 received, 1 200 given back, net 0, nothing apart);
+  - **tests of the rule**: twelve scripted histories through the services, one agency each
+    (lower, raise, a correction the same day, refunds within and beyond the limit, a ticket
+    cancelled then restored, a void, in various orders), assert the identity above, the
+    ledger's debt and balance, the amount apart, and that every cut of the days in two adds up
+    to the whole (also for S1, S2, M2b and the voided cases). Per method, per day and the grand
+    total agree. Nothing is negative except a counter sale later put on « Crédit » (it leaves
+    the page, the cash given back on it stays) and, were cash ever given back on a voided sale
+    beyond its price rises, that sale (on no account, so owed nowhere);
+  - partner payments (`partner_payments`) on their `paid_on`. **Rule (M3)**: a partner payment
+    typed wrongly is corrected by an `AJUSTEMENT` line, which is not money: the payment stays in
+    the totals. The period's approved `AJUSTEMENT` lines (`entry_date` in the period, a decision
+    `approve`; waiting or rejected ones are not shown) are listed apart by sign, « Ajustements
+    partenaires à vérifier » (en plus / en moins, count and amount), never netted into the
+    totals, on the page and in the Excel; the page note says so.
+  Money **given back** to clients (`client_refunds` that count, at the counter or from the
+  credit, on their `refunded_on`) has its own column, then the net; a refund waiting for the
+  manager is not counted and is said apart. Not money: invoices, a partner's `RFND` or
+  `AJUSTEMENT` line, a sale on « Crédit ». The figures are read as the sales stand today: a
+  counter sale later changed to « Crédit » leaves its original day (the page note says so).
+  Per method, per day and the grand total add up exactly (tested). Seven queries.
+- **Known limits (LOW, deferred).** On « Ce qu'on nous doit, par ancienneté », the band of a
+  counter debt on a merged client that payments paid is taken as part of the sale's day; on
+  the partner side, after the M4 carry, `oldest` is used only to order the rows (the first day
+  of the account, not the exact day of the oldest open debt).
+- **Speed.** A fixed number of statements whatever the number of clients and partners (a test
+  adds clients, sales and partners and compares, after a warm-up read). Ids are never bound as
+  growing lists: the client names are read for every active client of the agency in one query;
+  the partner reads bind the agency's partner ids, as « Comptes partenaires » does.
+- **Excel**: one sheet per table (« Résumé », « Clients », « Partenaires »; « Résumé », « Par
+  mode de paiement », « Par jour »), `money_report_downloaded` in the audit log with the report's
+  name and dates only; `MONEY_REPORT_READ_USER` (300 an hour) and `MONEY_REPORT_EXPORT_USER`
+  (60 an hour) for each user. A bad date is the app's 400 page (tested with `0001-01-01`,
+  `9999-12-31`, words).
+- **Owner questions.** Should a voided counter sale with no refund count as money received (it
+  is now left out of the totals and listed apart)? Should the accountant see « Encaissements » at
+  all: its counter column is the P.B of the counter sales by day (no cost, no profit), which the
+  accountant does not otherwise see as a daily cash figure.
+- **Not done / to decide.** The partner age starts on the day of each sale or line, not on the
+  due date of its half-month (15 days after the period); the owner may prefer « en retard » by
+  due date. A past `au` is recomputed from the sales as they are today (the note of G4). The
+  opening balances of clients (being built apart) are not in the client bands yet: see the
+  report of the H2 branch for how they enter (`compute_account(openings=...)`).
+## 6. H3 as built
 
 « Résumé du matin », at the top of the home page (`app/morning_summary.py`,
 `app/web/templates/_morning_summary.html`; the home route passes it the partner and client alerts

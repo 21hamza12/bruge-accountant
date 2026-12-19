@@ -78,6 +78,8 @@ AI_BUDGET_SET = "ai_budget_set"  # the operator changed an agency's AI budget (t
 AGENCY_DETAILS_SAVED = "agency_details_saved"  # the names of the fields changed, never values
 PARTNER_STATEMENT_DOWNLOADED = "partner_statement_downloaded"  # ids and dates only
 SALES_REPORT_DOWNLOADED = "sales_report_downloaded"  # the two dates only
+# H2: « Ce qu'on nous doit, par ancienneté » or « Encaissements » as Excel: which, and dates only
+MONEY_REPORT_DOWNLOADED = "money_report_downloaded"
 PARTNER_OPENING_ENTERED = "partner_opening_entered"  # ids and the amount only
 PARTNER_REFUND_PROPOSED = "partner_refund_proposed"  # an Amadeus RFND line (F4): ids, amount
 # Clients (phase G1): ids, codes and the names of the fields changed, never a name or a phone.

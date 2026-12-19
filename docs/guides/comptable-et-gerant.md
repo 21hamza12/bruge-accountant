@@ -421,6 +421,43 @@ calendrier d'avant, même un lundi : c'est alors le dimanche), comparée à avan
   écarts en attente (ouverts ou répondus). Chaque ligne mène à sa page.
 - Si la base de données refuse une lecture, le tableau de bord s'ouvre quand même, sans ce
   bloc.
+## 15. Créances par ancienneté et encaissements
+
+Comptable et gérant (menu, à côté de « Bilan des ventes ») ; les agents ne voient rien. Aucune
+de ces pages ne montre un coût, un profit ou une marge.
+
+- **Créances par ancienneté** (« Ce qu'on nous doit, par ancienneté ») : à la date choisie
+  (aujourd'hui par défaut, jamais dans le futur ni avant 2020), ce que chaque client et chaque
+  partenaire doit, réparti en **0 à 15 jours, 16 à 30, 31 à 60 et plus de 60 jours**, avec un
+  total par ligne et par colonne. L'âge se compte depuis le **jour de chaque dette** (le jour de
+  la vente, d'une ligne, d'un remboursement à rendre, du solde d'ouverture d'un partenaire).
+  Les paiements paient d'abord les dettes **les plus anciennes** : ce qui reste dû est le plus
+  récent. L'argent rendu au comptoir au-delà de ce que la vente permet se compte depuis le jour
+  où il a été rendu. Un partenaire désactivé reste listé (ce qu'il doit reste dû), marqué
+  « inactif ». Le total d'un client est exactement le solde de son compte ; un client fusionné est
+  sur le client gardé ; « Dettes sans nom » regroupe les ventes à crédit sans client. Un client
+  **en crédit** et un partenaire à qui **l'agence doit** de l'argent sont listés à part, jamais
+  déduits des colonnes. Une vente avec un billet annulé ne compte pas tant que son prix n'est
+  pas corrigé. Une date passée est recalculée à partir des ventes telles qu'elles sont
+  aujourd'hui. Fichier Excel.
+- **Encaissements** : sur la période choisie (aujourd'hui, cette semaine, ce mois, le mois
+  dernier ou des dates), l'argent reçu **par mode de paiement** et **par jour** : les paiements
+  des clients (« RG… »), les ventes payées au comptoir (comme le compte du client les lit :
+  ce que la vente garde, plus ce qui a été rendu au comptoir dans sa limite ; le prix resté en
+  fin de journée, puis chaque hausse, le jour où elle est saisie ; un prix baissé puis remonté
+  sans argent rendu n'est pas reçu deux fois ; ce qui a été rendu au-delà de la limite est dû
+  par le client (son compte et « Créances par ancienneté ») ; une vente qui a été sur
+  « Crédit » n'est payée que par ses paiements enregistrés) et les paiements des
+  partenaires. **L'argent rendu aux clients** a sa propre colonne, puis le **net**. Ne sont pas
+  comptés, et sont signalés : un paiement annulé, un remboursement qui attend le gérant, une
+  **vente au comptoir annulée** pour ce qui n'a pas été rendu (« Ventes annulées sans
+  remboursement » : rien ne montre que cet argent a été gardé), et les **ajustements
+  partenaires** approuvés de la période (« Ajustements partenaires à vérifier », en plus et en
+  moins) : un paiement partenaire saisi par erreur se corrige par un ajustement, et le paiement
+  reste dans les totaux. Une vente au comptoir avec un billet annulé est signalée pour que son
+  prix soit corrigé. Les chiffres sont lus sur les ventes telles qu'elles sont aujourd'hui : une
+  vente au comptoir passée plus tard en « Crédit » quitte son jour d'origine. Fichier Excel.
+
 ## 17. Soldes d'ouverture (le premier jour)
 
 Ce que chaque client devait **avant** l'application, l'ancien logiciel ne pouvant pas donner la

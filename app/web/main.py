@@ -191,6 +191,28 @@ def create_app(
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(ResponseException, response_exception_handler)
+
+    # First route on purpose: FastAPI builds the included routers' route state lazily, on the
+    # event loop, the first time a request is matched past them (about a second for all of
+    # them). /healthz must never pay that, least of all on a fresh instance under load.
+    @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+    async def healthz(
+        request: Request, settings: Annotated[Settings, Depends(get_settings)]
+    ) -> JSONResponse:
+        # Independent of the shared thread pool and of the per-request session dependency.
+        try:
+            with anyio.fail_after(HEALTH_TIMEOUT_SECONDS):
+                await anyio.to_thread.run_sync(
+                    _ping,
+                    request.app.state.engine,
+                    limiter=_get_health_limiter(),
+                    abandon_on_cancel=True,
+                )
+        except (SQLAlchemyError, TimeoutError):
+            log.exception("health check failed")
+            return JSONResponse({"status": "error"}, status_code=503)
+        return JSONResponse({"status": "ok", "version": settings.version})
+
     app.include_router(auth_routes.router)
     app.include_router(home_routes.router)
     app.include_router(password_routes.router)
@@ -229,23 +251,5 @@ def create_app(
     @app.get("/offline", include_in_schema=False)
     def offline() -> HTMLResponse:
         return HTMLResponse(render("offline.html"))
-
-    @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
-    async def healthz(
-        request: Request, settings: Annotated[Settings, Depends(get_settings)]
-    ) -> JSONResponse:
-        # Independent of the shared thread pool and of the per-request session dependency.
-        try:
-            with anyio.fail_after(HEALTH_TIMEOUT_SECONDS):
-                await anyio.to_thread.run_sync(
-                    _ping,
-                    request.app.state.engine,
-                    limiter=_get_health_limiter(),
-                    abandon_on_cancel=True,
-                )
-        except (SQLAlchemyError, TimeoutError):
-            log.exception("health check failed")
-            return JSONResponse({"status": "error"}, status_code=503)
-        return JSONResponse({"status": "ok", "version": settings.version})
 
     return app

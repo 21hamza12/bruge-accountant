@@ -124,6 +124,7 @@ from app.models import (
 )
 from app.partner_ledger import ZERO
 from app.sales_rules import lines_from_json
+from app.sql_ids import among
 
 PAGE_SIZE = 50
 MAX_INVOICE_SALES = 100  # sales on one invoice
@@ -598,7 +599,16 @@ class InvoiceView:
         return STATUS_PARTLY if self.paid_today else STATUS_UNPAID
 
     def overdue(self, today: date) -> bool:
-        return self.live and bool(self.remaining_today) and self.invoice.due_on < today
+        """Still owing after its due day. Never for an invoice to cancel or whose credit note
+        waits for the manager (G5): « À annuler par un avoir » or « Annulation en attente du
+        gérant » is what it says, not « Échue » (it must not be chased)."""
+        return (
+            self.live
+            and not self.to_cancel
+            and self.pending is None
+            and bool(self.remaining_today)
+            and self.invoice.due_on < today
+        )
 
     @property
     def differences(self) -> tuple[tuple[int, str], ...]:
@@ -761,7 +771,7 @@ def _today(
 ) -> tuple[Decimal, Decimal, bool]:
     """What the account says today was paid on these sales and still remains, and whether the
     invoice is to cancel (``InvoiceView.to_cancel``)."""
-    paid = remaining = ZERO
+    paid = remaining = prices = ZERO
     gone = False
     for sale_id in sale_ids:
         line = None if totals is None else totals.line(KIND_SALE, sale_id)
@@ -770,11 +780,14 @@ def _today(
             continue
         paid += line.at_sale + line.paid
         remaining += line.remaining
-    # Its sales ask today for less than it printed: a price lowered since, paid in full, in
-    # part or not at all (« ne correspond plus aux ventes » alone would let a reminder ask for
-    # the printed total). A normal invoice has ``paid + remaining == total`` (paid since or
-    # not), a price raised more, a counter debt more: never less.
-    asks_less = paid + remaining < invoice.total
+        prices += line.price
+    # Its sales are priced today below what it printed: a price lowered since, paid in full,
+    # in part or not at all (« ne correspond plus aux ventes » alone would let a reminder ask
+    # for the printed total). The prices, not what the lines ask (``paid + remaining``): a
+    # counter debt on a line is not a ticket's price (G3) and would hide a price lowered,
+    # showing « Payée » on a document asking for the old price (G5). A normal invoice has its
+    # sales' prices equal to its total, a price raised more: never less.
+    asks_less = prices < invoice.total
     return paid, remaining, bool(sale_ids) and (gone or asks_less)
 
 
@@ -814,7 +827,8 @@ def _views(
 
 
 def _detailed(db: Session, agency_id: int, views: Sequence[InvoiceView]) -> list[InvoiceView]:
-    """The views with their lines and what differs now: four queries."""
+    """The views with their lines and what differs now: three queries, four when one of their
+    sales is no longer an active direct sale (voided, or turned partner)."""
     if not views:
         return []
     lines = _lines(db, agency_id, [v.invoice.id for v in views])
@@ -934,23 +948,25 @@ def _rank(today: date) -> Any:
 
 
 def _states(
-    db: Session, agency_id: int, rows: Sequence[Any], *, roots: Any | None = None
+    db: Session, agency_id: int, rows: Sequence[Any], *, narrow: bool = False
 ) -> tuple[list[InvoiceView], dict[int, AccountTotals]]:
     """The invoices of ``rows`` (``(invoice, its client's root)``, every invoice of the agency
     or a part of them) with their state today, and the account of each of their clients: the
-    accounts read as « Comptes clients » does, then three queries. ``roots``: a SQL selection
-    of the clients of ``rows`` (their roots); only their accounts are read (their groups, as
-    each account page reads its own), not the whole agency's, and never through a list of ids
-    that would grow with the agency's history."""
+    accounts read as « Comptes clients » does, then three queries. ``narrow``: only the
+    accounts of the clients of ``rows`` are read (their groups, as each account page reads its
+    own), not the whole agency's. Their roots come with ``rows`` (read once) and are passed on
+    as one bound value (``sql_ids.among``): never a list of ids that grows with the agency's
+    history, and no selection recomputed inside each statement of the accounts (G5)."""
     invoices = [inv for inv, _r in rows]
     owners = {inv.client_id: int(r) for inv, r in rows}
     wanted_owners = set(owners.values())
     if not invoices:
         loaded = ca._Loaded()
-    elif roots is not None:
+    elif narrow:
+        roots = sorted(wanted_owners)
         members = select(Client.id).where(
             Client.agency_id == agency_id,
-            or_(Client.id.in_(roots), Client.merged_into_id.in_(roots)),
+            or_(among(Client.id, roots), among(Client.merged_into_id, roots)),
         )
         loaded = ca._load(db, agency_id, members)
     else:
@@ -993,29 +1009,13 @@ def agency_invoices(
         .where(*wanted)
         .order_by(ClientInvoice.seq)
     )
-    return _states(db, agency_id, list(rows), roots=live_owners(agency_id) if live_only else None)
+    return _states(db, agency_id, list(rows), narrow=live_only)
 
 
 def _live(agency_id: int) -> Any:
     """SQL condition on ``ClientInvoice``: no credit note cancels it."""
     cancelled = select(ClientCreditNote.invoice_id).where(ClientCreditNote.agency_id == agency_id)
     return ClientInvoice.id.not_in(cancelled)
-
-
-def live_owners(agency_id: int) -> Any:
-    """SQL: the active clients (roots) that have a live invoice in the agency, the clients of
-    ``agency_invoices(live_only=True)``: a selection, never a list of ids (it would grow with
-    the agency's history; Postgres refuses more than 65 535 bound values in a statement)."""
-    member = aliased(Client)
-    return (
-        select(root_id(member))
-        .select_from(ClientInvoice)
-        .join(
-            member,
-            and_(member.agency_id == ClientInvoice.agency_id, member.id == ClientInvoice.client_id),
-        )
-        .where(ClientInvoice.agency_id == agency_id, _live(agency_id))
-    )
 
 
 def invoice_list(
@@ -1331,7 +1331,6 @@ __all__ = [
     "SaleToday",
     "WaitingNote",
     "agency_invoices",
-    "live_owners",
     "candidates",
     "create_invoice",
     "decide_credit_note",

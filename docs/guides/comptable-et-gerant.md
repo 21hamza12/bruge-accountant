@@ -203,8 +203,8 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
     est due à son P.B et n'est payée que par les paiements enregistrés. Si son mode n'est plus
     « Crédit », la ligne affiche **Dite payée au comptoir : enregistrez le paiement reçu** :
     l'argent n'a pas été enregistré. Elle reste due comme toute dette, et figurera dans une
-    relance avec cette mention : enregistrez le paiement reçu, ou faites corriger la vente par
-    l'agent. Une vente passée
+    relance (la mention n'apparaît que sur votre page, jamais dans le texte ni la lettre envoyés
+    au client) : enregistrez le paiement reçu, ou faites corriger la vente par l'agent. Une vente passée
     d'« Espèces » à « Crédit » (faute de frappe corrigée) est simplement due.
 
   Une vente qui attend une
@@ -365,7 +365,11 @@ Comptable et gérant ; les agents ne voient rien.
   remboursement ou une annulation de paiement qui attendait le gérant est daté du **jour de sa
   validation** ; un remboursement saisi par le gérant avec une date passée est daté du **jour
   où il a été saisi** (comme une annulation de paiement), pour ne pas changer une période déjà
-  imprimée. La page du compte, elle, le compte à la date saisie. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
+  imprimée. La page du compte, elle, le compte à la date saisie. Attention : cela ne vaut que
+  pour une période qui se termine **avant** le jour de la saisie. Une situation qui contient ce
+  jour-là (par exemple une période jusqu'à aujourd'hui, imprimée le matin) peut se réimprimer
+  autrement plus tard le même jour, avec le remboursement en plus et un autre solde de fin ;
+  imprimez de nouveau la situation après avoir saisi un remboursement avec une date passée. Les périodes passées sont recalculées à partir des ventes telles qu'elles sont
   aujourd'hui : un prix corrigé, une vente annulée ou déplacée plus tard change aussi les
   périodes d'avant (la page, l'A4 et l'Excel le disent). Une situation compte au plus
   **2 000 lignes** : au-delà, choisissez une période plus courte (sans dates, la page commence
@@ -381,10 +385,23 @@ Comptable et gérant ; les agents ne voient rien.
   **en attente du gérant**. Les chiffres seulement ; les noms sont sur les pages. Si un compte
   client ne peut pas être calculé, ou si la base de données refuse la lecture, le tableau de
   bord s'ouvre quand même, sans ces alertes.
-- **Les relances ne sont pas encore préparées** par l'application : utilisez « Factures
-  impayées » (sans la partie « à annuler ») pour savoir qui relancer.
+- **Préparer une relance** (bouton sur le compte du client, ou lien à côté du client dans
+  « Factures impayées ») : l'application **prépare** le texte, elle **n'envoie rien** (ni
+  e-mail, ni SMS, ni appel). Vous copiez le texte (cliquez dedans, Ctrl+A, Ctrl+C) ou imprimez
+  la lettre (A4), puis vous l'envoyez vous-même. La relance reprend les factures impayées du
+  client avec, pour chacune, le numéro, la date, l'échéance, le retard et **ce qui reste dû
+  aujourd'hui** (jamais le total imprimé), les factures échues d'abord, puis le total. Elle
+  laisse de côté les factures **à annuler par un avoir** et celles dont l'annulation attend le
+  gérant (la page les liste à part), et toute vente **en attente de vérification**. Une vente
+  **dite payée au comptoir** garde sa ligne ; la mention « Dite payée au comptoir : enregistrez
+  le paiement reçu » est sur votre page seulement (pas dans le texte ni la lettre) : vérifiez
+  avec l'agent avant d'envoyer. La page dit aussi le solde du compte et ce qu'il doit en dehors
+  de ces factures (ventes non facturées, argent rendu au comptoir), que la relance ne demande
+  pas, même quand il n'y a rien à relancer. Un client sans facture à relancer : « Rien à
+  relancer » ; si ses factures impayées sont seulement mises à part (à annuler, avoir en
+  attente), voyez la liste « Pas dans la relance ».
 
-## 14. Créances par ancienneté et encaissements
+## 15. Créances par ancienneté et encaissements
 
 Comptable et gérant (menu, à côté de « Bilan des ventes ») ; les agents ne voient rien. Aucune
 de ces pages ne montre un coût, un profit ou une marge.

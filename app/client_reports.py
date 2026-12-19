@@ -13,8 +13,9 @@ whose cancellation waits for the manager, is shown apart under its own heading, 
 total and of anything that looks like a reminder. A row asking more than its invoice printed
 says so (``UnpaidRow.owes_more``), and « prix modifié » when the invoice's comparison with its
 sales says a P.B changed. A fixed number of queries (``client_invoices.agency_invoices``, live
-only: the accounts of the clients that have one, then the clients, all selected in SQL rather
-than by lists of ids; four more for the invoices asking more than printed, when there is one).
+only: the accounts of the clients that have one, then the clients; those clients are read
+once, with the invoices, and passed on as one bound value (``sql_ids.among``), never a list of
+bound values; three more for the invoices asking more than printed, when there is one).
 
 **« Situation de client »** (``client_situation``): one client's statement (its group: the
 clients merged into it) over a period, from ``client_situation.situation``: the balance before,
@@ -30,7 +31,7 @@ Every query filters on the agency explicitly, on top of row-level security. Noth
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -63,6 +64,7 @@ from app.clock import utc_now
 from app.formatting import date_fr
 from app.models import CLIENT_DATE_FLOOR, Client, ClientInvoice, User
 from app.partner_ledger import ZERO
+from app.sql_ids import among
 
 BAD_PERIOD = "La période se termine avant de commencer : choisissez d'autres dates."
 FUTURE_END = "La fin de la période ne peut pas être après aujourd'hui."
@@ -192,7 +194,8 @@ def row_today(view: ci.InvoiceView, totals: AccountTotals | None, today: date) -
         paid += line.at_sale + line.paid
         remaining += line.remaining
         said_paid = said_paid or line.said_paid
-    late = (today - view.invoice.due_on).days if view.invoice.due_on < today else 0
+    # an invoice to cancel, or whose credit note waits, is never late: it must not be chased
+    late = (today - view.invoice.due_on).days if view.overdue(today) else 0
     return UnpaidRow(view, paid, remaining, late, said_paid, skipped)
 
 
@@ -201,15 +204,14 @@ def is_apart(view: ci.InvoiceView) -> bool:
     return view.to_cancel or view.pending is not None
 
 
-def _clients(db: Session, agency_id: int) -> dict[int, Client]:
-    """The clients that have a live invoice: one query, through a selection rather than their
-    ids (a list that would grow with the agency's history)."""
+def _clients(db: Session, agency_id: int, owners: Iterable[int]) -> dict[int, Client]:
+    """The clients ``owners`` (those that have a live invoice, read with the invoices): one
+    query, their ids sent as one bound value (``sql_ids.among``), never a list of bound values
+    that would grow with the agency's history."""
     return {
         c.id: c
         for c in db.scalars(
-            select(Client).where(
-                Client.agency_id == agency_id, Client.id.in_(ci.live_owners(agency_id))
-            )
+            select(Client).where(Client.agency_id == agency_id, among(Client.id, owners))
         )
     }
 
@@ -222,8 +224,10 @@ def _compared(
     day: date,
 ) -> list[ci.InvoiceView]:
     """``live``, the invoices that ask for more than they printed compared with their sales
-    (``InvoiceView.differences``: « prix modifié »). Four queries when there is one, none
-    otherwise; only those invoices are read (a handful, whatever the history)."""
+    (``InvoiceView.differences``: « prix modifié »). Three queries when there is one (their
+    lines, then their sales: every one counts on the account, so ``_sales_now`` never needs its
+    query for a sale gone), none otherwise; only those invoices are read (a handful, whatever
+    the history)."""
     wanted = [
         v for v in live if not is_apart(v) and row_today(v, accounts.get(v.owner), day).owes_more
     ]
@@ -247,7 +251,7 @@ def unpaid_invoices(
     live = [v for v in views if v.live]
     if details:
         live = _compared(db, agency_id, live, accounts, day)
-    clients = _clients(db, agency_id) if live else {}
+    clients = _clients(db, agency_id, {v.owner for v in live}) if live else {}
     by_client: dict[int, list[UnpaidRow]] = defaultdict(list)
     apart: list[tuple[UnpaidRow, Client]] = []
     for v in live:

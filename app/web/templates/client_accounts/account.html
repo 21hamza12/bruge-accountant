@@ -82,6 +82,9 @@
       <label for="opening-note">{{ _("Note (facultatif)") }}</label>
       <input id="opening-note" name="note" type="text" maxlength="200" value="{{ opening_form.note or '' }}">
     </div>
+    {% if opening_form.overlap %}
+    <div class="field-check"><input id="opening-confirm" name="confirm_sales" type="checkbox" value="1" aria-describedby="form-error"><label for="opening-confirm">{{ _("Je confirme : ces ventes sont déjà dans le compte et ne sont pas dans ce solde d'ouverture") }}</label></div>
+    {% endif %}
     <div class="actions"><button class="btn btn-primary" type="submit">{{ _("Enregistrer le solde d'ouverture") }}</button></div>
   </form>
   {% endif %}

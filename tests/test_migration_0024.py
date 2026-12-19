@@ -236,6 +236,47 @@ def test_the_request_key_is_unique(office: Office) -> None:
     office.db.add(_opening(office, client, request_key="k" * 20))
     office.db.commit()
     _fails(office, _opening(office, client, request_key="k" * 20))
+    # the key is its author's: another person's form may carry the same one
+    office.db.add(
+        _opening(office, client, request_key="k" * 20, created_by_user_id=office.manager.id)
+    )
+    office.db.commit()
+
+
+@pytest.mark.parametrize(
+    ("decision", "note"), [("approve", "ok"), ("approve", None), ("reject", "motif valable")]
+)
+def test_an_approvals_note_may_be_short(office: Office, decision: str, note: str | None) -> None:
+    client = _client(office)
+    opening = _opening(office, client)
+    office.db.add(opening)
+    office.db.commit()
+    office.db.add(
+        ClientOpeningBalanceDecision(
+            agency_id=office.agency_id, opening_id=opening.id, decision=decision, note=note,
+            decided_by_user_id=office.manager.id, created_at=NOW,
+        )
+    )  # fmt: skip
+    office.db.commit()
+
+
+@pytest.mark.parametrize(
+    ("decision", "note"), [("reject", None), ("reject", "  non "), ("approve", "   ")]
+)
+def test_a_refusal_says_why_and_a_note_is_never_blank(
+    office: Office, decision: str, note: str | None
+) -> None:
+    client = _client(office)
+    opening = _opening(office, client)
+    office.db.add(opening)
+    office.db.commit()
+    _fails(
+        office,
+        ClientOpeningBalanceDecision(
+            agency_id=office.agency_id, opening_id=opening.id, decision=decision, note=note,
+            decided_by_user_id=office.manager.id, created_at=NOW,
+        ),
+    )  # fmt: skip
 
 
 def _refused(office: Office, statement: str) -> None:

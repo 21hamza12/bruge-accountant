@@ -995,7 +995,15 @@ allocation.
 paying the sales, and its leftover credit stays beside the opening balance (the balance nets
 them; nothing is given back while the opening balance is owed): is that right, or should such
 a credit pay the opening balance? (2) Answered in the fix round: the statement dates it on the day it started to
-count. (3) Answered in the fix round: « Nouveau client » on « Clients » (`clients.create_client`, the
+count. Also in the fix round: `refundable_credit` subtracts the opening balances waiting for the manager
+(`ClientAccount.pending_openings`), as the refunds waiting; the entry form warns about counted
+sales dated on or before `as_of` (`client_openings.SalesBefore`, their count and total) and
+saves only with the confirmation tick; the request key is its author's (lookup and the unique
+index `ix_client_opening_balances_request_key` on agency, author, key, migration 0024 edited in
+place, not released); an approval's note may be short or empty (the decisions' checks:
+`note_length` is « not blank », `reject_has_note` asks 5 characters of a refusal).
+
+(3) Answered in the fix round: « Nouveau client » on « Clients » (`clients.create_client`, the
 accountant or the manager; the name cleaned as a sale's, so a later sale with that name links to
 it; an active client with the same name, and the same phone or none, is shown instead of a
 second one; CSRF, the clients' write limit, a request key of its author, audit

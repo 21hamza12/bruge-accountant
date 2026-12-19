@@ -349,7 +349,9 @@ def test_a_past_statement_reads_the_same_after_a_backdated_opening_is_approved(
     sell(date(2026, 6, 10), "2000")
     pay(office, client, "3000", 0, paid_on="2026-03-01")
     pay(office, client, "4000", 0, paid_on="2026-07-01")
-    opening = enter(office, client, "5000", 1, who=office.accountant, as_of="2026-03-01")
+    opening = enter(
+        office, client, "5000", 1, who=office.accountant, as_of="2026-03-01", confirmed=True
+    )
     spring = (date(2026, 1, 1), date(2026, 6, 30))
     before = _statement(office, client, *spring)
     approved = at(6 * 60)  # later that day (the clock of the run must not be before)

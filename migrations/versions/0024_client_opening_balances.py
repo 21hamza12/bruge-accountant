@@ -12,14 +12,15 @@ working on this database (it never reads them).
   the statements use), an optional note, who typed it, ``needs_approval`` when the accountant
   did. No invoice number, no ticket.
 * ``client_opening_balance_decisions``: append-only; the manager's one decision on an opening
-  balance the accountant entered (a refusal has a note).
+  balance the accountant entered (a refusal has a note of 5 characters at least; an
+  approval's may be short).
 * ``client_opening_balance_cancellations``: append-only; the manager cancels an opening balance
   that counts, with a reason, once (a reversal: the amount is never updated).
 
 At most one live opening balance per client (pending or counted) is the service's rule, checked
 under the clients' advisory lock: whether one is live is in the other two tables, so no partial
 unique index can say it. Indexes: the client of an opening balance (what an account reads), the
-request key (a double click), one decision and one cancellation per opening balance (unique).
+request key of its author (a double click), one decision and one cancellation per opening balance (unique).
 
 No row of these tables is ever updated or deleted: triggers on both databases (the plpgsql
 function pins its ``search_path``), on top of the missing UPDATE and DELETE policies and grants.
@@ -155,8 +156,13 @@ def _create_decisions() -> None:
         sa.Column("note", sa.Text(), nullable=True),
         _stamp("created_at"),
         _check(t, "decision", f"decision IN ({DECISION_VALUES})"),
-        _check(t, "note_length", f"note IS NULL OR length(trim(note)) >= {MIN_REASON}"),
-        _check(t, "reject_has_note", "decision <> 'reject' OR note IS NOT NULL"),
+        # an approval's note may be short; a refusal says why in MIN_REASON characters at least
+        _check(t, "note_length", "note IS NULL OR length(trim(note)) >= 1"),
+        _check(
+            t,
+            "reject_has_note",
+            f"decision <> 'reject' OR (note IS NOT NULL AND length(trim(note)) >= {MIN_REASON})",
+        ),
         _agency_fk(t),
         _fk("fk_client_opening_balance_decisions_agency_opening", "opening_id", OPENINGS),
         _fk("fk_client_opening_balance_decisions_agency_decided_by", "decided_by_user_id", "users"),
@@ -203,7 +209,7 @@ def _create_tables() -> None:
     op.create_index(
         KEY_INDEX,
         OPENINGS,
-        ["agency_id", "request_key"],
+        ["agency_id", "created_by_user_id", "request_key"],
         unique=True,
         sqlite_where=keyed,
         postgresql_where=keyed,

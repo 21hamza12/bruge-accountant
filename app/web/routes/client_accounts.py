@@ -525,19 +525,22 @@ def opening_add(
 ) -> Response:
     _write(db, request, auth, clock)
     form = {name: _text(posted, name) for name in ("amount", "as_of", "note", "request_key")}
+    confirmed = posted.get("confirm_sales") == "1"
     client = _client_or_404(db, auth, client_id)
     if client.merged_into_id is not None:  # point to the client kept, never write here
         return _go(client.merged_into_id, "fusionne")
     try:
         written = co.enter_opening(
             db, auth.user, client.id, amount=form["amount"], as_of=form["as_of"],
-            note=form["note"], request_key=form["request_key"], now=clock(),
-            ip=client_ip(request),
+            note=form["note"], request_key=form["request_key"], confirmed=confirmed,
+            now=clock(), ip=client_ip(request),
         )  # fmt: skip
         db.commit()
     except (ClientAccountError, DBAPIError) as exc:
         status, message = _status(db, exc)
         _fresh_key_if_stale(exc, form)
+        if isinstance(exc, co.SalesBefore):
+            form["overlap"] = "1"  # the form shows the confirmation tick
         return _account_page(
             db, auth, clock, client_id, error=message, status_code=status, opening_form=form
         )

@@ -416,10 +416,16 @@ liste de ses factures impayées.
   client » ; ouvrez ensuite son compte pour saisir son solde. Si un client du même nom (et du
   même téléphone) existe déjà, l'application l'affiche au lieu d'en créer un deuxième. Sa
   prochaine vente saisie sous ce nom lui est rattachée.
+- **Ventes déjà saisies.** Si le client a déjà dans l'application des ventes datées du jour du
+  solde ou avant, l'application le dit (leur nombre et leur total : « Ces ventes sont déjà dans
+  le compte : ne les comptez pas deux fois ») et demande de cocher une case de confirmation
+  avant d'enregistrer.
 - **Le gérant approuve.** Le solde saisi par la comptable est « en attente du gérant » et ne
   compte pas tant qu'il n'est pas approuvé (il est dans « À approuver » et dans le compteur du
   tableau de bord). Celui que le gérant saisit compte tout de suite. Le gérant peut le refuser
-  (avec un motif) ; un autre solde peut alors être saisi.
+  (avec un motif d'au moins 5 caractères) ; un autre solde peut alors être saisi. Pour
+  approuver, la note est libre (même courte, ou vide). Tant qu'un solde attend le gérant, le
+  crédit du client qu'il prendrait ne peut pas être rendu.
 - **Un seul par client.** Une erreur sur un solde qui compte : le gérant l'**annule** avec un
   motif (rien n'est effacé), puis le bon montant est saisi. Sur un client fusionné, saisissez
   le solde sur le client gardé ; si deux clients avaient chacun un solde avant d'être fusionnés,

@@ -213,7 +213,9 @@ def test_amount_and_date_are_checked(office: Office, amount: str, as_of: str) ->
 
 def test_today_is_a_valid_day_and_the_note_is_cleaned(office: Office) -> None:
     client = a_client(office)
-    row = enter(office, client, as_of=NOW.date().isoformat(), note="  reste  de‮ 2025 ").row
+    row = enter(
+        office, client, as_of=NOW.date().isoformat(), confirmed=True, note="  reste  de‮ 2025 "
+    ).row
     assert row.as_of == NOW.date() and row.note == "reste de 2025"
     with pytest.raises(ClientAccountError):
         enter(office, a_client(office, "Beta Client", P2), note="x" * 201)

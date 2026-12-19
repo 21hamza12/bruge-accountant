@@ -1184,9 +1184,15 @@ class ClientAccount:
         return sum((r.row.amount for r in waiting), ZERO)
 
     @property
+    def pending_openings(self) -> Decimal:
+        """The opening balances the accountant entered, waiting for the manager (G6): once
+        approved they are owed, so the credit they would take is not given back meanwhile."""
+        return sum((o.row.amount for o in self.openings if o.state == STATE_PENDING), ZERO)
+
+    @property
     def available_credit(self) -> Decimal:
         """What may be given back from the credit (``client_ledger.refundable_credit``)."""
-        return refundable_credit(self.totals, self.pending_refunds)
+        return refundable_credit(self.totals, self.pending_refunds + self.pending_openings)
 
     @property
     def payable(self) -> tuple[SaleRow, ...]:
@@ -1901,7 +1907,9 @@ def _check_refund(
                 )
             )  # fmt: skip
         return True
-    room = refundable_credit(acc.totals, acc.pending_refunds - waiting_besides)
+    room = refundable_credit(
+        acc.totals, acc.pending_refunds - waiting_besides + acc.pending_openings
+    )
     if value <= room:
         return False
     if acc.totals.held_for_prices > 0:

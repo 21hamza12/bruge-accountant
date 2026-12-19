@@ -2825,6 +2825,7 @@ class ClientOpeningBalance(Base):
 Index(
     "ix_client_opening_balances_request_key",
     ClientOpeningBalance.agency_id,
+    ClientOpeningBalance.created_by_user_id,
     ClientOpeningBalance.request_key,
     unique=True,
     sqlite_where=ClientOpeningBalance.request_key.is_not(None),
@@ -2849,11 +2850,12 @@ class ClientOpeningBalanceDecision(Base):
         ),
         _users_fk("decided_by_user_id", "fk_client_opening_balance_decisions_agency_decided_by"),
         CheckConstraint(_in_list("decision", CLIENT_DECISIONS), name="decision"),
+        # an approval's note may be short; a refusal says why in 5 characters at least
+        CheckConstraint("note IS NULL OR length(trim(note)) >= 1", name="note_length"),
         CheckConstraint(
-            f"note IS NULL OR length(trim(note)) >= {MIN_REASON_LENGTH}", name="note_length"
-        ),
-        CheckConstraint(
-            f"decision <> '{DECISION_REJECT}' OR note IS NOT NULL", name="reject_has_note"
+            f"decision <> '{DECISION_REJECT}' OR "
+            f"(note IS NOT NULL AND length(trim(note)) >= {MIN_REASON_LENGTH})",
+            name="reject_has_note",
         ),
     )
 

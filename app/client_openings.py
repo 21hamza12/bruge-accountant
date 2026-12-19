@@ -28,10 +28,12 @@ spread it had, so a sale shown paid stays paid. Payments recorded after pay it l
 debt (payments go to the oldest lines first; on the same day it comes before the sales). It
 has no cost and no profit and is never in the sales reports: it is not a sale.
 
-**Double clicks.** The form's ``request_key`` is stored on the row; the same form posted again
-returns the row already stored; the key reused with other values is refused
-(``StaleRequestKey``). A decision or a cancellation posted twice by the same person returns the
-first.
+**Double clicks.** The form's ``request_key`` is stored on the row with its author (unique per
+agency, author and key); the same form posted again by the same person returns the row already
+stored; the key reused with other values is refused (``StaleRequestKey``). **Sales already in
+the application**: a client with counted sales dated on or before ``as_of`` gets a warning
+(their count and total, ``SalesBefore``) and the form must confirm before it is saved. A
+decision or a cancellation posted twice by the same person returns the first.
 
 **Audit** (ids, amounts and dates; never a name, a note or a reason):
 ``client_opening_balance_entered``, ``client_opening_balance_decided``,
@@ -66,6 +68,7 @@ from app.client_accounts import (
 from app.client_ledger import KIND_OPENING
 from app.client_links import root_id
 from app.clock import utc_now
+from app.formatting import date_fr, money_fr
 from app.models import (
     DECISION_APPROVE,
     DECISION_REJECT,
@@ -105,6 +108,16 @@ NOT_COUNTED = {
     STATE_REJECTED: "Ce solde d'ouverture a été refusé : il ne compte pas.",
 }
 ALREADY_CANCELLED = "Ce solde d'ouverture est déjà annulé."
+SALES_BEFORE = (
+    "Ces ventes sont déjà dans le compte : ne les comptez pas deux fois. Ce client a "
+    "{count} vente(s) datée(s) du {as_of} ou avant, pour {total} MRU en tout. Si le solde "
+    "d'ouverture ne les contient pas, cochez la case de confirmation et enregistrez de nouveau."
+)
+
+
+class SalesBefore(ClientAccountError):
+    """The client has sales in the application dated on or before ``as_of``: the form must
+    confirm they are not in the opening balance too."""
 
 
 def _as_of(raw: str, today: date) -> date:
@@ -120,6 +133,15 @@ def _note(raw: str) -> str | None:
     if len(text) > MAX_OPENING_NOTE:
         raise ClientAccountError(NOTE_TOO_LONG)
     return text
+
+
+def _approval_note(raw: str) -> str | None:
+    """An approval's note: optional and possibly short (« ok »); only a refusal needs a reason
+    of ``MIN_REASON_LENGTH`` characters."""
+    text = " ".join(clean_text(raw if isinstance(raw, str) else "").split())
+    if len(text) > reasons.MAX_REASON_LENGTH:
+        raise reasons.ReasonError(reasons.REASON_TOO_LONG)
+    return text or None
 
 
 def _group(db: Session, agency_id: int, client_id: int) -> set[int]:
@@ -163,12 +185,15 @@ def enter_opening(
     as_of: str,
     note: str = "",
     request_key: str,
+    confirmed: bool = False,
     now: datetime | None = None,
     ip: str | None = None,
 ) -> Written:
     """« Solde d'ouverture »: what ``client_id`` owed on ``as_of``. The accountant's waits for
-    the manager; the manager's counts at once. The same form posted twice returns the row
-    already stored."""
+    the manager; the manager's counts at once. The same form posted twice by the same person
+    returns the row already stored. When the client has counted sales in the application dated
+    on or before ``as_of``, ``SalesBefore`` (their count and total) unless ``confirmed``: they
+    are in the account already."""
     moment = now or utc_now()
     ca._require(db, actor, "enter_client_opening_balance", moment, ip)
     key = ca.check_request_key(request_key)
@@ -178,7 +203,15 @@ def enter_opening(
     clean = _note(note)
 
     def existing() -> Written | None:
-        row = ca._by_key(db, ClientOpeningBalance, agency_id, key)
+        row = db.scalars(
+            select(ClientOpeningBalance)
+            .where(
+                ClientOpeningBalance.agency_id == agency_id,
+                ClientOpeningBalance.created_by_user_id == actor.id,
+                ClientOpeningBalance.request_key == key,
+            )
+            .execution_options(populate_existing=True)
+        ).one_or_none()
         if row is None:
             return None
         if row.client_id not in _group(db, agency_id, client_id):
@@ -202,6 +235,14 @@ def enter_opening(
     live = [o for o in ca._openings(db, agency_id, ca._members(agency_id, client.id)) if o.live]
     if live:
         raise AccountConflict(ALREADY_LIVE.format(state=STATE_LABELS[live[-1].state]))
+    if not confirmed:
+        acc = ca._account(db, agency_id, client)
+        before = [s for s in acc.sales if s.day <= day and s.item().counted]
+        if before:
+            total = sum((s.pb for s in before), ZERO)
+            raise SalesBefore(
+                SALES_BEFORE.format(count=len(before), as_of=date_fr(day), total=money_fr(total))
+            )
     row = ClientOpeningBalance(
         agency_id=agency_id, client_id=client.id, as_of=day, amount=value, note=clean,
         needs_approval=waits, created_by_user_id=actor.id, request_key=key, created_at=moment,
@@ -252,9 +293,7 @@ def decide_opening(
         raise AccountForbidden(ca.OWN_ITEM)
     try:
         clean = (
-            reasons.required_reason(note)
-            if decision == DECISION_REJECT
-            else reasons.clean_reason(note)
+            reasons.required_reason(note) if decision == DECISION_REJECT else _approval_note(note)
         )
     except reasons.ReasonError as exc:
         raise ClientAccountError(str(exc)) from None

@@ -348,7 +348,8 @@ and only the price that stood at the end of a day counts for the limit.
     only by recorded payments, its method never counts as money. On « Crédit » now: a plain
     debt, even if an earlier version said cash (cash typed by mistake, then corrected). Not on
     « Crédit » now (`SaleItem.said_paid`): flagged « Dite payée au comptoir : enregistrez le
-    paiement reçu » (`Line.said_paid`, the field G4's reminders print beside the line), counted
+    paiement reçu » (`Line.said_paid`; the reminders show it beside the line on the page only,
+    §9), counted
     in the balance and **not** `provisional` (review 4: an agent's one edit of the method must
     not take a debt out of the reminders); settled by recording an ordinary payment or by the
     agent correcting the sale; « Comptes clients » counts these sales per client. No answer, no
@@ -693,7 +694,7 @@ a payment first) says « reste plus élevé que sur la facture » on the page, t
 Excel file; the totals keep today's figure. Such a row also says « prix modifié » only when the
 invoice's own comparison with its sales (`InvoiceView.differences`) says a P.B changed
 (`UnpaidRow.price_changed`): the documents read the lines and sales of those invoices alone
-(four queries when there is one, none otherwise); the home page and the chat show no flag and
+(three queries when there is one, none otherwise; « four » until G5); the home page and the chat show no flag and
 skip it (`unpaid_invoices(details=False)`). A row whose provisional lines were left out says
 how many.
 
@@ -806,9 +807,95 @@ the balance must agree with the account; since the review of 18 Dec its tickets 
 are not: « vente à vérifier »); the prepared reminders of the
 G4 slice (decision 8: the app prepares the message, a person sends it) are **not built**: the
 brief of this slice did not ask for them; « Factures impayées » without its « à annuler » part
-is what they would be built on.
+is what they would be built on. (Built in G5, §9.)
 
 Only Postgres on GitHub can verify: the new queries under FORCE RLS (each also filters on the
 agency explicitly), in particular `printed_tickets` and the three counts of `waiting_count` in
 one statement. Not checked by any test: how the printable pages print in a real browser, and the
 Arabic glyphs, which depend on the fonts of the computer.
+
+## 9. G5 as built (18 Dec 2026)
+
+This slice is the prepared reminders G4 left out and the points the review of G4 deferred. The
+switch-over of the table in §4 (the old software's unpaid invoices entered once per client,
+`openings` of `compute_account`) is **not** in it and still waits for the list of that day. No
+migration, no new table, no new permission (`can_record_client_payment`: manager, accountant).
+
+**Prepared reminders** (decision 8; `app/client_reminders.py`, `/client-reports/clients/<id>/reminder`
+and `/reminder/print`, templates `client_reports/reminder.html`, `reminder_print.html` and
+`reminder_table` in `_parts.html`). The application **sends nothing**: no e-mail, no SMS, no
+call; the page has no form. « Préparer une relance » on the client's account and beside each
+client of « Factures impayées ». For one client (its group), `prepare_reminder` reads the account
+and its invoices as the account page does (`get_account`, `invoices_of`) and keeps the rows of
+« Factures impayées » (`client_reports.row_today`, `is_apart`): what is asked is today's
+remaining on each invoice, never the printed total (tested equal to the client's group of
+`unpaid_invoices`); an invoice to cancel, or whose credit note waits, is left out (listed apart on
+the page, never in the text or the letter); the line of a provisional sale is skipped entirely
+(not its amount, not its tickets; the page says how many); a said-paid sale keeps its line with
+« Dite payée au comptoir : enregistrez le paiement reçu » next to it **on the page only** (it
+speaks to the accountant: never in the text nor on the letter the client gets), and the page
+warns « vérifiez avec l'agent avant d'envoyer ». Each line: number, date,
+due date, days late, remaining; the overdue first (the most late first), then by due date; the
+total. The page also says the account's balance and, when larger, what it owes outside these
+invoices (sales not invoiced, a counter debt, invoices left out), which the reminder does not
+ask, whatever the state (with nothing to remind too). A client with nothing to remind gets
+« Rien à relancer pour ce client » on the page and on the A4 page, no letter and no text:
+« aucune facture impayée aujourd'hui » when it has none, and, when its unpaid invoices are only
+left out (to cancel, credit note waiting), that they are not reminded, with a pointer to the list
+« Pas dans la relance ». **The text to copy** (`Reminder.text`, pure, French):
+subject, greeting, the lines, the total, « Pour payer » from the agency's details when filled
+in, « Si vous avez déjà réglé… », the agency's name and phones and the client's code; in a
+read-only `textarea` (escaped by Jinja; tested with a name that closes the textarea). The client's
+and the agency's names are wrapped in Unicode isolates (FSI … PDI) so an Arabic name keeps its
+direction inside a French sentence once pasted; every control or format character (Unicode Cc,
+Cf) is first taken out of each name, whatever was stored, so a stray PDI cannot close the
+isolate early nor an override (U+202E) reorder the message (tested with both forced into the
+database: one FSI … PDI pair per name, no U+202E). **The letter** follows G3's printable pages:
+`app.css` only, no script, nothing inline, A4, the agency block, the client block with
+`dir="auto"`, the table, the total, « Pour payer ». One class added to the stylesheet
+(`.reminder-text`). Agents get the 403 page, another agency's client a 404, a merged client a
+303 to the one kept; a fixed number of statements (tested with 1 and 4 invoices). Tests:
+`tests/test_client_reminders.py`, `tests/test_client_reminder_pages.py`.
+
+**The review points of G4** (`tests/test_client_review_g5.py`).
+- **The home page read the live owners 40 to 60 times a view.** `client_invoices.live_owners`
+  (a selection of the clients with a live invoice, itself built on the credit notes) was
+  embedded in every statement of the accounts (about 45 reads of the credit notes per view).
+  Now the roots come with the invoices (the first statement already selects each invoice's
+  client root) and are passed on as **one bound value** with `app/sql_ids.among`: on Postgres
+  `column = ANY(CAST(:ids AS BIGINT[]))` (an array parameter), on SQLite `column IN (SELECT
+  value FROM json_each(:ids))`. Never `.in_(list)`: one value whatever the number of clients
+  (tested with 5 000 ids: two bound values in the statement; that check ran on SQLite only,
+  the Postgres array form is left to CI). `live_owners` is gone. Tested:
+  the home page sends the same number of statements with 1 or 7 clients invoiced and 4 more
+  without an invoice, and reads the credit notes twice (the selection of the live invoices,
+  then the credit notes themselves), not once per statement.
+- **Three queries, not four**: the comparison of the invoices asking more than printed
+  (`client_reports._compared`) reads their lines and their sales (two); a sale gone needs the
+  fourth query of `_sales_now`, and such an invoice is to cancel, so never compared. Docstrings
+  and §8 corrected.
+- **The guide** says that a statement containing the day a refund with a past date and no
+  approval was entered can reprint differently later that day; only a period ending before the
+  day of entry never changes.
+- **« À annuler par un avoir » wins over « Échue »**: `InvoiceView.overdue` is False for an
+  invoice to cancel or whose credit note waits (choice made here for the second: « Annulation en
+  attente du gérant » must not be chased either), and `row_today` gives it no days late (the
+  Excel « Retard » column of the part apart).
+- **A counter debt hid a lowered price.** `to_cancel` compared what the lines ask today
+  (`paid + remaining`) with the printed total; a line's counter debt is in what it asks, so an
+  invoice printed at 10 000, paid 10 000, whose P.B was lowered to 6 000 while 4 000 of counter
+  cash was owed on the sale, asked 6 000 + 4 000 = 10 000 and said « Payée ». It now compares the
+  sales' **prices** today with the printed total (the counter debt is not a ticket's price, G3);
+  with no counter debt the two are the same, so nothing else moves. Tested on hand-built
+  account lines: **through the services this case cannot be reached today** (an invoice refuses
+  a sale carrying a counter debt, and cash can never be given back at the counter on a credit
+  sale, nor approved once it became one); the fix keeps the rule true if that ever changes.
+
+**For the owner to decide.** Whether a reminder should also ask for what
+is owed outside the invoices (credit sales never invoiced, a counter debt), which it only shows
+to the accountant now; whether the agency wants its own wording for the text (greeting, closing).
+
+Only Postgres on GitHub can verify: `sql_ids.among` with psycopg (the array parameter and its
+`BIGINT[]` cast) under FORCE RLS, the home page and « Factures impayées » on Postgres, and the
+reminder pages' queries. Not checked by any test: how the letter prints in a real browser, and
+how the pasted text shows in the messaging application the accountant uses.

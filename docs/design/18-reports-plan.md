@@ -123,3 +123,42 @@ Figures: `app/sales_report.py`; Excel: `app/export_sales_report.py`; no migratio
 - The application has one (light) theme; the page uses its colour tokens only. Each bar of the
   chart (31 days at most) is also said in words (`aria-label`), and the « Par jour » table holds
   the same amounts.
+
+## 5. H3 as built
+
+« Résumé du matin », at the top of the home page (`app/morning_summary.py`,
+`app/web/templates/_morning_summary.html`; the home route passes it the partner and client alerts
+it already read). No migration, no CSS.
+
+- **Yesterday** = the calendar day before the application clock's day (UTC, Nouakchott time); a
+  Monday gives the Sunday. Compared with the day before it.
+- **Manager:** `sales_report.build_report(..., totals_only=True)` over yesterday alone, shown with
+  H1's own `compare_rows` (sales, tickets, refunds when any, P.B, cost, commission when any,
+  profit, margin) and H1's « provisoire » rule (`Report.provisional` / `previous_provisional`).
+  `totals_only` counts the same totals but does not read the earlier versions (« Prix à vérifier »),
+  the owners of the signs or the partners' names, which only the page's lists and breakdowns use.
+  Nothing is recomputed; a test compares the table cell by cell with the « Bilan des ventes »
+  page of that day (a plain day, a day with a refund, a day with a commission). Yesterday's
+  « ventes à corriger » (out of the figures) are said apart and linked to that page's list
+  (`#to-correct-title`): a day whose only sale is to correct is not « Aucune vente hier. »; so are
+  the refunds without an amount. « Prix à vérifier » is not said here (the page has it). Link:
+  that page for that day.
+- **Accountant:** sales count and « P.B total » of the two days, as the list of days gives them to
+  her (the sales not voided, their P.B summed; `can_see_totals`): no cost is summed, and no
+  profit or margin is computed or shown (decisions 24, 26, 29; tested with distinctive amounts,
+  and with the cost function made to fail). « Provisoire » by the same rule as H1 for a past day:
+  it has a report day and it is not closed. Link: the day page, which opens even when yesterday
+  has no report day (tested).
+- **Agents:** no block (`permissions.can_see_totals` is false): they keep their own home page.
+- **Late payments** (both): clients from `client_alerts` (overdue count and what they still ask),
+  partners from `partner_alerts` (the partner ledger's « en retard » rule: count, and the sum of the
+  oldest period still owed of each late partner, labelled so). Not shown when those alerts failed.
+- **Days not closed** (report days before today not closed: count and oldest, linked to its close
+  page) and **flags waiting** (open or answered, linked to « Écarts »): one statement of counts.
+- **Cost:** a fixed number of statements whatever the data (tested). The block adds at most 6
+  statements for the manager (the report's totals, 5 at most, and the counts), 2 for the
+  accountant, none for an agent; the alerts are not read twice. The manager's home page has its
+  own ceiling in `tests/test_query_counts.py`, as has the accountant's; the other pages keep 12.
+- **Failure:** a `DBAPIError`, `ValueError` or `ReportError` leaves the page without the block, as
+  for the client alerts: binding restored, rolled back, logged by type and agency id only (tested
+  on SQLite; Postgres raises `ProgrammingError` for the same case, accepted).

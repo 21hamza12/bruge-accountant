@@ -401,6 +401,26 @@ Comptable et gérant ; les agents ne voient rien.
   relancer » ; si ses factures impayées sont seulement mises à part (à annuler, avoir en
   attente), voyez la liste « Pas dans la relance ».
 
+## 14. Le résumé du matin (tableau de bord)
+
+En haut du tableau de bord, « Résumé du matin » montre la journée d'**hier** (le jour du
+calendrier d'avant, même un lundi : c'est alors le dimanche), comparée à avant-hier.
+
+- **Le gérant** y voit les chiffres de « Bilan des ventes » pour ce jour : ventes, billets,
+  remboursements s'il y en a, P.B, coût Amadeus, profit et marge. Le lien « Bilan des ventes
+  d'hier » ouvre le détail.
+- **La comptable** y voit le nombre de ventes et le « P.B total » d'hier et d'avant-hier, comme
+  sur la liste des journées ; jamais le coût, le profit ni la marge. Le lien ouvre la journée
+  d'hier.
+- **Les agents** ne voient pas ce bloc.
+- « **Provisoire** » : hier n'est pas encore clôturé, les chiffres peuvent encore changer.
+  « Aucune vente hier. » quand personne n'a vendu ce jour-là.
+- **À suivre**, pour le gérant et la comptable : les factures clients échues (nombre et reste
+  dû), les partenaires en retard (nombre et montant de leur plus ancienne période due), les
+  journées non clôturées (nombre et la plus ancienne, avec le lien pour la clôturer) et les
+  écarts en attente (ouverts ou répondus). Chaque ligne mène à sa page.
+- Si la base de données refuse une lecture, le tableau de bord s'ouvre quand même, sans ce
+  bloc.
 ## 17. Soldes d'ouverture (le premier jour)
 
 Ce que chaque client devait **avant** l'application, l'ancien logiciel ne pouvant pas donner la

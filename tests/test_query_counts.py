@@ -18,10 +18,17 @@ from sqlalchemy import Engine, event
 
 from tests.builders import build_workbook, ticket_row
 from tests.page_support import DAY, Env
+from tests.test_sale_pages import accountant
 from tests.web_support import WebDb
 
 FEW, MANY = 2, 20
-CEILING = 12  # today 7 to 9 per page (session, user, agency, signs, days, counts, tickets, ...)
+CEILING = 12  # 7 to 10 per page (session, user, agency, signs, days, counts, tickets, ...)
+# The home page of the manager and of the accountant adds « Résumé du matin » (H3). Measured with
+# the data below: the manager's home sends 15 (was 18 before the report's totals-only path: the
+# report's totals of yesterday, five statements at most, and one of counts), the accountant's 12
+# (yesterday's sales and one of counts). One statement of margin each.
+MANAGER_HOME_CEILING = 18  # 15 on SQLite, 17 on Postgres (the tenant is bound in SQL there)
+ACCOUNTANT_HOME_CEILING = 15  # 12 on SQLite, 14 on Postgres
 
 
 @pytest.fixture
@@ -67,17 +74,17 @@ def more_signs(env: Env, first: int, last: int) -> list[str]:
     return signs
 
 
-PAGES = [
-    "/",
-    f"/?date={DAY}",
-    "/chat",
-]
+HOME = ["/", f"/?date={DAY}"]
+PAGES = [*HOME, "/chat"]
 
 
-def check(env: Env, client: TestClient, grow: Callable[[], None]) -> None:
+def check(
+    env: Env, client: TestClient, grow: Callable[[], None], home_ceiling: int = CEILING
+) -> None:
     for path in PAGES:
         few = statements(env, client, path)
-        assert 3 <= len(few) <= CEILING, (path, len(few), few)
+        ceiling = home_ceiling if path in HOME else CEILING
+        assert 3 <= len(few) <= ceiling, (path, len(few), few)
     before = {path: len(statements(env, client, path)) for path in PAGES}
     grow()
     for path in PAGES:
@@ -92,7 +99,17 @@ def test_the_manager_pages_send_a_constant_number_of_statements(env: Env) -> Non
         def grow() -> None:
             more_signs(env, 1, MANY - FEW + 1)
 
-        check(env, c, grow)
+        check(env, c, grow, MANAGER_HOME_CEILING)
+
+
+def test_the_accountant_pages_send_a_constant_number_of_statements(env: Env) -> None:
+    env.load()
+    with accountant(env) as c:
+
+        def grow() -> None:
+            more_signs(env, 1, MANY - FEW + 1)
+
+        check(env, c, grow, ACCOUNTANT_HOME_CEILING)
 
 
 def test_the_staff_pages_send_a_constant_number_of_statements(env: Env) -> None:

@@ -619,6 +619,20 @@ def open_blocking_query(agency_id: int, signs: Collection[str] | None) -> Scalar
     return query.scalar_subquery()
 
 
+def waiting_query(agency_id: int) -> ScalarSelect[int]:
+    """COUNT of an agency's flags that wait for somebody (open or answered), blocking or not, as
+    a scalar subquery: the morning summary reads it with its other counts in one SELECT."""
+    return (
+        select(func.count())
+        .select_from(ComparisonFlag)
+        .where(
+            ComparisonFlag.agency_id == agency_id,
+            ComparisonFlag.status.in_((FLAG_OPEN, FLAG_ANSWERED)),
+        )
+        .scalar_subquery()
+    )
+
+
 def open_blocking_count(db: Session, actor: User) -> int:
     """How many open blocking flags the actor may see (the sidebar badge)."""
     signs = _visible(db, actor)

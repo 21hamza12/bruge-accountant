@@ -54,11 +54,13 @@ from app.client_reports import _cancelled_on
 from app.client_situation import (
     MOVE_COUNTER_DEBT,
     Entries,
+    OpeningEntry,
     PaymentEntry,
     RefundEntry,
     SaleEntry,
     _sale_moves,
     as_of,
+    openings_as_of,
 )
 from app.models import PERIOD_CLOSED, Client, Partner, PartnerPeriod
 from app.partner_ledger import ZERO
@@ -156,15 +158,22 @@ def _spread(au: date, debts: Iterable[tuple[date, Decimal]]) -> tuple[tuple[Deci
 
 
 def _entries(
-    sales: Sequence[ca.SaleRow], payments: Sequence[ca.Payment], refunds: Sequence[ca.Refund]
+    sales: Sequence[ca.SaleRow],
+    payments: Sequence[ca.Payment],
+    refunds: Sequence[ca.Refund],
+    openings: Sequence[ca.Opening] = (),
 ) -> Entries:
     """The account as ``client_situation`` reads it (``client_reports.entries_of``, from the
-    rows of the whole agency instead of one account)."""
+    rows of the whole agency instead of one account): the opening balances that count or counted
+    (G6) with the rest, and each payment with the moment it was recorded, which decides whether
+    it pays an opening balance before the sales."""
     return Entries(
         sales=tuple(SaleEntry(s.item(), s.counter_refunds) for s in sales),
         payments=tuple(
             PaymentEntry(
-                PaymentItem(p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted),
+                PaymentItem(
+                    p.row.id, p.row.paid_on, p.row.amount, p.chosen, p.counted, p.row.created_at
+                ),
                 _cancelled_on(p),
             )
             for p in payments
@@ -172,6 +181,11 @@ def _entries(
         refunds=tuple(
             RefundEntry(item, r.counted_on)
             for r, item in zip(refunds, ca._refund_items(refunds), strict=True)
+        ),
+        openings=tuple(
+            OpeningEntry(o.item(), o.cancelled_on, o.counted_on or o.row.as_of)
+            for o in openings
+            if o.state in (ca.STATE_COUNTED, ca.STATE_CANCELLED)  # a cancelled one had counted
         ),
     )
 
@@ -213,12 +227,20 @@ def _client_table(db: Session, agency_id: int, au: date) -> Table:
     refunds: dict[int, list[ca.Refund]] = defaultdict(list)
     for r in loaded.refunds:
         refunds[r.owner].append(r)
-    owners = {o for o in sales if o is not None} | set(payments) | set(refunds)
+    openings: dict[int, list[ca.Opening]] = defaultdict(list)
+    for o in loaded.openings:
+        openings[o.owner].append(o)
+    owners = {o for o in sales if o is not None} | set(payments) | set(refunds) | set(openings)
     owing: dict[int, tuple[tuple[Decimal, ...], date]] = {}
     credit: dict[int, Decimal] = {}
     for owner in owners:
-        entries = _entries(sales.get(owner, []), payments.get(owner, []), refunds.get(owner, []))
-        totals = compute_account(*as_of(entries, au))
+        entries = _entries(
+            sales.get(owner, []),
+            payments.get(owner, []),
+            refunds.get(owner, []),
+            openings.get(owner, []),
+        )
+        totals = compute_account(*as_of(entries, au), openings=openings_as_of(entries, au))
         if totals.balance > 0:
             spread = _spread(au, _client_debts(entries, totals.lines, au))
             if sum(spread[0], ZERO) != totals.balance:  # a bug, never a wrong report

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import client_accounts as ca
 from app import client_invoices as ci
+from app import client_openings as co
 from app import clients, partner_book, partners
 from app import owed_by_age as oba
 from app.db import make_engine, make_session_factory
@@ -106,6 +107,34 @@ def test_a_part_payment_pays_the_oldest_first_and_the_rest_is_aged(office: Offic
     assert row.oldest == ago(40)
     check_every_client(office, report.clients)
     assert report.clients.apart == ()
+
+
+def test_an_opening_balance_is_owed_from_its_own_day_once_it_counts(office: Office) -> None:
+    """G6 with H2: the opening balance is a debt as old as its date, in the client's bands from
+    the day it started to count, and the row still adds up to the account's balance."""
+    a = sell(office, "Alpha Client", P1, "5000", 20)
+    alpha = office.client_of(a).id  # type: ignore[union-attr]
+    co.enter_opening(
+        office.db, office.manager, alpha, amount="45 000", as_of="2026-01-01",
+        request_key=key(), now=NOW,
+    )  # fmt: skip
+    office.db.commit()
+    now = owed_report(office.db, office.agency_id, TODAY, TODAY)
+    assert row_of(now.clients, alpha).bands == (D("0"), D("5000"), D("0"), D("45000"))
+    check_every_client(office, now.clients)
+    # the day before it was entered it did not count yet: the statement of that day has no line
+    before = owed_report(office.db, office.agency_id, ago(1), TODAY)
+    assert row_of(before.clients, alpha).total == D("5000")
+    # a payment recorded after it pays it first, the oldest debt
+    ca.record_payment(
+        office.db, office.accountant, alpha, amount="40000", method="cash",
+        received_by_user_id=office.accountant.id, request_key=key(),
+        paid_on=TODAY.isoformat(), now=NOW + timedelta(minutes=1),
+    )  # fmt: skip
+    office.db.commit()
+    paid = owed_report(office.db, office.agency_id, TODAY, TODAY)
+    assert row_of(paid.clients, alpha).bands == (D("0"), D("5000"), D("0"), D("5000"))
+    check_every_client(office, paid.clients)
 
 
 def test_a_day_in_the_past_ages_from_it_and_ignores_what_came_after(office: Office) -> None:

@@ -1,6 +1,10 @@
-# Guide de l'agent – Bruge Accountant
+# Guide de l'agent – LYAM
 
 Pour les agents de Bruge Voyages. Tout se fait sur le téléphone. Les montants sont en MRU.
+
+L'application s'appelle désormais **LYAM** et a un thème sombre (décembre 2026). Le menu du bas
+est le même ; sur la page d'accueil, des raccourcis mènent à « Discussion », « Mes ventes » et
+« Journées ».
 
 ## 1. Se connecter la première fois
 

@@ -79,7 +79,7 @@ def test_0024_follows_0023_and_is_the_head() -> None:
     script = ScriptDirectory.from_config(alembic_config("sqlite://"))
     revision = script.get_revision("0024")
     assert revision is not None and revision.down_revision == "0023"
-    assert script.get_heads() == ["0024"]
+    assert len(script.get_heads()) == 1  # 0025 is the head now: see test_migration_0025
 
 
 def test_grants_follow_the_design() -> None:

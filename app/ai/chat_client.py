@@ -102,15 +102,19 @@ class AnthropicChatClient:
         messages: Any = request.messages
         tool_choice: Any = dict(request.tool_choice)
         output_config: Any = {"effort": request.effort}
+        # A request with no tool (the weekly advice, H4) sends neither ``tools`` nor
+        # ``tool_choice``: a tool choice without tools is not a valid request.
+        with_tools: dict[str, Any] = (
+            {"tools": tools, "tool_choice": tool_choice} if request.tools else {}
+        )
         with map_errors(anthropic):
             response = self._client.messages.create(
                 model=request.model,
                 max_tokens=request.max_tokens,
                 system=system,
-                tools=tools,
-                tool_choice=tool_choice,
                 messages=messages,
                 output_config=output_config,
+                **with_tools,
             )
         texts: list[str] = []
         tool_uses: list[ToolUse] = []

@@ -458,6 +458,27 @@ de ces pages ne montre un coût, un profit ou une marge.
   prix soit corrigé. Les chiffres sont lus sur les ventes telles qu'elles sont aujourd'hui : une
   vente au comptoir passée plus tard en « Crédit » quitte son jour d'origine. Fichier Excel.
 
+## 16. Conseil de la semaine (gérant seulement)
+
+Depuis **« Bilan des ventes »**, le lien **« Conseil de la semaine (IA) »** ouvre une page où le
+gérant peut cliquer **« Demander le conseil de la semaine »**. L'IA donne 3 à 5 observations
+courtes sur la **dernière semaine complète** (du lundi au dimanche), comparée à la semaine d'avant.
+
+- **Ce que l'IA reçoit** : uniquement des totaux (ventes, billets, P.B, coût, commission, profit,
+  marge, remboursements), par jour de la semaine, par code de compagnie, et les ventes directes et
+  partenaires en deux totaux. **Aucun nom** de client, de passager, d'agent ou de partenaire,
+  aucun numéro de billet, aucun PNR.
+- **Ce n'est qu'un conseil** : la page le dit (« Conseil généré par l'IA à partir des totaux de
+  la semaine. À vérifier avant toute décision. »), avec la semaine et l'heure. L'IA ne propose
+  **jamais de prix** ; une réponse qui en propose un, ou qui donne un chiffre absent des totaux,
+  n'est pas gardée.
+- **Une fois par semaine** : redemander la même semaine affiche le conseil déjà reçu, sans
+  nouvel appel. Le gérant peut le **régénérer une seule fois**.
+- Le conseil compte dans le **budget IA** (comme la Discussion). Budget atteint, IA coupée ou
+  en panne : la page le dit et rien n'est enregistré.
+- Si une journée de la semaine n'était pas clôturée, le conseil est marqué **« Provisoire »**.
+- Le comptable et les agents ne voient ni la page ni le lien (elle contient le profit).
+
 ## 17. Soldes d'ouverture (le premier jour)
 
 Ce que chaque client devait **avant** l'application, l'ancien logiciel ne pouvant pas donner la

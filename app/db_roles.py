@@ -114,6 +114,8 @@ GRANTS = {
     "client_opening_balances": "SELECT, INSERT",
     "client_opening_balance_decisions": "SELECT, INSERT",
     "client_opening_balance_cancellations": "SELECT, INSERT",
+    # Phase H4 (migration 0025). The weekly advice is append-only (a regeneration is a new row).
+    "weekly_advice": "SELECT, INSERT",
 }
 # The tables migration 0003 grants on, frozen. 0003 passes this to ``apply_grants`` instead of
 # relying on GRANTS, which later phases extend: a fresh ``alembic upgrade head`` runs 0003 before

@@ -1236,6 +1236,50 @@ class ChatMessage(Base):
     )
 
 
+# --- Phase H4: the weekly advice of the AI (migration 0025) -------------------------------------
+
+WEEKLY_ADVICE_MAX_TEXT = 2000
+WEEKLY_ADVICE_ATTEMPTS = 2  # the first advice of a week, and one regeneration
+WEEKLY_ADVICE_DATE_FLOOR = "2020-01-01"
+
+
+class WeeklyAdvice(Base):
+    """Append-only: the advice the AI gave on one week (Monday ``week_start`` to Sunday) of an
+    agency, from the week's totals only (docs/design/18-reports-plan.md, H4). ``attempt`` 1 is the
+    first advice; 2 the one regeneration the manager may ask for; the newest is shown. ``text`` is
+    the model's answer as cleaned (plain text, untrusted: always shown escaped). ``provisional``:
+    the week held a day not closed when it was asked. Never updated or deleted (no UPDATE/DELETE
+    policy on Postgres, triggers on both databases)."""
+
+    __tablename__ = "weekly_advice"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["agency_id", "created_by_user_id"],
+            ["users.agency_id", "users.id"],
+            name="fk_weekly_advice_agency_user",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(f"attempt BETWEEN 1 AND {WEEKLY_ADVICE_ATTEMPTS}", name="attempt"),
+        CheckConstraint(f"length(text) BETWEEN 1 AND {WEEKLY_ADVICE_MAX_TEXT}", name="text_length"),
+        CheckConstraint(f"week_start >= '{WEEKLY_ADVICE_DATE_FLOOR}'", name="week_floor"),
+        UniqueConstraint(
+            "agency_id", "week_start", "attempt", name="uq_weekly_advice_agency_week_attempt"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntType, primary_key=True)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id", ondelete="RESTRICT"))
+    week_start: Mapped[date] = mapped_column(Date)
+    attempt: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    provisional: Mapped[bool] = mapped_column(Boolean)
+    model: Mapped[str] = mapped_column(String(64))
+    created_by_user_id: Mapped[int] = mapped_column(BigIntType)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=_now, server_default=func.now()
+    )
+
+
 # --- Phase F: partner accounts (migration 0017) ----------------------------------------------
 
 PERIOD_OPEN = "open"

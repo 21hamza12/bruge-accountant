@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Conseil de la semaine") }}{% endblock %}
+
+{% block content %}
+<p><a href="/sales-report">{{ _("Retour au bilan des ventes") }}</a></p>
+{% if message %}<p class="error-box" id="advice-message" role="alert" tabindex="-1" autofocus>{{ message }}</p>{% endif %}
+<section class="card" aria-labelledby="advice-title">
+  <div class="card-head">
+    <h2 class="card-title" id="advice-title">{{ _("Conseil de la semaine du %(start)s au %(end)s", start=week.start | date_fr, end=week.end | date_fr) }}</h2>
+    {% if advice and advice.provisional %}<span class="pill pill-amber">{{ _("Provisoire") }}</span>{% endif %}
+  </div>
+  <p class="notice" id="advice-label">{{ label }}</p>
+  {% if advice %}
+  <div id="advice-text">
+    {% for line in lines %}<p>{{ line }}</p>
+    {% endfor %}
+  </div>
+  <p class="muted" id="advice-meta">{{ _("Semaine du %(start)s au %(end)s, conseil généré le %(when)s.", start=week.start | date_fr, end=week.end | date_fr, when=advice.created_at | datetime_fr) }}{% if advice.provisional %} {{ _("Une journée n'était pas clôturée : chiffres provisoires.") }}{% endif %}</p>
+  {% if may_regenerate %}
+  <form method="post" action="/weekly-advice">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="regenerate" value="1">
+    <button class="btn" type="submit">{{ _("Régénérer le conseil (une seule fois)") }}</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p id="advice-none">{{ _("Aucun conseil n'a encore été demandé pour cette semaine.") }}</p>
+  <form method="post" action="/weekly-advice">
+    {% include "_csrf.html" %}
+    <button class="btn btn-primary" type="submit">{{ _("Demander le conseil de la semaine") }}</button>
+  </form>
+  {% endif %}
+  <p class="muted">{{ _("L'IA reçoit seulement les totaux de la semaine (ventes, P.B, coût, profit, marge, remboursements, commission), par jour, par compagnie, et les ventes directes et partenaires en deux totaux : aucun nom, aucun numéro de billet, aucun PNR.") }}</p>
+</section>
+{% endblock %}

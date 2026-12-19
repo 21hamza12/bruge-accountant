@@ -71,6 +71,7 @@ from app.models import (
     Upload,
     User,
     UserSession,
+    WeeklyAdvice,
 )
 from app.tenancy import bind_tenant, lookup_scope
 from tests.conftest import RlsDatabase
@@ -550,6 +551,16 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
             reason="forged cancellation",
             cancelled_by_user_id=b.user_id,
         ),
+        # Phase H4: the weekly advice of the AI.
+        "weekly_advice": WeeklyAdvice(
+            agency_id=b.agency_id,
+            week_start=date(2026, 10, 5),
+            attempt=1,
+            text="Forged advice.",
+            provisional=False,
+            model="claude-haiku-5-5",
+            created_by_user_id=b.user_id,
+        ),
         "uploads": Upload(
             agency_id=b.agency_id,
             filename="x.xlsx",
@@ -611,6 +622,7 @@ def rows_for_agency_b(b: Tenant) -> dict[str, Any]:
         "client_opening_balances",
         "client_opening_balance_decisions",
         "client_opening_balance_cancellations",
+        "weekly_advice",
     ],
 )
 def test_insert_for_another_agency_is_rejected(world: World, table: str) -> None:
@@ -907,6 +919,7 @@ def test_a_chat_message_of_another_agency_is_invisible_and_cannot_be_forged_for_
         ("client_opening_balances", {"SELECT", "INSERT"}),
         ("client_opening_balance_decisions", {"SELECT", "INSERT"}),
         ("client_opening_balance_cancellations", {"SELECT", "INSERT"}),
+        ("weekly_advice", {"SELECT", "INSERT"}),
     ],
 )
 def test_partner_account_grants(app_role_world: World, table: str, expected: set[str]) -> None:
@@ -1836,6 +1849,9 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("client_opening_balance_decisions", "tenant_insert", "INSERT"),
         ("client_opening_balance_cancellations", "tenant_read", "SELECT"),
         ("client_opening_balance_cancellations", "tenant_insert", "INSERT"),
+        # migration 0025: the weekly advice is read and inserted, never updated or deleted
+        ("weekly_advice", "tenant_read", "SELECT"),
+        ("weekly_advice", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_read", "SELECT"),
         ("partner_periods", "tenant_insert", "INSERT"),
         ("partner_periods", "tenant_update", "UPDATE"),

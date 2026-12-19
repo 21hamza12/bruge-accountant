@@ -24,6 +24,7 @@ AI advice). Real agency files go in `intake/` (git-ignored, local only).
 | [16-partner-accounts-plan.md](16-partner-accounts-plan.md) | Phase F: partner running accounts, half-month periods, manual lines, payments, statements, alerts (slices F1–F5) | Built |
 | [17-client-invoices-plan.md](17-client-invoices-plan.md) | Phase G: client accounts, payments, invoices and credit notes, unpaid list, client statement (slices G1–G5) | Started |
 | [18-reports-plan.md](18-reports-plan.md) | Phase H: the manager's reports, money owed by age, morning summary, weekly advice (slices H1–H4) | Started |
+| [20-owner-dashboard-plan.md](20-owner-dashboard-plan.md) | Phase I, slice I1: the platform owner's area (LYAM): agencies, adding one with its manager, suspending, payments recorded by hand; the owner account and its row-level security | Built |
 
 Still to come once the ticket samples arrive: how screenshots are read (plain code or AI), the
 reading test on the ~200 checked tickets, and the measured AI cost.

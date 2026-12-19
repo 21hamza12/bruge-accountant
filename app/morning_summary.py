@@ -36,15 +36,12 @@ from sqlalchemy import ScalarSelect, func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app import permissions, sales, sales_report
+from app import flags, permissions, sales, sales_report
 from app.client_alerts import ClientAlerts
 from app.formatting import money_fr
 from app.models import (
     DAY_CLOSED,
-    FLAG_ANSWERED,
-    FLAG_OPEN,
     SALE_VOIDED,
-    ComparisonFlag,
     ReportDay,
     User,
 )
@@ -154,12 +151,7 @@ def _counts(
         select(
             select(func.count(ReportDay.id)).where(*still_open).scalar_subquery(),
             select(func.min(ReportDay.day)).where(*still_open).scalar_subquery(),
-            select(func.count(ComparisonFlag.id))
-            .where(
-                ComparisonFlag.agency_id == agency_id,
-                ComparisonFlag.status.in_((FLAG_OPEN, FLAG_ANSWERED)),
-            )
-            .scalar_subquery(),
+            flags.waiting_query(agency_id),
             status_of(yesterday),
             status_of(before),
         )

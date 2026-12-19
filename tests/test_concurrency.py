@@ -8,6 +8,8 @@ import threading
 import time
 from typing import Any
 
+import anyio
+import anyio.to_thread
 import httpx2 as httpx
 import pytest
 from argon2.exceptions import VerifyMismatchError
@@ -144,7 +146,17 @@ def test_healthz_answers_while_a_login_flood_holds_the_argon2_slots(
                 for n in range(flood)
             ]
             try:
-                await asyncio.sleep(1.5)  # the logins now sit in the threads, behind the slots
+                # wait until the logins really sit in the threads, behind the slots: every shared
+                # token borrowed, both Argon2 slots taken (a fixed sleep proved nothing under load)
+                limiter = anyio.to_thread.current_default_thread_limiter()
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and (
+                    gate.running < passwords.ARGON2_CONCURRENCY
+                    or limiter.borrowed_tokens < limiter.total_tokens
+                ):
+                    await asyncio.sleep(0.02)
+                assert gate.running == passwords.ARGON2_CONCURRENCY
+                assert limiter.borrowed_tokens == limiter.total_tokens
                 started = time.monotonic()
                 health = await asyncio.wait_for(client.get("/healthz"), timeout=1.5)
                 elapsed = time.monotonic() - started
@@ -207,3 +219,14 @@ def test_no_database_connection_is_checked_out_during_the_verification(
     assert response.status_code == (303 if case in ("right", "temporary") else 401)
     assert spy.checked_out, "the verification never ran"
     assert set(spy.checked_out) == {0}, spy.checked_out
+
+
+def test_healthz_is_matched_before_any_included_router(web_db: WebDb) -> None:
+    """FastAPI builds an included router's route state on the event loop at the first request
+    matched past it: /healthz stays ahead of them all, so a health check never waits for that."""
+    app = make_client(web_db, FakeClock()).app  # type: ignore[attr-defined]
+    routes = app.router.routes
+    kinds = [type(r).__name__ for r in routes]
+    at = next(i for i, r in enumerate(routes) if getattr(r, "path", "") == "/healthz")
+    assert "_IncludedRouter" in kinds[at:]  # the guard below is not empty
+    assert "_IncludedRouter" not in kinds[:at]

@@ -255,11 +255,13 @@ def test_a_merged_client_is_refused_and_both_openings_count_on_the_kept_one(
 
 def test_another_agencys_opening_is_not_found(office: Office) -> None:
     client = a_client(office)
-    row = enter(office, client).row
+    # Read the id now: once the other agency's user has bound the session, Postgres hides the row
+    # from a reload (row-level security), so the id could not be read back later.
+    opening_id = enter(office, client).row.id
     other = Office(office.db, "agence-h", 2)
     calls: tuple[Callable[[], object], ...] = (
-        lambda: decide(office, row.id, who=other.manager),
-        lambda: cancel(office, row.id, who=other.manager),
+        lambda: decide(office, opening_id, who=other.manager),
+        lambda: cancel(office, opening_id, who=other.manager),
         lambda: enter(office, client, who=other.accountant),
     )
     for call in calls:
@@ -267,7 +269,7 @@ def test_another_agencys_opening_is_not_found(office: Office) -> None:
             call()
         office.db.rollback()
     with pytest.raises(AccountNotFound):  # an opening of another client of the agency
-        co.get_opening(office.db, office.agency_id, row.id, client_id=client + 1000)
+        co.get_opening(office.db, office.agency_id, opening_id, client_id=client + 1000)
 
 
 # --- money --------------------------------------------------------------------------------------

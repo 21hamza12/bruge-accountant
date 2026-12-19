@@ -27,9 +27,10 @@ later slice.
 The gradient's blue is `#2c66f5`, a hair darker than the Iris `#2F6BFF`: white on `#2F6BFF` is
 4.499:1, just under AA; on `#2c66f5` it is 4.85:1.
 
-Typography stays the self-hosted Geist and Geist Mono. The face is the single `--font` token, so
-moving to Inter Tight later is one line (plus its woff2 files under a new name, see
-`app/web/VENDORED.md`). Headings use `--tracking-tight` (-0.02em); money stays tabular.
+Typography: **Inter Tight** (approved by the owner on 19 Dec 2026), self-hosted, latin subset,
+400/500/600, is first in the single `--font` token, with Geist as fallback; `--mono` stays Geist
+Mono. Printed documents keep naming Geist, so paper looks as before. Sources, hashes and licence:
+`app/web/VENDORED.md`. Headings use `--tracking-tight` (-0.02em); money stays tabular.
 
 ## 2. The shell (`app/web/templates/base.html`)
 
@@ -76,4 +77,4 @@ rule and its labels, and the default SQLite file name.
 
 - I1: the owner dashboard (in its own worktree: new files, one nav entry, a block at the end of
   `app.css`).
-- Open: Inter Tight instead of Geist (owner's call); a collapsible rail if the menu grows.
+- Open: a collapsible rail if the menu grows; whether printed documents should move to Inter Tight.

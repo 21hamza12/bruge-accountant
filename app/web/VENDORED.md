@@ -8,6 +8,9 @@
 | `fonts/geist-latin-600-normal.woff2` | @fontsource/geist 5.3.0 | https://cdn.jsdelivr.net/npm/@fontsource/geist@5.3.0/files/geist-latin-600-normal.woff2 | `0mWZZhIKltUkp64k21QxvRgryNxpracQr5bqMq713FKtarRPM4OrwUjY46z5ZQLO` |
 | `fonts/geist-mono-latin-400-normal.woff2` | @fontsource/geist-mono 5.3.0 | https://cdn.jsdelivr.net/npm/@fontsource/geist-mono@5.3.0/files/geist-mono-latin-400-normal.woff2 | `+hSrm3seYioO4dd6rTJCXGeoFZs47FGgfpJZC7uTQ+5EO1ehodpbwHLXWpsY8BDy` |
 | `fonts/geist-mono-latin-500-normal.woff2` | @fontsource/geist-mono 5.3.0 | https://cdn.jsdelivr.net/npm/@fontsource/geist-mono@5.3.0/files/geist-mono-latin-500-normal.woff2 | `7lA063272U7jZ/sh9Qr+6srnAxSX7a284uveSh7Qhip3AOgjlUPWCSuZiV1sSLkj` |
+| `fonts/inter-tight-latin-400-normal.woff2` | @fontsource/inter-tight (version not recorded) | https://cdn.jsdelivr.net/npm/@fontsource/inter-tight/files/inter-tight-latin-400-normal.woff2 | `u/mN3pqUATvc6j4J6YlEHmmcErufxbSSXb1ybDqUvraImsN1ftptcgYSxUQgBPcc` |
+| `fonts/inter-tight-latin-500-normal.woff2` | @fontsource/inter-tight (version not recorded) | https://cdn.jsdelivr.net/npm/@fontsource/inter-tight/files/inter-tight-latin-500-normal.woff2 | `Y2dE8dd458RWCZVzjdYQQq8TRRd5588YoQn05UiIqwuFKuOPpHFed3hUsrj6FwcB` |
+| `fonts/inter-tight-latin-600-normal.woff2` | @fontsource/inter-tight (version not recorded) | https://cdn.jsdelivr.net/npm/@fontsource/inter-tight/files/inter-tight-latin-600-normal.woff2 | `+Y1ZFFlaLcVM6ukqKeboehGnABbWs7xALsVjn8ldSTeMcEHK+95dfnR6CgydETM/` |
 
 `tests/test_pwa_assets.py` recomputes the hash on every run. To upgrade: download the new file,
 compute `openssl dgst -sha384 -binary htmx.min.js | openssl base64 -A`, update this table and the
@@ -16,9 +19,18 @@ test, and re-check that nothing needs `hx-on`, inline scripts or eval (the CSP f
 
 `.gitattributes` marks the file `-text` so a Windows checkout cannot change its bytes.
 
-## Fonts (Geist and Geist Mono)
+## Fonts (Inter Tight, Geist and Geist Mono)
 
-The five `fonts/*.woff2` files are the `latin` subset (French needs nothing more) of the Geist and
+**Inter Tight** (phase I, approved by the owner on 19 Dec 2026) is the interface face: the three
+`fonts/inter-tight-latin-*-normal.woff2` files (400, 500, 600) are the `latin` subset from the npm
+package `@fontsource/inter-tight`, fetched through jsDelivr (URLs in the table above; the package
+version was not written down when they were fetched, so the SHA-384 in the table is what pins the
+bytes). Licence: SIL Open Font License 1.1, copyright The Inter Project Authors
+(https://github.com/rsms/inter-tight); the full text is `static/fonts/OFL-inter-tight.txt`. The
+fonts are not renamed or modified. `--font` in `app.css` puts it first, with Geist as fallback.
+Geist stays because printed documents (`.doc`) name it, so they look as before.
+
+The five Geist `fonts/*.woff2` files are the `latin` subset (French needs nothing more) of the Geist and
 Geist Mono families, taken unmodified from the npm packages `@fontsource/geist` and
 `@fontsource/geist-mono`, pinned at 5.3.0 and fetched through jsDelivr (URLs in the table above).
 They replace a Google Fonts link, which the CSP (`font-src 'self'`, `style-src 'self'`) forbids and

@@ -98,7 +98,7 @@ def test_a_font_is_cached_for_a_year_and_revalidates_with_its_etag(client: TestC
 
 def test_every_shipped_woff2_is_immutable_and_only_fonts_are(client: TestClient) -> None:
     fonts = sorted((STATIC / "fonts").glob("*.woff2"))
-    assert len(fonts) == 5
+    assert len(fonts) == 8  # Geist 3, Geist Mono 2, Inter Tight 3 (phase I)
     for font in fonts:
         assert client.get(f"/static/fonts/{font.name}").headers["cache-control"] == IMMUTABLE
     licence = client.get("/static/fonts/OFL-geist.txt")  # text that may be edited in place
@@ -308,8 +308,9 @@ def test_the_stylesheet_defines_the_design_tokens() -> None:
         assert re.search(rf"{re.escape(token)}:\s*{re.escape(value)}", root), token
     assert re.search(r"color-scheme:\s*dark", root)
     assert "--gradient: linear-gradient(135deg, var(--accent-1), var(--accent-2))" in root
-    assert '"Geist"' in CSS and '"Geist Mono"' in CSS
-    assert re.search(r'--font:\s*"Geist",', root)  # one line to change the face
+    assert '"Inter Tight"' in CSS and '"Geist"' in CSS and '"Geist Mono"' in CSS
+    assert re.search(r'--font:\s*"Inter Tight", "Geist",', root)  # one line to change the face
+    assert re.search(r'--mono:\s*"Geist Mono",', root)
     assert "font-variant-numeric: tabular-nums" in CSS
 
 

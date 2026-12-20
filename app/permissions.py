@@ -16,6 +16,8 @@ _STAFF_ONLY = frozenset({ROLE_STAFF})
 # not on it until somebody decides so.
 _PASSWORD_REISSUABLE = frozenset({ROLE_STAFF, ROLE_ACCOUNTANT})
 _OWNER_MANAGED_PASSWORD = frozenset({ROLE_MANAGER})
+# The same roles, for a query that selects only those accounts (app.owner.agencies).
+OWNER_MANAGED_PASSWORD_ROLES = _OWNER_MANAGED_PASSWORD
 
 
 def sees_all_signs(user: User) -> bool:

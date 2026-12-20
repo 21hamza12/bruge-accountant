@@ -1,14 +1,19 @@
-"""The agencies as the platform owner sees them (phase I): metadata, counts and dates only.
+"""The agencies as the platform owner sees them (phase I): metadata, counts and dates, plus the
+name and phone of an agency's managers who never chose a password.
 
 **What is read across agencies**, under the owner binding and the SELECT-only owner policies of
 migration 0026, and nothing else:
 
 * ``agencies``: name, slug, currency, created, suspended;
-* ``users``: how many active accounts each agency has (a count; no phone, name or hash);
+* ``users``: how many active accounts each agency has (a count; no phone, name or hash), and on
+  one agency's page the id, name, phone and role of its active managers without a password
+  (``pending_managers``: those four columns only, never a hash or a token);
 * ``user_sessions``: the latest ``last_seen_at`` of each agency (a date; no token).
 
-One grouped statement each, whatever the number of agencies. No sale, ticket, client, partner,
-invoice or amount of an agency's business is read here (tests/test_owner_guards.py).
+The overview is one grouped statement each, whatever the number of agencies. No sale, ticket,
+client, partner, invoice or amount of an agency's business is read here
+(tests/test_owner_guards.py). The id of a pending manager's latest temporary password is read
+through that agency's own binding (the admin path, the binding put back at once).
 
 **Adding an agency** reuses ``repository.add_agency_with_manager`` (the bootstrap of the CLI) and
 the temporary-password flow of the staff pages (``temp_passwords.issue_temporary_password``): the
@@ -20,7 +25,9 @@ the binding is dropped again at the end, success or not.
 **A manager who never chose a password** (the first temporary password expired after 30
 minutes, or a double click lost the page that showed it) gets a new one from the agency's page:
 the same ``issue_temporary_password``, only for an active manager with no password yet (an
-account in use is reset with the ``reset-password`` command, as before).
+account in use is reset with the ``reset-password`` command, as before). The form carries the id
+of the latest temporary password it saw (the staff pages' replay guard): a reload or a second
+click issues nothing and leaves the password just shown valid.
 
 **Suspending** sets ``agencies.suspended_at`` (only the owner binding may UPDATE an agency):
 from then on its users cannot sign in and their sessions stop resolving (``app.auth``).
@@ -42,7 +49,14 @@ from app import audit, permissions, repository
 from app.accounts import AccountError, clean_display_name, is_unique_violation
 from app.auth import temp_passwords
 from app.auth.phone import InvalidPhoneError, mask_phone, normalize_phone
-from app.models import Agency, OwnerPayment, PlatformOwner, User, UserSession
+from app.models import (
+    Agency,
+    OwnerPayment,
+    PlatformOwner,
+    TemporaryPassword,
+    User,
+    UserSession,
+)
 from app.owner.payments import (
     CurrencyTotal,
     OwnerError,
@@ -50,7 +64,7 @@ from app.owner.payments import (
     last_by_agency,
     totals_by_agency,
 )
-from app.tenancy import bound_tenant, rebind_tenant, restore_binding
+from app.tenancy import bound_tenant, rebind_tenant, restore_binding, unbind_tenant
 
 # The same rule as the CLI's (app/cli.py: _SLUG_RE); tests/test_owner_agencies.py keeps them equal.
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -67,6 +81,11 @@ BAD_CURRENCY = "La devise doit être un code de trois lettres, par exemple MRU."
 SLUG_TAKEN = "Une agence utilise déjà cet identifiant."
 PHONE_TAKEN = "Un compte utilise déjà ce numéro de téléphone."
 TAKEN = "L'identifiant de l'agence ou le numéro du responsable est déjà utilisé."
+ALREADY_ISSUED = (
+    "Un mot de passe temporaire a déjà été émis pour ce responsable depuis l'affichage de cette "
+    "page. Le dernier mot de passe affiché reste valable ; rouvrez la page pour en émettre un "
+    "nouveau si nécessaire."
+)
 
 
 @dataclass(frozen=True)
@@ -291,25 +310,63 @@ class PendingManager:
     user_id: int
     display_name: str
     phone: str
+    # ``temp_passwords.latest_id`` when the page was drawn: the re-issue form carries it, and the
+    # POST issues a password only while it is still the latest (a reload or a double click is
+    # refused instead of retiring the password just shown).
+    latest_temp_id: int = 0
 
 
 def pending_managers(db: Session, agency_id: int) -> list[PendingManager]:
     """The agency's active managers without a password: who may get a new temporary password
-    from the owner's page."""
-    users = db.scalars(
-        select(User)
+    from the owner's page. Reads the id, name, phone and role of those users (owner binding)
+    and, for them only, the id of their latest temporary password (two statements; never a
+    password hash or a token)."""
+    rows = db.execute(
+        select(User.id, User.display_name, User.phone, User.role)
         .where(
             User.agency_id == agency_id,
             User.is_active.is_(true()),
             User.password_hash.is_(None),
+            User.role.in_(sorted(permissions.OWNER_MANAGED_PASSWORD_ROLES)),
         )
         .order_by(User.id)
-    )
+    ).all()
+    if not rows:
+        return []
+    latest = _latest_temp_ids(db, agency_id, [int(r.id) for r in rows])
     return [
-        PendingManager(u.id, u.display_name or "", u.phone)
-        for u in users
-        if permissions.has_owner_managed_password(u)
+        PendingManager(int(r.id), r.display_name or "", r.phone, latest.get(int(r.id), 0))
+        for r in rows
     ]
+
+
+def _latest_temp_ids(db: Session, agency_id: int, user_ids: list[int]) -> dict[int, int]:
+    """``temp_passwords.latest_id`` for several users of one agency, in one statement. The
+    temporary passwords have no owner policy: they are read through the tenant (the admin path,
+    like ``reissue_manager_password``), and the binding is put back at once, in the open
+    transaction too, so nothing after this reads as the agency."""
+    previous = bound_tenant(db)
+    rebind_tenant(db, agency_id)
+    try:
+        found = db.execute(
+            select(TemporaryPassword.user_id, func.max(TemporaryPassword.id))
+            .where(
+                TemporaryPassword.agency_id == agency_id,
+                TemporaryPassword.user_id.in_(user_ids),
+            )
+            .group_by(TemporaryPassword.user_id)
+        ).all()
+    finally:
+        if previous is None:
+            unbind_tenant(db)
+        else:
+            rebind_tenant(db, previous)
+    return {int(user_id): int(latest or 0) for user_id, latest in found}
+
+
+class OwnerReplay(OwnerError):
+    """The page that asked for a new temporary password is out of date (a reload, a double
+    click): nothing was issued."""
 
 
 def reissue_manager_password(
@@ -318,11 +375,14 @@ def reissue_manager_password(
     agency_id: int,
     user_id: int,
     *,
+    expected_temp_id: str,
     now: datetime,
     ip: str | None = None,
 ) -> CreatedAgency:
     """A new temporary password for a manager of ``agency_id`` who has no password yet. Commits;
-    :class:`OwnerNotFound` for any other account (an account in use is reset with the CLI)."""
+    :class:`OwnerNotFound` for any other account (an account in use is reset with the CLI);
+    :class:`OwnerReplay`, issuing nothing, when ``expected_temp_id`` (from the page) is no longer
+    the user's latest temporary password (``temp_passwords.latest_id``, the staff pages' guard)."""
     if db.scalar(select(Agency.id).where(Agency.id == agency_id)) is None:
         raise OwnerNotFound("Introuvable.")
     previous = bound_tenant(db)
@@ -338,6 +398,8 @@ def reissue_manager_password(
             or not permissions.has_owner_managed_password(user)
         ):
             raise OwnerNotFound("Introuvable.")
+        if expected_temp_id != str(temp_passwords.latest_id(db, user)):
+            raise OwnerReplay(ALREADY_ISSUED)
         plaintext = temp_passwords.issue_temporary_password(
             db,
             user,

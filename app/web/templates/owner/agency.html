@@ -42,6 +42,7 @@
       {{ m.display_name }} ({{ m.phone }})
       <form class="inline-form" method="post" action="/owner/agencies/{{ row.agency.id }}/managers/{{ m.user_id }}/temp-password">
         {% include "_csrf.html" %}
+        <input type="hidden" name="expected_temp_id" value="{{ m.latest_temp_id }}">
         <button class="btn" type="submit">{{ _("Nouveau mot de passe temporaire") }}</button>
       </form>
     </li>

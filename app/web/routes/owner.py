@@ -462,15 +462,27 @@ def owner_manager_temp_password(
     db: Db,
     clock: Annotated[Clock, Depends(get_clock)],
     ctx: Signed,
+    expected_temp_id: Annotated[str, Form(max_length=32)] = "",
 ) -> Response:
+    """Like the staff pages' re-issue: the form carries the id of the latest temporary password
+    it saw, so a reload or a double click shows the page again instead of issuing another one
+    (which would retire the password just shown)."""
     now = clock()
     _write_budget(db, request, ctx, now)
     try:
         issued = owner_agencies.reissue_manager_password(
-            db, ctx.owner, agency_id, user_id, now=now, ip=client_ip(request)
+            db,
+            ctx.owner,
+            agency_id,
+            user_id,
+            expected_temp_id=expected_temp_id,
+            now=now,
+            ip=client_ip(request),
         )
     except OwnerNotFound:
         raise HTTPException(status_code=404) from None
+    except owner_agencies.OwnerReplay as exc:
+        return _agency_page(db, ctx, agency_id, error=str(exc), status_code=409)
     return page(
         "owner/agency_created.html",
         headers=NO_STORE,

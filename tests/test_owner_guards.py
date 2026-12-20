@@ -11,11 +11,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, event, select
 
+from app.models import Agency
 from app.owner import agencies as owner_agencies
 from app.tenancy import bind_owner
-from tests.owner_support import OwnerEnv
+from tests.owner_support import OwnerEnv, owner_post
 from tests.web_support import WebDb, make_agency, owner_session
 
 OWNER_PACKAGE = Path(__file__).resolve().parent.parent / "app" / "owner"
@@ -111,3 +112,48 @@ def test_the_dashboard_sends_the_same_number_of_statements_for_2_or_8_agencies(
             assert c.get("/owner").status_code == 200
     assert len(few) == len(many), (few, many)
     assert len(few) <= 9, few  # session lookup, owner, agencies, staff, activity, 2 for payments
+
+
+def _selected(statement: str) -> str:
+    """The select list of one statement (between SELECT and its first FROM), lower-cased."""
+    lowered = " ".join(statement.lower().split())
+    return lowered.split(" from ", 1)[0].removeprefix("select")
+
+
+def test_the_pending_managers_read_names_and_phones_never_a_hash_or_token(
+    env: OwnerEnv,
+) -> None:
+    """The agency page lists its managers who never chose a password: the owner sees their name
+    and phone (docs/design/20-owner-dashboard-plan.md), never a password hash or a token
+    (review I1, L4). ``password_hash`` is named only in the WHERE (``IS NULL``)."""
+    with env.owner() as c:
+        created = owner_post(
+            c,
+            "/owner/agencies",
+            slug="agence-sans-mdp",
+            name="Agence Sans Mdp",
+            currency="MRU",
+            manager_name="Responsable Test",
+            manager_phone="+22212345691",
+        )
+    assert created.status_code == 200
+    with owner_session(env.db.owner_url) as s:
+        bind_owner(s, env.owner_id)
+        agency = s.scalar(select(Agency.id).where(Agency.slug == "agence-sans-mdp"))
+    assert agency is not None
+    with owner_session(env.db.app_url) as s:
+        bind_owner(s, env.owner_id)
+        engine = s.get_bind()
+        assert isinstance(engine, Engine)
+        with counting(engine) as seen:
+            pending = owner_agencies.pending_managers(s, agency)
+    assert len(pending) == 1 and pending[0].latest_temp_id >= 0
+    assert seen, "no statement"
+    for statement in seen:
+        selected = _selected(statement)
+        for column in ("password_hash", "token_hash", "csrf_token", "used_at", "expires_at"):
+            assert column not in selected, (column, statement)
+        lowered = statement.lower()
+        assert "token_hash" not in lowered and "csrf_token" not in lowered
+        assert "user_sessions" not in lowered
+    assert len([q for q in seen if q.lower().lstrip().startswith("select")]) <= 2

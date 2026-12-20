@@ -13,7 +13,7 @@ from app.cli import _SLUG_RE
 from app.models import Agency, TemporaryPassword, User
 from app.owner import agencies as owner_agencies
 from app.tenancy import bind_owner, rebind_tenant
-from tests.owner_support import OwnerEnv, owner_post
+from tests.owner_support import OwnerEnv, owner_post, owner_token
 from tests.web_support import (
     NEW_PASSWORD,
     PASSWORD_A,
@@ -26,6 +26,7 @@ from tests.web_support import (
 )
 
 SECRET = re.compile(r'<p class="secret"><code>([A-Za-z0-9]+)</code></p>')
+EXPECTED = re.compile(r'name="expected_temp_id" value="(\d+)"')
 NEW_PHONE = "+22212345690"
 
 
@@ -50,6 +51,12 @@ def agency_by_slug(env: OwnerEnv, slug: str) -> Agency | None:
     with owner_session(env.db.owner_url) as s:
         bind_owner(s, env.owner_id)
         return s.scalars(select(Agency).where(Agency.slug == slug)).one_or_none()
+
+
+def expected_temp_id(page: httpx.Response) -> str:
+    match = EXPECTED.search(page.text)
+    assert match, "no expected_temp_id on the page"
+    return match.group(1)
 
 
 def test_the_slug_rule_is_the_clis() -> None:
@@ -147,7 +154,9 @@ def test_a_lost_temporary_password_is_issued_again_for_a_manager_who_never_signe
         user_id = re.search(r"/managers/(\d+)/temp-password", page.text)
         assert user_id
         again = owner_post(
-            c, f"/owner/agencies/{agency.id}/managers/{user_id.group(1)}/temp-password"
+            c,
+            f"/owner/agencies/{agency.id}/managers/{user_id.group(1)}/temp-password",
+            expected_temp_id=expected_temp_id(page),
         )
         assert again.status_code == 200 and again.headers["cache-control"] == "no-store"
         second = SECRET.search(again.text)
@@ -165,6 +174,35 @@ def test_a_lost_temporary_password_is_issued_again_for_a_manager_who_never_signe
         assert wrong_agency.status_code == 404
     assert login(env.factory(), NEW_PHONE, first.group(1)).status_code == 401  # retired
     assert login(env.factory(), NEW_PHONE, second.group(1)).status_code == 303
+
+
+def test_two_identical_reissue_posts_issue_exactly_one_password(env: OwnerEnv) -> None:
+    """A reload or a double click of « Nouveau mot de passe temporaire » (review I1, L3): the
+    second POST carries the same page's id, finds a newer password and issues nothing."""
+    with env.owner() as c:
+        first = SECRET.search(create(env, c).text)
+        assert first
+        agency = agency_by_slug(env, "agence-gamma")
+        assert agency is not None
+        page = c.get(f"/owner/agencies/{agency.id}")
+        user_id = re.search(r"/managers/(\d+)/temp-password", page.text)
+        assert user_id
+        path = f"/owner/agencies/{agency.id}/managers/{user_id.group(1)}/temp-password"
+        data = {"csrf_token": owner_token(c), "expected_temp_id": expected_temp_id(page)}
+        one = c.post(path, data=data, follow_redirects=False)
+        two = c.post(path, data=data, follow_redirects=False)
+        assert one.status_code == 200
+        issued = SECRET.search(one.text)
+        assert issued
+        assert two.status_code == 409 and SECRET.search(two.text) is None
+        assert "a déjà été émis" in two.text
+        # A form without the id is refused the same way.
+        bare = c.post(path, data={"csrf_token": data["csrf_token"]}, follow_redirects=False)
+        assert bare.status_code == 409
+    with owner_session(env.db.owner_url) as s:
+        rebind_tenant(s, agency.id)
+        assert len(s.scalars(select(TemporaryPassword)).all()) == 2  # the creation's and one more
+    assert login(env.factory(), NEW_PHONE, issued.group(1)).status_code == 303  # still valid
 
 
 def test_a_suspended_agencys_users_are_refused_and_come_back_on_reactivation(

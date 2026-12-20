@@ -133,6 +133,7 @@ def test_the_pending_managers_read_names_and_phones_never_a_hash_or_token(
             slug="agence-sans-mdp",
             name="Agence Sans Mdp",
             currency="MRU",
+            direct_label="SANS MDP",
             manager_name="Responsable Test",
             manager_phone="+22212345691",
         )

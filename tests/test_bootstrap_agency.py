@@ -387,7 +387,9 @@ def test_the_app_role_cannot_bootstrap_and_nothing_is_left_behind(
     set_stdin(monkeypatch, PASSWORD + "\n")
     assert bootstrap(rls_db.app_url) == 1
     captured = capsys.readouterr()
-    assert "permission denied" in captured.err
+    # Since 0026 the app role holds INSERT on agencies, but the RESTRICTIVE owner_only_insert
+    # policy lets it through only under the platform owner's binding: still refused here.
+    assert "permission denied" in captured.err or "owner_only_insert" in captured.err
     assert "MIGRATION_DATABASE_URL" in captured.err
     assert PASSWORD not in captured.err + captured.out
     assert find_agency(rls_db.owner_url, "bruge-voyages") is None

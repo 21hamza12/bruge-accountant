@@ -24,6 +24,7 @@ AI advice). Real agency files go in `intake/` (git-ignored, local only).
 | [16-partner-accounts-plan.md](16-partner-accounts-plan.md) | Phase F: partner running accounts, half-month periods, manual lines, payments, statements, alerts (slices F1–F5) | Built |
 | [17-client-invoices-plan.md](17-client-invoices-plan.md) | Phase G: client accounts, payments, invoices and credit notes, unpaid list, client statement (slices G1–G5) | Started |
 | [18-reports-plan.md](18-reports-plan.md) | Phase H: the manager's reports, money owed by age, morning summary, weekly advice (slices H1–H4) | Started |
+| [19-design-phase-plan.md](19-design-phase-plan.md) | Phase I: the dark « Iris » look and the name LYAM (tokens, shell, print rule, name setting); slice I0 | Started |
 
 Still to come once the ticket samples arrive: how screenshots are read (plain code or AI), the
 reading test on the ~200 checked tickets, and the measured AI cost.

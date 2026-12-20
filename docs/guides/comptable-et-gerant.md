@@ -1,4 +1,4 @@
-# Guide de la comptable et du gérant – Bruge Accountant
+# Guide de la comptable et du gérant – LYAM
 
 Pour la comptable et le gérant de Bruge Voyages. Montants en MRU. Dans l'application, le gérant
 apparaît comme « Responsable ».
@@ -6,6 +6,13 @@ apparaît comme « Responsable ».
 Sur téléphone, le menu du bas est court. Pour le travail du soir et du matin (écarts, validations,
 journées), un ordinateur ou une tablette est plus confortable : tout le menu (« Écarts »,
 « À valider », « Journées », « Partenaires », « Équipe ») est sur le côté.
+
+**Nouvel aspect (décembre 2026).** L'application s'appelle désormais **LYAM** et passe en thème
+sombre. Rien ne change dans ce que vous faites : les mêmes pages, aux mêmes adresses, avec les mêmes
+boutons. Le menu reste à gauche (à droite en arabe) ; en haut de chaque page, une ligne rappelle où
+vous êtes (« LYAM › votre agence › la page »). Le tableau de bord commence par des raccourcis
+(« Discussion », « Bilan des ventes », « Écarts », « Journées »). Les factures, avoirs, relances et
+situations à imprimer restent **blancs, en noir sur blanc**, à l'écran comme sur papier.
 
 ## 1. Envoyer le rapport Amadeus (TJQ)
 

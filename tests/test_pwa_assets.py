@@ -212,7 +212,24 @@ FONT_HASHES = {
     "geist-mono-latin-500-normal.woff2": (
         "7lA063272U7jZ/sh9Qr+6srnAxSX7a284uveSh7Qhip3AOgjlUPWCSuZiV1sSLkj"
     ),
+    "inter-tight-latin-400-normal.woff2": (
+        "u/mN3pqUATvc6j4J6YlEHmmcErufxbSSXb1ybDqUvraImsN1ftptcgYSxUQgBPcc"
+    ),
+    "inter-tight-latin-500-normal.woff2": (
+        "Y2dE8dd458RWCZVzjdYQQq8TRRd5588YoQn05UiIqwuFKuOPpHFed3hUsrj6FwcB"
+    ),
+    "inter-tight-latin-600-normal.woff2": (
+        "+Y1ZFFlaLcVM6ukqKeboehGnABbWs7xALsVjn8ldSTeMcEHK+95dfnR6CgydETM/"
+    ),
 }
+
+
+def font_source(name: str) -> str:
+    """The jsDelivr URL recorded in VENDORED.md for one font file."""
+    if name.startswith("inter-tight"):
+        return f"https://cdn.jsdelivr.net/npm/@fontsource/inter-tight/files/{name}"
+    package = "geist-mono" if name.startswith("geist-mono") else "geist"
+    return f"https://cdn.jsdelivr.net/npm/@fontsource/{package}@5.3.0/files/{name}"
 
 
 @pytest.mark.parametrize(("name", "expected"), sorted(FONT_HASHES.items()))
@@ -229,16 +246,22 @@ def test_there_are_no_unrecorded_font_files() -> None:
 def test_vendored_md_records_every_font_source_and_hash() -> None:
     text = (WEB_DIR / "VENDORED.md").read_text(encoding="utf-8")
     for name, expected in FONT_HASHES.items():
-        package = "geist-mono" if name.startswith("geist-mono") else "geist"
         assert expected in text, name
-        assert f"https://cdn.jsdelivr.net/npm/@fontsource/{package}@5.3.0/files/{name}" in text
+        assert font_source(name) in text, name
 
 
-@pytest.mark.parametrize("name", ["OFL-geist.txt", "OFL-geist-mono.txt"])
-def test_the_ofl_licence_text_ships_with_the_fonts(name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "authors"),
+    [
+        ("OFL-geist.txt", "Geist Project Authors"),
+        ("OFL-geist-mono.txt", "Geist Project Authors"),
+        ("OFL-inter-tight.txt", "Inter Project Authors"),
+    ],
+)
+def test_the_ofl_licence_text_ships_with_the_fonts(name: str, authors: str) -> None:
     text = (FONTS / name).read_text(encoding="utf-8")
     assert "SIL OPEN FONT LICENSE Version 1.1" in text
-    assert "Geist Project Authors" in text
+    assert authors in text
 
 
 def test_the_stylesheet_declares_every_font_and_nothing_external() -> None:

@@ -69,7 +69,9 @@ def test_the_contrast_helper_knows_the_extremes() -> None:
     assert contrast("#ffffff", "#ffffff") == pytest.approx(1.0)
 
 
-@pytest.mark.parametrize("surface", ["surface", "bg", "subtle", "hover", "border-soft"])
+@pytest.mark.parametrize(
+    "surface", ["surface", "bg", "subtle", "hover", "border-soft", "raised", "field", "accent-soft"]
+)
 @pytest.mark.parametrize("name", ["text-3", "text-4"])
 def test_the_grey_text_tokens_reach_4_5_to_1_on_every_surface_they_sit_on(
     name: str, surface: str
@@ -78,7 +80,9 @@ def test_the_grey_text_tokens_reach_4_5_to_1_on_every_surface_they_sit_on(
 
 
 def test_the_darker_text_colour_is_used_on_the_accent_tint_of_a_targeted_booking() -> None:
-    assert contrast(token("text-3"), token("accent-soft")) < 4.5  # why the override exists
+    # On the light theme the grey fell under 4.5:1 on the accent tint, hence the override. The dark
+    # theme's grey passes on it too; the override stays, and the colour it picks passes as well.
+    assert contrast(token("text-3"), token("accent-soft")) >= 4.5
     assert contrast(token("text-2"), token("accent-soft")) >= 4.5
     assert re.search(
         r"\.booking:target summary :is\(\.b-more, \.b-tickets, \.b-airlines\)"

@@ -1,4 +1,29 @@
-/* Self-hosted Geist and Geist Mono (SIL OFL 1.1), latin subset. See app/web/VENDORED.md. */
+/* Self-hosted Inter Tight, Geist and Geist Mono (SIL OFL 1.1), latin subset. See app/web/VENDORED.md.
+   Inter Tight is the interface face (phase I); Geist stays the face of printed documents. */
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/static/fonts/inter-tight-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/static/fonts/inter-tight-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Inter Tight";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/static/fonts/inter-tight-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 @font-face {
   font-family: "Geist";
   font-style: normal;
@@ -41,38 +66,50 @@
 }
 
 
-/* Design tokens. Logical properties only (inline/block, start/end) so every layout mirrors under
-   dir="rtl". No inline styles anywhere: the CSP is style-src 'self'. */
+/* Design tokens: the dark « Iris » look of LYAM (phase I, docs/design/19-design-phase-plan.md).
+   Logical properties only (inline/block, start/end) so every layout mirrors under dir="rtl". No
+   inline styles anywhere: the CSP is style-src 'self'. Every colour is a solid hex so its contrast
+   can be computed (tests/test_design_system.py). Printed documents keep the light « paper »
+   tokens: see "Printable documents" at the end. */
 :root {
-  color-scheme: light;
-  --bg: #f6f6f8;
-  --surface: #ffffff;
-  --border: #ececef;
-  --border-soft: #f0f0f3;
-  --hover: #f3f3f6;
-  --subtle: #fafafb;
-  --text: #17171c;
-  --text-2: #4a4a55;
-  --text-3: #6b6b76;
-  --text-4: #6b6b76; /* same as --text-3: 4.5:1 on white and on every tinted surface but the accent tint */
-  --text-5: #b4b4bd; /* decoration only (dashed borders): never text */
-  --border-input: #8a8a95; /* 3:1 against white and --subtle: the edge of a form control (WCAG 1.4.11) */
-  --accent: #5b4ce0;
-  --accent-soft: #e4e0fb;
+  color-scheme: dark;
+  --bg: #0e0e0e;
+  --surface: #161616;
+  --raised: #1c1c1f; /* a card inside a card, the table head, the hover of a raised row */
+  --field: #111113; /* the inside of a form control */
+  --border: #2c2c30; /* hairline: white at about 12% on the surface */
+  --border-soft: #232326; /* hairline: white at about 8% */
+  --hover: #232327;
+  --subtle: #1a1a1d;
+  --text: #ededf0;
+  --text-2: #c2c2cb;
+  --text-3: #9d9da9;
+  --text-4: #9d9da9; /* same as --text-3: 4.5:1 on every dark surface, the accent tint included */
+  --text-5: #4a4a52; /* decoration only (dashed borders): never text */
+  --border-input: #74747f; /* 3:1 against every dark surface: the edge of a form control (WCAG 1.4.11) */
+  --accent: #8f9bff; /* the accent as text, focus ring and chart: 4.5:1 on every dark surface */
+  --accent-1: #2c66f5; /* the gradient's blue: white text reaches 4.5:1 on it */
+  --accent-2: #5a4cf5; /* the gradient's violet */
+  --gradient: linear-gradient(135deg, var(--accent-1), var(--accent-2));
+  --accent-soft: #1f2346;
   --accent-ink: #ffffff;
-  --amber: #a15c07;
-  --amber-soft: #fdf1de;
-  --green: #1e7a4c;
-  --green-soft: #e2f3ea;
-  --red: #9b1c1c;
-  --red-soft: #fce9e9;
+  --amber: #f0b357;
+  --amber-soft: #2b2112;
+  --green: #5fd394;
+  --green-soft: #11291c;
+  --red: #ff8f8f;
+  --red-soft: #321717;
+  --red-edge: #b04848; /* the border of a danger button: 3:1 against the surface */
+  --ink-on-light: #17171c; /* text on the light skip link */
+  --shadow: 0 1px 0 #ffffff0a inset, 0 12px 32px -16px #000000cc;
   --radius: 14px;
   --radius-md: 10px;
   --radius-sm: 8px;
   --tap: 2.75rem; /* 44px: the smallest touch target */
-  --font: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font: "Inter Tight", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif; /* the face, in one line */
   --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  --sidebar: 16rem;
+  --tracking-tight: -0.02em;
+  --sidebar: 15rem;
   /* Chevron turns (degrees). The chevron is a corner of two borders, so a turn that points it
      forward in left-to-right text points it backward in right-to-left text: they are swapped
      under dir="rtl" below, which is what mirrors every arrow in the interface. */
@@ -95,6 +132,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  scrollbar-color: var(--border-input) var(--bg); /* dark scrollbars: the default light ones glare on the dark page */
   scroll-padding-block-end: 5rem; /* the fixed bottom bar never hides the element in focus */
 }
 
@@ -106,6 +144,13 @@ body {
   font-size: 0.875rem;
   line-height: 1.5;
   text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  letter-spacing: var(--tracking-tight);
 }
 
 h1,
@@ -130,7 +175,7 @@ a {
 }
 
 a:hover {
-  color: #3b3b45;
+  color: var(--accent);
 }
 
 code,
@@ -167,13 +212,13 @@ svg {
   z-index: 50;
   padding: 0.75rem 1rem;
   background: var(--text);
-  color: #fff;
+  color: var(--ink-on-light);
   border-radius: var(--radius-md);
 }
 
 .skip-link:focus {
   inset-block-start: 0.5rem;
-  color: #fff;
+  color: var(--ink-on-light);
 }
 
 .num {
@@ -210,6 +255,8 @@ svg {
   min-block-size: 100vh;
 }
 
+/* The slim rail: icon and visible label on every link, so each keeps its name for a screen reader
+   and its 44px target. */
 .sidebar {
   position: sticky;
   inset-block-start: 0;
@@ -220,9 +267,9 @@ svg {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
-  padding: 1.25rem 0.875rem;
-  background: var(--surface);
-  border-inline-end: 1px solid var(--border);
+  padding: 1rem 0.625rem;
+  background: var(--bg);
+  border-inline-end: 1px solid var(--border-soft);
 }
 
 .content-col {
@@ -236,8 +283,11 @@ svg {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.25rem 0.5rem;
+  padding: 0.5rem;
   min-inline-size: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
 }
 
 .brand-mark {
@@ -248,10 +298,13 @@ svg {
   inline-size: 1.875rem;
   block-size: 1.875rem;
   border-radius: 9px;
-  background: var(--accent);
+  background: var(--accent-1);
+  background-image: var(--gradient);
   color: var(--accent-ink);
   font-weight: 600;
   font-size: 0.875rem;
+  letter-spacing: 0;
+  box-shadow: 0 0 0 1px #ffffff1f inset, 0 6px 18px -6px var(--accent-2);
 }
 
 .brand-text {
@@ -263,6 +316,7 @@ svg {
 
 .brand-name {
   font-weight: 600;
+  letter-spacing: var(--tracking-tight);
   overflow-wrap: anywhere;
 }
 
@@ -278,14 +332,16 @@ svg {
 }
 
 .nav-link {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.625rem;
   min-block-size: var(--tap);
-  padding-inline: 0.625rem;
+  padding-inline: 0.75rem 0.625rem;
   border-radius: 9px;
-  color: var(--text-2);
+  color: var(--text-3);
+  font-size: 0.8125rem;
   text-decoration: none;
 }
 
@@ -295,9 +351,25 @@ svg {
 }
 
 .nav-link[aria-current="page"] {
-  background: var(--hover);
+  background: var(--accent-soft);
   color: var(--text);
   font-weight: 500;
+}
+
+/* The active item's gradient tick, on the start side (mirrored under dir="rtl"). */
+.nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 0.625rem;
+  inline-size: 3px;
+  border-radius: 3px;
+  background: var(--accent-1);
+  background-image: var(--gradient);
+}
+
+.nav-link[aria-current="page"] .icon {
+  color: var(--accent);
 }
 
 .nav-label {
@@ -374,7 +446,7 @@ svg {
   flex-direction: column;
   gap: 2px;
   padding-block-start: 0.75rem;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--border-soft);
 }
 
 .user-block {
@@ -392,8 +464,9 @@ svg {
   inline-size: 1.875rem;
   block-size: 1.875rem;
   border-radius: 50%;
-  background: var(--text);
-  color: #fff;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  color: var(--text);
   font-size: 0.75rem;
   font-weight: 500;
 }
@@ -417,10 +490,10 @@ svg {
 }
 
 .topbar {
-  background: var(--surface);
-  border-block-end: 1px solid var(--border);
+  background: var(--bg);
+  border-block-end: 1px solid var(--border-soft);
   min-block-size: 4rem;
-  padding-block: 0.5rem;
+  padding-block: 0.625rem;
   padding-inline: 1.75rem;
   display: flex;
   flex-wrap: wrap;
@@ -440,9 +513,55 @@ svg {
   display: none;
 }
 
-.page-title {
-  font-size: 1rem;
+.topbar-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-inline-size: 0;
+}
+
+/* Breadcrumbs: LYAM › agency › page. The separator is a drawn chevron, mirrored under dir="rtl". */
+.crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.75rem;
+  color: var(--text-3);
+}
+
+.crumbs li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.crumbs li + li::before {
+  content: "";
+  flex: none;
+  inline-size: 0.3125rem;
+  block-size: 0.3125rem;
+  border-inline-end: 1.5px solid var(--text-5);
+  border-block-end: 1.5px solid var(--text-5);
+  transform: rotate(var(--chevron-forward));
+}
+
+.product-name {
   font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-2);
+}
+
+.page-title {
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: var(--tracking-tight);
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
@@ -461,7 +580,7 @@ svg {
   padding-inline: 0.75rem;
   border: 1px solid var(--border-input);
   border-radius: var(--radius-md);
-  background: var(--subtle);
+  background: var(--field);
   color: var(--text-4);
 }
 
@@ -501,13 +620,14 @@ svg {
   inset-block-end: 0;
   z-index: 20;
   justify-content: space-around;
-  background: var(--surface);
+  background: var(--bg);
   border-block-start: 1px solid var(--border);
   padding-block: 0.375rem calc(0.375rem + env(safe-area-inset-bottom, 0px));
   padding-inline: 0.25rem; /* five tabs fit a 320px screen */
 }
 
 .tab {
+  position: relative;
   display: flex;
   flex: 1;
   min-inline-size: 0;
@@ -519,6 +639,7 @@ svg {
   justify-content: center;
   gap: 2px;
   min-block-size: 3rem;
+  border-radius: var(--radius-sm);
   color: var(--text-4);
   text-decoration: none;
   font-size: 0.6875rem;
@@ -536,6 +657,18 @@ svg {
 .tab[aria-current="page"] {
   color: var(--accent);
   font-weight: 600;
+}
+
+/* The active tab's gradient bar along the top edge of the bottom bar. */
+.tab[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: -0.375rem;
+  inset-inline: 30%;
+  block-size: 2px;
+  border-radius: 2px;
+  background: var(--accent-1);
+  background-image: var(--gradient);
 }
 
 .tab-badge {
@@ -600,6 +733,7 @@ svg {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow);
   padding: 1.25rem;
   display: flex;
   flex-direction: column;
@@ -628,8 +762,21 @@ svg {
 }
 
 .card-title {
-  font-size: 0.875rem;
-  font-weight: 500;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: var(--tracking-tight);
+}
+
+/* Key cards (the figures of the day, the staff's day, the signed-out card): a gradient hairline
+   drawn by a border-box background under a padding-box surface. */
+.kpi,
+.todo,
+.bare-card,
+.quick-card {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    linear-gradient(135deg, var(--accent-1), var(--border) 45%, var(--border) 70%, var(--accent-2)) border-box;
 }
 
 .card-link {
@@ -642,7 +789,7 @@ svg {
 }
 
 .card-link:hover {
-  color: var(--text);
+  color: var(--accent);
   text-decoration: underline;
 }
 
@@ -676,7 +823,7 @@ svg {
   padding-inline: 1rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: var(--raised);
   color: var(--text);
   font: inherit;
   font-size: 0.8125rem;
@@ -692,20 +839,24 @@ svg {
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-1);
+  background-image: var(--gradient);
+  border-color: transparent;
   color: var(--accent-ink);
+  box-shadow: 0 0 0 1px #ffffff1f inset, 0 8px 24px -12px var(--accent-2);
 }
 
+/* The two stops swap: white text keeps 4.5:1 on both. */
 .btn-primary:hover {
-  background: #4c3ed0;
-  border-color: #4c3ed0;
+  background: var(--accent-2);
+  background-image: linear-gradient(135deg, var(--accent-2), var(--accent-1));
+  border-color: transparent;
   color: var(--accent-ink);
 }
 
 .btn-danger {
   color: var(--red);
-  border-color: #efc9c9;
+  border-color: var(--red-edge);
 }
 
 .btn-danger:hover {
@@ -779,7 +930,7 @@ svg {
   border-radius: var(--radius-md);
   padding: 0.75rem 1rem;
   background: var(--accent-soft);
-  color: #2d2480;
+  color: var(--text);
 }
 
 .error-box {
@@ -894,10 +1045,29 @@ select {
   padding-inline: 0.75rem;
   border: 1px solid var(--border-input);
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: var(--field);
   color: var(--text);
   font: inherit;
   font-size: 0.875rem;
+}
+
+/* A plain multi-line box (the pasted Amadeus text, a note): the same surface and edge as the
+   one-line controls, so no box falls back to the browser's own grey. */
+textarea {
+  inline-size: 100%;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: var(--accent);
 }
 
 ::placeholder {
@@ -953,19 +1123,35 @@ select:focus-visible {
 }
 
 .table th {
-  padding: 0.625rem 0.5rem;
+  padding: 0.625rem 0.625rem;
   text-align: start;
   font-size: 0.75rem;
   font-weight: 500;
+  letter-spacing: 0.01em;
   color: var(--text-4);
   border-block-end: 1px solid var(--border);
   white-space: nowrap;
 }
 
+.table thead th {
+  background: var(--raised);
+}
+
 .table td {
-  padding: 0.75rem 0.5rem;
+  padding: 0.75rem 0.625rem;
   border-block-end: 1px solid var(--border-soft);
   vertical-align: middle;
+}
+
+/* A row's hairlines and its hover: the body's header cells (th scope="row") follow the row. */
+.table tbody th {
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  border-block-end-color: var(--border-soft);
+}
+
+.table tbody tr:hover > :is(td, th) {
+  background: var(--subtle);
 }
 
 .table tbody tr:last-child td {
@@ -978,6 +1164,7 @@ select:focus-visible {
 
 .table .col-end {
   text-align: end;
+  font-variant-numeric: tabular-nums;
 }
 
 .table a {
@@ -1033,12 +1220,14 @@ select:focus-visible {
 }
 
 .progress::-webkit-progress-value {
-  background: var(--accent);
+  background: var(--accent-1);
+  background-image: var(--gradient);
   border-radius: 999px;
 }
 
 .progress::-moz-progress-bar {
-  background: var(--accent);
+  background: var(--accent-1);
+  background-image: var(--gradient);
   border-radius: 999px;
 }
 
@@ -1070,7 +1259,8 @@ select:focus-visible {
   block-size: 1.875rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  color: var(--text-2);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .kpi-icon .icon {
@@ -1169,7 +1359,7 @@ select:focus-visible {
 }
 
 .bar {
-  fill: #8f84ea; /* 3:1 against white (WCAG 1.4.11); the costliest bar is the full accent */
+  fill: #5a6bd8; /* 3:1 against the dark surface (WCAG 1.4.11); the costliest bar is the full accent */
 }
 
 .bar-top {
@@ -1644,21 +1834,130 @@ select:focus-visible {
   color: var(--text-3);
 }
 
+/* ---------- quick actions on the home pages ---------- */
+
+.quick-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 0.75rem;
+}
+
+.quick-actions > p {
+  display: flex;
+}
+
+.quick-card {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-block-size: 3.5rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.quick-card:hover {
+  color: var(--text);
+  text-decoration: none;
+  background:
+    linear-gradient(var(--raised), var(--raised)) padding-box,
+    var(--gradient) border-box;
+}
+
+.quick-card .icon {
+  box-sizing: content-box;
+  padding: 0.4375rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Its chevron, at the end, mirrored under dir="rtl". */
+.quick-card::after {
+  content: "";
+  flex: none;
+  margin-inline-start: auto;
+  inline-size: 0.4375rem;
+  block-size: 0.4375rem;
+  border-inline-end: 1.5px solid var(--text-3);
+  border-block-end: 1.5px solid var(--text-3);
+  transform: rotate(var(--chevron-forward));
+}
+
 /* ---------- signed-out pages: login, errors, offline ---------- */
 
 .bare {
+  position: relative;
   min-block-size: 100vh;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 0;
   padding: 1.5rem 1rem;
+  overflow: hidden;
 }
 
 .bare-card {
+  position: relative;
+  z-index: 1;
   inline-size: 100%;
   max-inline-size: 26rem;
   padding: 1.75rem;
   gap: 1.25rem;
+  box-shadow: 0 24px 64px -24px #000000e6;
+}
+
+/* The glass orb: decoration only (aria-hidden), pure CSS gradients, no image. It turns slowly,
+   and stands still when the user asks for reduced motion. */
+.orb {
+  position: relative;
+  flex: none;
+  inline-size: 9rem;
+  block-size: 9rem;
+  margin-block-end: -2.5rem;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px #ffffff1f inset,
+    0 30px 80px -10px #5a4cf599;
+}
+
+.orb::before,
+.orb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+
+.orb::before {
+  background: conic-gradient(from 210deg, #2c66f5, #5a4cf5, #9b7bff, #1b1f3a, #2c66f5);
+  animation: orb-turn 24s linear infinite;
+}
+
+/* The glass: a fixed highlight and a soft inner shade over the turning colours. */
+.orb::after {
+  background:
+    radial-gradient(circle at 32% 26%, #ffffffd9 0, #ffffff40 10%, #ffffff00 30%),
+    radial-gradient(circle at 50% 50%, #ffffff00 55%, #0e0e0e80 100%);
+}
+
+@keyframes orb-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb::before {
+    animation: none;
+  }
 }
 
 .bare-card.wide {
@@ -1876,7 +2175,7 @@ details.field summary {
 .chat-user {
   align-self: flex-end;
   background: var(--accent-soft);
-  color: #2d2480;
+  color: var(--text);
 }
 
 .chat-app {
@@ -1925,10 +2224,24 @@ details.field summary {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-input);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--field);
   color: var(--text);
   font: inherit;
   resize: vertical;
+}
+
+/* The composer's gradient hairline: both stops keep 3:1 against the field and the surface. */
+.chat-form textarea:not(:focus-visible) {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--field), var(--field)) padding-box,
+    var(--gradient) border-box;
+}
+
+.chat-form textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: var(--accent);
 }
 
 /* G5: the text of a prepared reminder, read only, to copy into a message. */
@@ -1938,7 +2251,7 @@ details.field summary {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-input);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--field);
   color: var(--text);
   font: inherit;
   font-size: 0.875rem;
@@ -1961,7 +2274,7 @@ details.field summary {
   padding: 0.75rem;
   border: 1px solid var(--border-input);
   border-radius: var(--radius-sm);
-  background: var(--surface);
+  background: var(--field);
 }
 
 .shot-zone.is-dragover {
@@ -1975,9 +2288,41 @@ details.field summary {
 
 /* --- Printable documents (G3): an invoice or a credit note on A4, printed or saved as PDF from
    the browser. No script, nothing inline. Arabic names: each name sets its own direction
-   (dir="auto" in the page), and the fonts fall back to the system's Arabic ones. --- */
+   (dir="auto" in the page), and the fonts fall back to the system's Arabic ones.
+   Paper stays white with dark text, on screen and printed, whatever the app's theme: the page body
+   (and, in print, every page) takes back the light tokens below. --- */
+html:has(> .doc-body) {
+  color-scheme: light;
+  background: #ffffff;
+}
+
 .doc-body {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --raised: #ffffff;
+  --field: #ffffff;
+  --border: #ececef;
+  --border-soft: #f0f0f3;
+  --hover: #f3f3f6;
+  --subtle: #fafafb;
+  --text: #17171c;
+  --text-2: #4a4a55;
+  --text-3: #6b6b76;
+  --text-4: #6b6b76;
+  --accent: #5b4ce0;
+  --text-5: #b4b4bd;
+  --border-input: #8a8a95;
+  --accent-soft: #e4e0fb;
+  --amber: #a15c07;
+  --amber-soft: #fdf1de;
+  --green: #1e7a4c;
+  --green-soft: #e2f3ea;
+  --red: #9b1c1c;
+  --red-soft: #fce9e9;
+  --red-edge: #efc9c9;
   background: var(--surface);
+  color: var(--text);
 }
 
 .doc {
@@ -2149,7 +2494,36 @@ details.field summary {
 }
 
 @media print {
-  .no-print {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --raised: #ffffff;
+    --field: #ffffff;
+    --border: #ececef;
+    --border-soft: #f0f0f3;
+    --hover: #f3f3f6;
+    --subtle: #fafafb;
+    --text: #17171c;
+    --text-2: #4a4a55;
+    --text-3: #6b6b76;
+    --text-4: #6b6b76;
+    --accent: #5b4ce0;
+    --text-5: #b4b4bd;
+    --border-input: #8a8a95;
+    --accent-soft: #e4e0fb;
+    --amber: #a15c07;
+    --amber-soft: #fdf1de;
+    --green: #1e7a4c;
+    --green-soft: #e2f3ea;
+    --red: #9b1c1c;
+    --red-soft: #fce9e9;
+    --red-edge: #efc9c9;
+    --shadow: none;
+  }
+
+  .no-print,
+  .orb {
     display: none;
   }
 

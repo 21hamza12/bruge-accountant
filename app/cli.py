@@ -41,6 +41,7 @@ from app.auth.passwords import hash_password, password_policy_error
 from app.auth.phone import InvalidPhoneError, mask_phone, normalize_phone
 from app.auth.ratelimit import purge_expired_windows
 from app.auth.temp_passwords import TEMP_PASSWORD_TTL
+from app.branding import PRODUCT_NAME
 from app.clock import utc_now
 from app.db import Base, default_database_url, make_engine, make_session_factory
 from app.demo import (
@@ -122,7 +123,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    parser = _Parser(prog="python -m app", description="Bruge Accountant")
+    parser = _Parser(prog="python -m app", description=PRODUCT_NAME)
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init-db", parents=[db_option], help="create or upgrade the database schema")

@@ -228,3 +228,24 @@ def test_an_open_day_has_no_button_and_is_refused(world: FlagWeb) -> None:
         refused = c.get(f"/sales/{sale_id}/cancel-after-close")
     assert refused.status_code == 409
     assert "utilisez « Annuler la vente »" in html.unescape(refused.text)
+
+
+def test_the_banner_is_only_for_a_sale_this_action_cancelled(world: FlagWeb) -> None:
+    sale_id = sale_of(world, OWN[0])
+    other = sale_of(world, OWN[1])
+    with world.manager() as c:
+        assert confirm(c, sale_id).status_code == 303
+        reopen = post(c, f"/days/{DAY}/reopen", f"/days/{DAY}", reason="Vérification du prix")
+        assert reopen.status_code == 303
+        page = c.get(f"/sales/{other}/void")
+        version = re.search(r'name="version_no" value="(\d+)"', page.text)
+        assert version is not None
+        voided = post(
+            c, f"/sales/{other}/void", f"/sales/{other}", reason=REASON,
+            version_no=version.group(1),
+        )  # fmt: skip
+        assert voided.status_code == 303
+        guided = c.get(f"/sales/{sale_id}?fait=annulee-apres-cloture")
+        normal = c.get(f"/sales/{other}?fait=annulee-apres-cloture")
+    assert "Vente annulée après la clôture." in guided.text
+    assert normal.status_code == 200 and "Vente annulée après la clôture." not in normal.text

@@ -276,8 +276,8 @@ def gate_status(
 ) -> GateStatus:
     """Read-only preview of the close gate (nothing is run or written). ``partner_tickets`` are
     those the caller's ``flags.day_summary`` found; ``check_stale`` also asks whether the flags
-    still match the sales and the report, which compares everything once more: only for the
-    confirmation page, not for every view of the day."""
+    still match the sales and the report, which compares everything once more (a fixed number of
+    statements): the confirmation page and the day page of whoever may close, never for staff."""
     if report_day.agency_id != actor.agency_id:
         raise days.DayError(days.NOT_FOUND)
     if flags.latest_upload_for_day(db, actor.agency_id, report_day.day) is None:

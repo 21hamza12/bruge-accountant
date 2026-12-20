@@ -39,9 +39,10 @@
     <button class="btn btn-primary" type="submit">{{ _("J'ai vu la liste") }}</button>
   </form>
   {% endif %}
+  {% elif gate.stale %}
+  <p>{{ _("La comparaison doit être relancée : des ventes ou le rapport ont changé depuis. Relancez-la pour voir ce qui reste à régler (la clôture la relance aussi).") }}</p>
   {% else %}
   <p>{{ _("Tout est réglé : la journée peut être clôturée.") }}</p>
-  {% if gate.stale %}<p class="muted">{{ _("La comparaison sera relancée à la clôture : des ventes ou le rapport ont changé depuis.") }}</p>{% endif %}
   {% endif %}
 </section>
 {% endif %}
@@ -53,6 +54,7 @@
   <dl class="kv">
     {% if comparison.matched is not none %}<dt>{{ _("Billets identiques") }}</dt><dd class="num">{{ comparison.matched }}</dd>{% endif %}
     <dt>{{ _("Écarts bloquants") }}</dt><dd class="num">{{ comparison.blocking }}</dd>
+    {% if comparison.resolved %}<dt>{{ _("Écarts réglés") }}</dt><dd class="num">{{ comparison.resolved }}</dd>{% endif %}
     <dt>{{ _("Billets annulés") }}</dt><dd class="num">{{ comparison.cancelled }}</dd>
     {% if comparison.moves is not none %}<dt>{{ _("Billets déplacés") }}</dt><dd class="num">{{ comparison.moves }}</dd>{% endif %}
     <dt>{{ _("Billets partenaires absents du rapport") }}</dt><dd class="num">{{ comparison.partner_not_in_report }}</dd>

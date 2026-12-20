@@ -84,3 +84,45 @@ def test_a_report_that_was_not_compared_says_so(
         page = c.get(URL)
     assert "Pas encore comparée." in page.text
     assert "/flags/run?date=2026-10-20" in page.text
+
+
+# --- « Avant de clôturer » after a sale changed (the close re-runs the comparison) --------------
+
+
+def _rename_first_sale(world: FlagWeb) -> None:
+    from app import sales
+    from app.models import User
+    from app.tenancy import rebind_tenant
+    from tests.flag_support import D20, NOW
+    from tests.web_support import owner_session
+
+    with owner_session(world.db.owner_url) as s:
+        rebind_tenant(s, world.seeded.agency_a)
+        manager = s.get(User, world.seeded.manager_a)
+        assert manager is not None
+        view = sales.sales_for_day_for(s, manager, D20)[0]
+        t = view.tickets[0]
+        ticket = sales.TicketInput(
+            doc_number=t.doc_number, airline=t.airline, total_doc=t.total_doc,
+            pax_name="SYNTH/RENAMED", pax_type=t.pax_type, rloc=t.rloc, trnc=t.trnc,
+        )  # fmt: skip
+        edited = sales.SaleInput(
+            tickets=[ticket], ag_kind="direct", pb=view.pb, clt=view.clt,
+            payment_method=view.payment_method, staff_sign=view.staff_sign,
+        )  # fmt: skip
+        sales.edit_sale(s, manager, view.id, edited, "Nom corrigé", now=NOW)
+        s.commit()
+
+
+def test_a_sale_changed_since_the_comparison_is_not_all_settled(world: FlagWeb) -> None:
+    world.sell_report()
+    with world.manager() as c:
+        assert world.upload(c).status_code == 303
+        clear = c.get(URL).text
+        assert "Tout est réglé : la journée peut être clôturée." in clear
+        assert "La comparaison doit être relancée" not in clear
+        _rename_first_sale(world)
+        stale = c.get(URL).text
+    gate = stale.split('id="gate-title"', 1)[1].split("</section>", 1)[0]
+    assert "Tout est réglé" not in gate
+    assert "La comparaison doit être relancée" in gate

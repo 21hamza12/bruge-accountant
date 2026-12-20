@@ -669,8 +669,9 @@ def _owner(link: SaleClient | None, linked: Any, former: Any, suggested: Any) ->
     return None, False, None
 
 
-def _ever_on_credit() -> Any:
-    """The sale had a direct version on « Crédit »."""
+def ever_on_credit() -> Any:
+    """The sale had a direct version on « Crédit » (a credit sale); without one it is a counter
+    sale. A correlated EXISTS on ``Sale``."""
     return (
         select(SaleVersion.id)
         .where(
@@ -847,7 +848,7 @@ def _load(db: Session, agency_id: int, members: Any | None) -> _Loaded:
         # payment method (decision 31): the tickets are JSON, so this only narrows the rows
         # read; ``_is_to_correct`` decides on each one.
         cancelled = func.upper(cast(_Current.tickets, String)).contains(TRNC_CANX)
-        wanted = or_(_ever_on_credit(), Sale.id.in_(refunded), cancelled)
+        wanted = or_(ever_on_credit(), Sale.id.in_(refunded), cancelled)
     else:
         wanted = or_(
             and_(SaleClient.status == LINK_LINKED, SaleClient.client_id.in_(members)),

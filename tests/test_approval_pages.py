@@ -306,6 +306,24 @@ def test_a_cost_answer_waits_and_the_accountant_validates_it(world: FlagWeb) -> 
     assert {"flag_answered", "flag_validated"} <= set(audit_types(world))
 
 
+def test_the_validation_queue_reads_as_labelled_cards_on_a_phone(world: FlagWeb) -> None:
+    setup_diff(world, OWN[0])
+    flag = flag_of(world, OWN[0])
+    with world.staff() as c:
+        post(
+            c, f"/flags/{flag.id}/answer", f"/flags?date={DAY}",
+            choice="mine_right", reason="Tarif négocié avec la compagnie",
+        )  # fmt: skip
+    with accountant(world) as a:
+        queue = html.unescape(a.get("/flags/validate").text)
+    table = queue.split('id="answers-title"', 1)[1].split("</table>", 1)[0]
+    assert '<table class="table table-stack">' in table
+    heads = re.findall(r'<th scope="col">([^<]*)</th>', table)
+    body = table.split("<tbody>", 1)[1]
+    assert re.findall(r'<td[^>]*\bdata-label="([^"]*)"', body) == heads
+    assert '<td class="cell-actions" data-label="Décision">' in body
+
+
 def test_amadeus_right_on_a_name_changes_the_sale_and_clears_the_flag(world: FlagWeb) -> None:
     world.link_staff("0004SV")
     world.sell_report()

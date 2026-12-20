@@ -134,7 +134,7 @@ def _list_page(
         **shell_context(db, auth, ACTIVE_CLIENTS),
         found=clients.list_clients(db, auth.user, query, number),
         query=query,
-        unattached=clients.unattached_count(db, auth.user),
+        unattached=clients.unattached_split(db, auth.user),
         waiting=waiting,
         form=form or {"name": "", "phone": ""},
         request_key=partner_book.new_request_key(),

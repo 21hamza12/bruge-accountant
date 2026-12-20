@@ -77,6 +77,7 @@ from app.models import (
     FLAG_MOVED,
     FLAG_NOT_IN_AMADEUS,
     FLAG_OPEN,
+    FLAG_RESOLVED,
     FLAG_STATUSES,
     AmadeusLine,
     ComparisonFlag,
@@ -676,7 +677,10 @@ def run_for_upload(db: Session, agency_id: int, upload: Upload) -> ComparisonRun
 @dataclass(frozen=True)
 class Counts:
     """The numbers a viewer may see. Manager and accountant get the run's (``matched`` and
-    ``moves`` included); staff get only the size of what they can see (those two are None)."""
+    ``moves`` included); staff get only the size of what they can see (those two are None).
+    ``blocking`` is what still blocks now (open or answered), read from the live flags, never the
+    run's stored count; ``resolved`` the blocking flags settled since (validated, « Pas une
+    vente » approved...)."""
 
     matched: int | None
     flags: int
@@ -684,6 +688,7 @@ class Counts:
     cancelled: int
     moves: int | None
     partner_not_in_report: int
+    resolved: int = 0
 
 
 @dataclass(frozen=True)
@@ -711,17 +716,19 @@ def _counts(
 ) -> Counts | None:
     if run is None:
         return None
+    blocking = sum(1 for f in visible if f.blocking and f.status in (FLAG_OPEN, FLAG_ANSWERED))
+    resolved = sum(1 for f in visible if f.blocking and f.status == FLAG_RESOLVED)
     if seen_all:
         return Counts(
             run.matched_count,
             run.flag_count,
-            run.blocking_count,
+            blocking,
             run.cancelled_count,
             run.move_count,
             run.partner_missing_count,
+            resolved,
         )
-    blocking = sum(1 for f in visible if f.blocking and f.status in (FLAG_OPEN, FLAG_ANSWERED))
-    return Counts(None, len(visible), blocking, len(cancelled), None, len(partner))
+    return Counts(None, len(visible), blocking, len(cancelled), None, len(partner), resolved)
 
 
 def day_summary(db: Session, actor: User, day: ReportDay) -> DaySummary:

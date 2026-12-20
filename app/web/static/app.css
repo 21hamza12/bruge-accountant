@@ -1289,6 +1289,105 @@ select:focus-visible {
   min-block-size: var(--tap);
 }
 
+/* A table that becomes one card per row on a phone (« Écarts », « À valider »): each cell says
+   its column in ``data-label``; the answer cell (``.cell-actions``) takes the full width, its
+   buttons too. Desktop keeps the table. */
+@media (max-width: 767.98px) {
+  .table-stack {
+    min-inline-size: 0;
+  }
+
+  .table-stack thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .table-stack :is(tbody, tr, td) {
+    display: block;
+  }
+
+  .table-stack tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .table-stack tr {
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    background: var(--raised);
+  }
+
+  .table-stack tbody tr:hover > td {
+    background: transparent;
+  }
+
+  .table-stack td {
+    display: grid;
+    grid-template-columns: minmax(6.5rem, 38%) minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 0.375rem 0;
+    border-block-end: 1px solid var(--border-soft);
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  /* the base rule drops the last row's hairlines: in a card each line keeps its own */
+  .table-stack tbody tr:last-child td:not(.cell-actions) {
+    border-block-end: 1px solid var(--border-soft);
+  }
+
+  .table-stack td::before {
+    content: attr(data-label);
+    color: var(--text-3);
+    font-size: 0.75rem;
+  }
+
+  .table-stack td.col-end {
+    text-align: start;
+  }
+
+  .table-stack td.cell-lead {
+    display: block;
+    padding-block-start: 0;
+    font-weight: 600;
+  }
+
+  .table-stack td.cell-lead::before,
+  .table-stack td.cell-actions::before {
+    content: none;
+  }
+
+  .table-stack td.cell-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding-block: 0.75rem 0;
+    border-block-end: 0;
+  }
+
+  .table-stack .cell-actions :is(.inline-form, details, .btn) {
+    display: block;
+    inline-size: 100%;
+  }
+
+  .table-stack .cell-actions .btn {
+    display: flex;
+    min-block-size: 3rem;
+  }
+
+  .table-stack .flag-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+}
+
 .list-plain {
   display: flex;
   flex-direction: column;
@@ -2661,6 +2760,25 @@ details.field summary {
   outline: 2px solid var(--accent);
   outline-offset: 0;
   border-color: var(--accent);
+}
+
+/* « Ventes sans client »: the sales paid at the counter wait apart, below, folded. */
+.counter-sales {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border-soft);
+}
+
+.counter-sales-title {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--tap);
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-2);
 }
 
 .chat-note {

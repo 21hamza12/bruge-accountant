@@ -66,6 +66,35 @@ def test_the_information_sections_are_not_flags(world: FlagWeb) -> None:
     assert "Aucun billet partenaire absent." in text
 
 
+def test_on_a_phone_each_gap_reads_as_a_labelled_card(world: FlagWeb) -> None:
+    with_flags(world)
+    with world.manager() as c:
+        text = c.get(f"/flags?date={DAY}").text
+    table = text.split('id="flags-title"', 1)[1].split("</table>", 1)[0]
+    assert '<table class="table table-stack"' in text
+    heads = re.findall(r'<th scope="col">([^<]*)</th>', table)
+    assert heads == [
+        "Type", "Billet", "Champ", "Application", "Amadeus", "Signe", "Statut", "Réponse",
+    ]  # fmt: skip
+    for row in rows_of(text):
+        labels = re.findall(r'<td[^>]*\bdata-label="([^"]*)"', row)
+        assert labels == heads, labels
+        assert re.search(r'<td class="cell-lead"', row)  # the type comes first, in bold
+        assert re.search(r'<td class="cell-actions"', row)  # the answers, full width
+
+
+def test_the_stacked_cards_are_css_only_and_follow_the_bottom_bar_breakpoint() -> None:
+    from pathlib import Path
+
+    css = Path("app/web/static/app.css").read_text(encoding="utf-8")
+    blocks = css.split("@media (max-width: 767.98px) {")[1:]
+    stacked = next(b for b in blocks if ".table-stack" in b)
+    assert "content: attr(data-label)" in stacked
+    assert re.search(r"\.table-stack thead \{[^}]*clip-path: inset\(50%\)", stacked)
+    assert re.search(r"\.cell-actions \.btn \{[^}]*min-block-size: 3rem", stacked)
+    assert ".table-stack" not in css.split("@media (max-width: 767.98px) {")[0]
+
+
 def test_a_comparison_summary_is_on_top(world: FlagWeb) -> None:
     with_flags(world)
     with world.manager() as c:

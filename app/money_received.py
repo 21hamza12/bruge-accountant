@@ -74,10 +74,10 @@ from app.client_accounts import (
     SaleRow,
     Version,
     _counter_refunds,
-    _ever_on_credit,
     _histories,
     _is_all_cancelled,
     _is_to_correct,
+    ever_on_credit,
 )
 from app.client_ledger import SaleItem
 from app.formatting import date_fr
@@ -371,7 +371,7 @@ def _counter_money(db: Session, agency_id: int, start: date, end: date) -> _Coun
             Sale.agency_id == agency_id,
             Sale.status.in_((SALE_ACTIVE, SALE_VOIDED)),
             _Current.ag_kind == AG_DIRECT,
-            ~_ever_on_credit(),
+            ~ever_on_credit(),
             ReportDay.day <= end,
             or_(ReportDay.day >= start, saved_since),
         )

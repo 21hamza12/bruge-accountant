@@ -1,16 +1,6 @@
 {% extends "base.html" %}
 {% from "clients/_parts.html" import waiting_note, tickets, reason %}
-{% block title %}{{ _("Ventes sans client") }}{% endblock %}
-{% block content %}
-<p><a class="card-link card-link-back" href="/clients">{{ _("Retour aux clients") }}</a></p>
-{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
-{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
-{{ waiting_note(waiting) }}
-<section class="card" aria-labelledby="un-title">
-  <h2 class="card-title" id="un-title">{{ _("Ventes sans client") }} ({{ total }})</h2>
-  <p class="help">{{ _("Une vente n'est rattachée toute seule que si rien ne la contredit. Les autres attendent ici, groupées par client proposé, les plus probables d'abord. Une vente qui attend reste au compte de son ancien client, sinon du client proposé, sinon elle compte comme une dette sans nom.") }}</p>
-  {% for group in found.groups %}
-  {% set gid = "group-%d" | format(loop.index) %}
+{% macro waiting_group(group, gid) %}
   <section class="card" aria-labelledby="{{ gid }}">
     <h3 class="card-title" id="{{ gid }}">{{ group.name }}{% if group.phone %} <span class="num">{{ group.phone }}</span>{% endif %} : {{ ngettext("%(num)d vente", "%(num)d ventes", group.total) }}</h3>
     <p>{{ reason(group.status, group.suggestion.client if group.suggestion else none) }}</p>
@@ -48,9 +38,30 @@
       </table>
     </div>
   </section>
+{% endmacro %}
+{% block title %}{{ _("Ventes sans client") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/clients">{{ _("Retour aux clients") }}</a></p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+{{ waiting_note(waiting) }}
+<section class="card" aria-labelledby="un-title">
+  <h2 class="card-title" id="un-title">{{ _("Ventes sans client") }} ({{ total }})</h2>
+  <p class="help">{{ _("Une vente n'est rattachée toute seule que si rien ne la contredit. Les autres attendent ici, groupées par client proposé, les plus probables d'abord. Une vente qui attend reste au compte de son ancien client, sinon du client proposé, sinon elle compte comme une dette sans nom.") }}</p>
+  {% for group in found.credit_groups %}
+{{ waiting_group(group, "group-%d" | format(loop.index)) }}
   {% else %}
-  <p class="muted">{{ _("Toutes les ventes directes ont un client.") }}</p>
+  {% if not found.counter_groups %}<p class="muted">{{ _("Toutes les ventes directes ont un client.") }}</p>{% endif %}
   {% endfor %}
+  {% if found.counter_groups %}
+  <details class="counter-sales">
+    <summary class="counter-sales-title">{{ _("Ventes payées au comptoir (%(num)d)", num=found.waiting.at_counter) }}</summary>
+    <p class="help">{{ _("Ces ventes ont été payées au comptoir (jamais à crédit) : elles ne changent pas ce qu'un client doit. Rattachez-les quand vous avez le temps.") }}</p>
+    {% for group in found.counter_groups %}
+{{ waiting_group(group, "counter-group-%d" | format(loop.index)) }}
+    {% endfor %}
+  </details>
+  {% endif %}
   {% if found.number > 1 or found.more %}
   <nav class="actions" aria-label="{{ _('Pages') }}">
     {% if found.number > 1 %}<a class="btn" href="/clients/unattached?page={{ found.number - 1 }}">{{ _("Page précédente") }}</a>{% endif %}

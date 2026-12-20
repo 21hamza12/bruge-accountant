@@ -321,3 +321,91 @@ def test_the_app_role_grants(world: OwnerWorld, table: str, expected: set[str]) 
     finally:
         engine.dispose()
     assert privileges == expected
+
+
+# --- owner_only_insert after grant-app-role (review I1, L2) --------------------------------------
+
+
+def _policy_roles(owner_url: str) -> list[str] | None:
+    engine = create_engine(owner_url)
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT roles FROM pg_policies WHERE tablename = 'agencies' "
+                    "AND policyname = 'owner_only_insert'"
+                )
+            ).first()
+    finally:
+        engine.dispose()
+    return None if row is None else sorted(str(name) for name in row[0])
+
+
+def _assert_no_agency_insert(world: OwnerWorld) -> None:
+    """A tenant-bound app role inserts no agency, whatever the id: a fresh one bound as the
+    tenant (only the RESTRICTIVE owner_only_insert policy can refuse that one), or its own."""
+    with session_for(world.db.app_url) as s:
+        fresh = int(s.scalar(text("SELECT nextval(pg_get_serial_sequence('agencies', 'id'))")))
+        s.commit()
+    for agency_id in (fresh, world.a.agency_id):
+        with session_for(world.db.app_url) as s:
+            bind_tenant(s, agency_id)
+            s.add(Agency(id=agency_id, slug=f"intruse-{agency_id}", name="Intruse"))
+            with pytest.raises(DBAPIError) as info:
+                s.flush()
+            assert violates(info.value), info.value
+
+
+def _assert_no_agency_change(world: OwnerWorld) -> None:
+    """A tenant-bound session changes nothing of its own agency row, column by column: no row
+    matches (the RESTRICTIVE owner_only_update policy, every role)."""
+    for values in (
+        {"suspended_at": NOW},
+        {"name": "Renommée"},
+        {"slug": "renommee"},
+        {"currency": "EUR"},
+    ):
+        with session_for(world.db.app_url) as s:
+            bind_tenant(s, world.a.agency_id)
+            done = s.execute(update(Agency).where(Agency.id == world.a.agency_id).values(**values))
+            assert affected(done) == 0, values
+            s.commit()
+    with session_for(world.db.app_url) as s:
+        bind_tenant(s, world.a.agency_id)
+        row = s.execute(select(Agency.slug, Agency.name, Agency.currency, Agency.suspended_at))
+        assert tuple(row.one()) == ("agency-a", "AGENCY-A", "MRU", None)
+        assert count(s, Agency) == 1
+
+
+def test_a_tenant_bound_session_cannot_create_or_change_an_agency(world: OwnerWorld) -> None:
+    if world.db.mode == "app-role":
+        _assert_no_agency_insert(world)
+    # In single-role mode the owner is the connection and adds agencies (add-agency,
+    # bootstrap-agency): owner_only_insert is for the app role only. Updates are refused to all.
+    _assert_no_agency_change(world)
+
+
+def test_grant_app_role_creates_the_owner_only_insert_policy_for_its_role(
+    world: OwnerWorld, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A role granted after 0026 ran (here: the policy dropped, as for a role created later)
+    gets the policy from ``grant-app-role``, and running it again changes nothing."""
+    if world.db.mode != "app-role":
+        pytest.skip("grants only exist when a separate app role is configured")
+    from app.cli import main
+
+    role = str(make_url(world.db.app_url).username)
+    assert _policy_roles(world.db.owner_url) == [role]  # made by the migration
+    engine = create_engine(world.db.owner_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("DROP POLICY owner_only_insert ON agencies"))
+    finally:
+        engine.dispose()
+    assert _policy_roles(world.db.owner_url) is None
+    for _ in range(2):
+        assert main(["grant-app-role", role, "--db", world.db.owner_url]) == 0
+        assert _policy_roles(world.db.owner_url) == [role]
+    capsys.readouterr()
+    _assert_no_agency_insert(world)
+    _assert_no_agency_change(world)

@@ -16,10 +16,21 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
-from sqlalchemy import DDL, Boolean, Connection, Engine, String, column, func, select, table
+from sqlalchemy import (
+    DDL,
+    Boolean,
+    Connection,
+    Engine,
+    String,
+    column,
+    func,
+    select,
+    table,
+    text,
+)
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -146,6 +157,13 @@ MIGRATION_0003_TABLES: tuple[str, ...] = (
     "rate_limit_buckets",
     "audit_events",
 )
+# Migration 0026 gives the app role INSERT on ``agencies`` for the owner's page, held back by a
+# RESTRICTIVE policy for that role: an agency is inserted only under the platform owner's
+# binding. ``apply_grants`` creates or refreshes it for the role it grants (``grant-app-role`` on
+# a role created later), once the owner's binding function of 0026 exists.
+OWNER_INSERT_POLICY = "owner_only_insert"
+OWNER_INSERT_CHECK = "app_current_owner_id() IS NOT NULL"
+OWNER_BINDING_FUNCTION = "app_current_owner_id()"
 # Tables deliberately given no privileges at all (with the reason, when there are any).
 GRANT_EXEMPT: frozenset[str] = frozenset()
 
@@ -315,15 +333,61 @@ def configured_role(connection: Connection, raw: str, *, must_exist: bool) -> st
     return role
 
 
+def owner_insert_policy_statement(role: str, schema: str, existing: Sequence[str] | None) -> str:
+    """The statement that makes ``owner_only_insert`` hold back ``role``: CREATE it when the
+    policy does not exist (``existing`` is None), otherwise ALTER it to the roles it already
+    names plus ``role``, with the same check (so running it again changes nothing)."""
+    who = quote_role(role)
+    target = f"{_quote(schema)}.{_quote('agencies')}"
+    if existing is None:
+        return (
+            f"CREATE POLICY {OWNER_INSERT_POLICY} ON {target} AS RESTRICTIVE FOR INSERT "
+            f"TO {who} WITH CHECK ({OWNER_INSERT_CHECK})"
+        )
+    names = [name for name in existing if name != role]
+    kept = ["PUBLIC" if name == "public" else _quote(name) for name in names]
+    roles = ", ".join([*kept, who])
+    return (
+        f"ALTER POLICY {OWNER_INSERT_POLICY} ON {target} TO {roles} "
+        f"WITH CHECK ({OWNER_INSERT_CHECK})"
+    )
+
+
+def _ensure_owner_insert_policy(connection: Connection, role: str, schema: str) -> None:
+    """Create or refresh ``owner_only_insert`` for ``role``; nothing before migration 0026 (no
+    owner binding function yet) or when there is no ``agencies`` table."""
+    ready = connection.execute(
+        text("SELECT to_regclass(:table) IS NOT NULL AND to_regprocedure(:function) IS NOT NULL"),
+        {"table": f"{_quote(schema)}.agencies", "function": OWNER_BINDING_FUNCTION},
+    ).scalar()
+    if not ready:
+        return
+    found = connection.execute(
+        text(
+            "SELECT roles FROM pg_policies WHERE schemaname = :schema AND tablename = 'agencies' "
+            "AND policyname = :name"
+        ),
+        {"schema": schema, "name": OWNER_INSERT_POLICY},
+    ).first()
+    existing = None if found is None else [str(name) for name in found[0]]
+    statement = owner_insert_policy_statement(role, schema, existing)
+    connection.execute(DDL(statement))  # type: ignore[no-untyped-call]
+
+
 def apply_grants(connection: Connection, role: str, tables: Iterable[str] | None = None) -> None:
     """Give ``role`` the privileges of GRANTS, on every table or only on ``tables``. Idempotent:
     safe to run again, for a role created after migration 0003 or to repair one that lost its
     grants. A migration passes its own tables, because GRANTS also names tables that a later
-    migration creates."""
+    migration creates. When ``agencies`` is granted (it is in GRANTS with INSERT since 0026),
+    the RESTRICTIVE ``owner_only_insert`` policy is created or refreshed for ``role`` too, so a
+    role granted after migration 0026 ran is held back like the one that existed then."""
     assert_grantable(connection, role)
     schema = _current_schema(connection)
-    for statement in (HARDENING, *grant_statements(role, schema, tables)):
+    names = list(GRANTS) if tables is None else list(tables)
+    for statement in (HARDENING, *grant_statements(role, schema, names)):
         connection.execute(DDL(statement))  # type: ignore[no-untyped-call]
+    if "agencies" in names:
+        _ensure_owner_insert_policy(connection, role, schema)
 
 
 def revoke_grants(connection: Connection, role: str, tables: Iterable[str] | None = None) -> None:

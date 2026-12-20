@@ -166,13 +166,13 @@ def test_the_postgres_statements_use_the_models_names_and_the_owner_policies() -
     assert "ALTER TABLE agencies ADD COLUMN suspended_at TIMESTAMP WITH TIME ZONE" in sql
     assert "app_current_agency_id()" not in sql  # no agency policy on any owner table
     assert "CREATE POLICY owner_only_update ON agencies AS RESTRICTIVE FOR UPDATE" in sql
-    for table in ("agencies", "users", "user_sessions"):
-        assert f"CREATE POLICY owner_read ON {table} FOR SELECT" in sql
+    for read in ("agencies", "users", "user_sessions"):
+        assert f"CREATE POLICY owner_read ON {read} FOR SELECT" in sql
     for business in ("sales", "tickets", "clients", "partners", "client_invoices"):
         assert f" ON {business} " not in sql, business
     assert "FOR DELETE" not in sql and "INSERT INTO" not in sql
     assert "NO FORCE" not in sql and "DISABLE ROW LEVEL SECURITY" not in sql
-    for table in ("owner_payments", "owner_payment_cancellations"):
-        assert f"CREATE TRIGGER trg_{table}_append_only BEFORE UPDATE OR DELETE ON {table}" in sql
+    for ledger in ("owner_payments", "owner_payment_cancellations"):
+        assert f"CREATE TRIGGER trg_{ledger}_append_only BEFORE UPDATE OR DELETE ON {ledger}" in sql
     assert "SET search_path = pg_catalog, public, pg_temp" in sql
     assert _module().APP_ROLE_INSERT_POLICY == "owner_only_insert"

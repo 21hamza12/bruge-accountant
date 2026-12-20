@@ -111,7 +111,7 @@ def test_a_payment_is_recorded_with_the_agencys_currency_by_default(desk: Desk) 
     ids=str,
 )
 def test_a_wrong_payment_is_refused_with_a_french_message(
-    desk: Desk, kw: dict[str, str], message: str
+    desk: Desk, kw: dict[str, Any], message: str
 ) -> None:
     amount = kw.pop("amount", "100")
     with pytest.raises(OwnerError, match=re.escape(message)):

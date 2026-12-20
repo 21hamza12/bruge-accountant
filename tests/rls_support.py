@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
-from sqlalchemy import Connection, insert, select, text
+from sqlalchemy import Connection, Table, insert, select, text
 from sqlalchemy.orm import Session, make_transient_to_detached
 
 from app.db import make_engine, make_session_factory
@@ -74,7 +75,7 @@ def create_agency_at_any_revision(
         rebind_tenant(session, agency_id)  # before the INSERT: its WITH CHECK compares the id
         values["id"] = agency_id
     assert set(values) <= set(_FIRST_AGENCY_COLUMNS)
-    agencies = Agency.__table__
+    agencies = cast(Table, Agency.__table__)
     new_id = int(
         session.execute(insert(agencies).values(values).returning(agencies.c.id)).scalar_one()
     )

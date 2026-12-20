@@ -29,7 +29,6 @@ from sqlalchemy import (
     func,
     select,
     table,
-    text,
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import SQLAlchemyError
@@ -174,6 +173,13 @@ _PG_ROLES = table(
     column("rolname", String),
     column("rolsuper", Boolean),
     column("rolbypassrls", Boolean),
+)
+_PG_POLICIES = table(
+    "pg_policies",
+    column("schemaname", String),
+    column("tablename", String),
+    column("policyname", String),
+    column("roles", postgresql.ARRAY(String)),
 )
 _log = logging.getLogger("alembic.runtime.migration")
 _PREPARER = postgresql.dialect().identifier_preparer  # type: ignore[no-untyped-call]
@@ -357,17 +363,19 @@ def _ensure_owner_insert_policy(connection: Connection, role: str, schema: str) 
     """Create or refresh ``owner_only_insert`` for ``role``; nothing before migration 0026 (no
     owner binding function yet) or when there is no ``agencies`` table."""
     ready = connection.execute(
-        text("SELECT to_regclass(:table) IS NOT NULL AND to_regprocedure(:function) IS NOT NULL"),
-        {"table": f"{_quote(schema)}.agencies", "function": OWNER_BINDING_FUNCTION},
+        select(
+            func.to_regclass(f"{_quote(schema)}.agencies").is_not(None)
+            & func.to_regprocedure(OWNER_BINDING_FUNCTION).is_not(None)
+        )
     ).scalar()
     if not ready:
         return
     found = connection.execute(
-        text(
-            "SELECT roles FROM pg_policies WHERE schemaname = :schema AND tablename = 'agencies' "
-            "AND policyname = :name"
-        ),
-        {"schema": schema, "name": OWNER_INSERT_POLICY},
+        select(_PG_POLICIES.c.roles).where(
+            _PG_POLICIES.c.schemaname == schema,
+            _PG_POLICIES.c.tablename == "agencies",
+            _PG_POLICIES.c.policyname == OWNER_INSERT_POLICY,
+        )
     ).first()
     existing = None if found is None else [str(name) for name in found[0]]
     statement = owner_insert_policy_statement(role, schema, existing)

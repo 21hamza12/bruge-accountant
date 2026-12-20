@@ -25,6 +25,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app import audit
+from app.auth import ratelimit
 from app.auth.login import (
     REASON_BAD_PASSWORD,
     REASON_INACTIVE,
@@ -248,6 +249,79 @@ def create_owner(
                 "owner_id": owner.id,
                 "phone": mask_phone(phone),
                 "operator": operator or "unknown",
+            },
+            now=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        db.info.pop(OWNER_INFO_KEY, None)  # the rollback ended the transaction and its setting
+        raise
+    unbind_owner(db)
+    return owner.id
+
+
+class OwnerNotFoundError(Exception):
+    """No owner has this phone (``unlock-owner``, ``reset-owner-password``)."""
+
+
+def unlock_owner(db: Session, phone: str, now: datetime, operator: str | None = None) -> int:
+    """Clear the owner sign-in limits of one phone, from every address (the ``unlock-owner``
+    command, owner connection); returns how many counters went. Commits. Refuses
+    (:class:`OwnerNotFoundError`) a phone that is no owner's, so a typo is not taken for success.
+    The ``owner_unlocked`` audit event has no agency and holds the masked phone and the OS user."""
+    try:
+        owner = find_owner_by_phone(db, phone)
+        if owner is None:
+            raise OwnerNotFoundError
+        removed = ratelimit.reset_group(db, ratelimit.OWNER_LOGIN_PHONE, phone)
+        removed += ratelimit.reset(db, ratelimit.OWNER_LOGIN_PHONE_ALL, phone)
+        audit.record(
+            db,
+            audit.OWNER_UNLOCKED,
+            details={
+                "owner_id": owner.id,
+                "phone": mask_phone(phone),
+                "operator": operator or "unknown",
+                "counters_cleared": removed,
+            },
+            now=now,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return removed
+
+
+def reset_owner_password(
+    db: Session, phone: str, password_hash: str, now: datetime, operator: str | None = None
+) -> int:
+    """Set a new password for the owner with this phone (the ``reset-owner-password`` command,
+    owner connection): it must be changed at the next sign-in, every owner session is revoked and
+    the sign-in limits of the phone are cleared. Commits; returns the owner id. Refuses
+    (:class:`OwnerNotFoundError`) a phone that is no owner's. The ``owner_password_reset`` audit
+    event holds the masked phone and the OS user, never the password or its hash."""
+    try:
+        found = find_owner_by_phone(db, phone)
+        if found is None:
+            raise OwnerNotFoundError
+        bind_owner(db, found.id)
+        owner = db.scalars(select(PlatformOwner).where(PlatformOwner.id == found.id)).one()
+        owner.password_hash = password_hash
+        owner.must_change_password = True
+        owner.updated_at = now
+        revoked = revoke_all_for_owner(db, owner.id, now)
+        ratelimit.reset_group(db, ratelimit.OWNER_LOGIN_PHONE, phone)
+        ratelimit.reset(db, ratelimit.OWNER_LOGIN_PHONE_ALL, phone)
+        audit.record(
+            db,
+            audit.OWNER_PASSWORD_RESET,
+            details={
+                "owner_id": owner.id,
+                "phone": mask_phone(phone),
+                "operator": operator or "unknown",
+                "sessions_revoked": revoked,
             },
             now=now,
         )

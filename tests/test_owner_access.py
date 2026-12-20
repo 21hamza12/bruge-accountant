@@ -23,7 +23,7 @@ from tests.owner_support import (
     owner_post,
     owner_token,
 )
-from tests.web_support import WebDb, form_token, owner_session
+from tests.web_support import ORIGIN, WebDb, form_token, owner_session
 
 # Every owner route (with a real agency id filled in at run time) and its method.
 ROUTES = [
@@ -132,6 +132,20 @@ def test_a_wrong_password_gets_the_generic_message_and_an_unscoped_audit_row(
     assert env.owner_cookie not in c.cookies
 
 
+def from_address(env: OwnerEnv, ip: str) -> TestClient:
+    """A browser whose connection comes from ``ip`` (no proxy is trusted in the tests)."""
+    return TestClient(
+        env.factory.app,  # type: ignore[attr-defined]
+        base_url=ORIGIN,
+        headers={"Origin": ORIGIN},
+        client=(ip, 50000),
+    )
+
+
+ATTACKER_IP = "198.51.100.7"
+OWNER_IP = "203.0.113.20"
+
+
 def test_five_failures_lock_the_owner_phone_for_a_while(env: OwnerEnv) -> None:
     c = env.anonymous()
     for _ in range(ratelimit.OWNER_LOGIN_PHONE.max_hits):
@@ -139,6 +153,43 @@ def test_five_failures_lock_the_owner_phone_for_a_while(env: OwnerEnv) -> None:
     assert owner_login(c).status_code == 429  # even the right password, until the window ends
     env.clock.advance(seconds=ratelimit.OWNER_LOGIN_PHONE.window_seconds)
     assert owner_login(c).status_code == 303
+
+
+def test_failures_from_one_address_do_not_lock_the_owner_out_of_another(env: OwnerEnv) -> None:
+    attacker = from_address(env, ATTACKER_IP)
+    for _ in range(ratelimit.OWNER_LOGIN_PHONE.max_hits):
+        assert owner_login(attacker, password="wrong-pass-1").status_code == 401  # noqa: S106
+    # The attacker's own address stays limited, even with the right password ...
+    assert owner_login(attacker).status_code == 429
+    assert owner_login(from_address(env, ATTACKER_IP)).status_code == 429  # a new browser too
+    # ... while the owner, from another address, signs in.
+    owner = from_address(env, OWNER_IP)
+    assert owner_login(owner).status_code == 303
+    assert owner.get("/owner").status_code == 200
+    # The owner's success does not clear the attacker's address.
+    assert owner_login(from_address(env, ATTACKER_IP)).status_code == 429
+
+
+def test_the_ceiling_across_addresses_still_bounds_spread_out_guessing(
+    env: OwnerEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ceiling = ratelimit.Limit(ratelimit.OWNER_LOGIN_PHONE_ALL.name, 3, 15 * 60)
+    monkeypatch.setattr(ratelimit, "OWNER_LOGIN_PHONE_ALL", ceiling)
+    for n in range(ceiling.max_hits):  # one failure from each of three addresses
+        c = from_address(env, f"198.51.100.{10 + n}")
+        assert owner_login(c, password="wrong-pass-1").status_code == 401  # noqa: S106
+    # A fourth address, even with the right password: the ceiling is reached.
+    assert owner_login(from_address(env, OWNER_IP)).status_code == 429
+    env.clock.advance(seconds=ceiling.window_seconds)
+    assert owner_login(from_address(env, OWNER_IP)).status_code == 303
+
+
+def test_the_real_ceiling_is_much_higher_than_the_per_address_limit() -> None:
+    assert ratelimit.OWNER_LOGIN_PHONE.max_hits == 5
+    assert ratelimit.OWNER_LOGIN_PHONE_ALL.max_hits >= 20 * ratelimit.OWNER_LOGIN_PHONE.max_hits
+    assert (
+        ratelimit.OWNER_LOGIN_PHONE_ALL.window_seconds == ratelimit.OWNER_LOGIN_PHONE.window_seconds
+    )
 
 
 def test_the_login_form_needs_its_csrf_cookie(env: OwnerEnv) -> None:
@@ -247,3 +298,23 @@ def test_the_two_bindings_refuse_each_other(web_db: WebDb) -> None:
         bind_tenant(s, env.seeded.agency_a)
         with pytest.raises(TenantBindingError):
             bind_owner(s, env.owner_id)
+
+
+def test_unlock_owner_clears_the_limits_of_every_address(
+    env: OwnerEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.cli import main
+
+    for ip in (ATTACKER_IP, OWNER_IP):
+        c = from_address(env, ip)
+        for _ in range(ratelimit.OWNER_LOGIN_PHONE.max_hits):
+            assert owner_login(c, password="wrong-pass-1").status_code == 401  # noqa: S106
+        assert owner_login(c).status_code == 429
+    capsys.readouterr()
+    assert main(["unlock-owner", "--db", env.db.owner_url, "--phone", OWNER_PHONE]) == 0
+    out, err = capsys.readouterr()
+    assert OWNER_PHONE not in out + err  # masked
+    assert '"counters_cleared": 3' in out  # two addresses and the ceiling across them
+    assert owner_login(from_address(env, OWNER_IP)).status_code == 303
+    assert owner_login(from_address(env, ATTACKER_IP)).status_code == 303
+

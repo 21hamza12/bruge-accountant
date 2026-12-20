@@ -7,7 +7,8 @@ tells a route exists). Writes are CSRF-protected (``owner_csrf``), rate-limited
 (``OWNER_WRITE``, counted and committed before the write) and audited by the services.
 
 The sign-in follows ``app.web.routes.auth`` step for step: the login CSRF cookie, the per-IP
-limit shared with the agencies, a per-phone limit of its own, failures only, one generic
+limit shared with the agencies, limits of its own per phone and address and per phone across
+every address (``unlock-owner`` clears them), failures only, one generic
 message, a new token at every sign-in. A temporary password is shown only in the response of
 the POST that issued it, with ``Cache-Control: no-store``.
 """
@@ -131,14 +132,26 @@ def owner_login_submit(
         e164 = None
     by_ip = ratelimit.hit(db, ratelimit.LOGIN_IP, ip, now) if ip is not None else None
     ip_allowed = by_ip is None or by_ip.allowed
+    # The phone from this address first; the phone from every address only when that passed,
+    # so the attempts refused by the tight bucket do not also use up the shared ceiling.
+    subject = ratelimit.owner_login_subject(e164, ip) if e164 else None
     by_phone = (
-        ratelimit.hit(db, ratelimit.OWNER_LOGIN_PHONE, e164, now) if e164 and ip_allowed else None
+        ratelimit.hit(db, ratelimit.OWNER_LOGIN_PHONE, subject, now)
+        if subject is not None and ip_allowed
+        else None
+    )
+    by_phone_all = (
+        ratelimit.hit(db, ratelimit.OWNER_LOGIN_PHONE_ALL, e164, now)
+        if e164 and by_phone is not None and by_phone.allowed
+        else None
     )
     db.commit()  # the counts must survive whatever happens next
     if by_ip is not None and not by_ip.allowed:
         raise rate_limited(db, request, now, "owner_ip", by_ip, e164)
     if by_phone is not None and not by_phone.allowed:
         raise rate_limited(db, request, now, "owner_phone", by_phone, e164)
+    if by_phone_all is not None and not by_phone_all.allowed:
+        raise rate_limited(db, request, now, "owner_phone_all", by_phone_all, e164)
 
     result = owner_auth.authenticate_owner(db, e164, password)
     masked = mask_phone(e164) if e164 else None
@@ -153,8 +166,11 @@ def owner_login_submit(
         return _login_page(settings, request, status_code=401, error=GENERIC_FAILURE)
 
     owner = result.owner
-    if e164:
-        ratelimit.reset(db, ratelimit.OWNER_LOGIN_PHONE, e164)
+    if subject is not None and e164:
+        # This address is cleared; the shared ceiling only gets this one attempt back, so a
+        # success never wipes failures that came from other addresses.
+        ratelimit.reset(db, ratelimit.OWNER_LOGIN_PHONE, subject)
+        ratelimit.refund(db, ratelimit.OWNER_LOGIN_PHONE_ALL, e164, now)
     if ip is not None:
         ratelimit.refund(db, ratelimit.LOGIN_IP, ip, now)
     policy = SessionPolicy.from_settings(settings)

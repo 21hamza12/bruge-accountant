@@ -24,11 +24,13 @@ from tests.web_support import WebDb
 FEW, MANY = 2, 20
 CEILING = 12  # 7 to 10 per page (session, user, agency, signs, days, counts, tickets, ...)
 # The home page of the manager and of the accountant adds « Résumé du matin » (H3). Measured with
-# the data below: the manager's home sends 15 (was 18 before the report's totals-only path: the
+# the data below: the manager's home sent 15 (was 18 before the report's totals-only path: the
 # report's totals of yesterday, five statements at most, and one of counts), the accountant's 12
-# (yesterday's sales and one of counts). One statement of margin each.
-MANAGER_HOME_CEILING = 18  # 15 on SQLite, 17 on Postgres (the tenant is bound in SQL there)
-ACCOUNTANT_HOME_CEILING = 15  # 12 on SQLite, 14 on Postgres
+# (yesterday's sales and one of counts). Phase I2 adds one to every home page: the person's own
+# questions of today (« Discussions récentes »), which uses up the last statement of margin.
+# The staff home: 10 on SQLite, 12 on Postgres, under CEILING.
+MANAGER_HOME_CEILING = 18  # 16 on SQLite, 18 on Postgres (the tenant is bound in SQL there)
+ACCOUNTANT_HOME_CEILING = 15  # 13 on SQLite, 15 on Postgres
 
 
 @pytest.fixture

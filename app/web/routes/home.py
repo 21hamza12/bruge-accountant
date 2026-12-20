@@ -13,11 +13,16 @@ a constant number of queries whatever the number of partners), and the client in
 due within three days or to cancel, and what waits for the manager on the client accounts
 (``app.client_alerts``, phase G4: counts only, a constant number of queries). Staff never get
 them.
+
+Phase I: both pages open on a hero (``_home_hero.html``): a composer that posts to the existing
+``POST /chat`` (a plain form; the chat answers and redirects to ``/chat``), example questions taken
+from the chat's own registry, three quick actions chosen by role, and the person's own questions
+of today (``chat.store.recent_questions``: one more statement, only for who may chat).
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -25,9 +30,13 @@ from sqlalchemy.orm import Session
 from starlette.responses import Response
 
 from app import client_alerts, morning_summary, partner_alerts, sales
+from app.chat import store as chat_store
+from app.chat.tools import TOOLS, tools_for
 from app.clock import Clock
 from app.comparison import normalise_doc
 from app.dashboard import chart_bars, is_cancelled, summarize
+from app.models import User
+from app.parsing.pnr import MAX_TEXT_BYTES
 from app.repository import tickets_for_day
 from app.web.deps import AuthContext, current_user, get_clock, get_session
 from app.web.pages import page
@@ -38,6 +47,28 @@ router = APIRouter()
 
 STAFF_LIST_LIMIT = 50  # rows in the staff member's "Billets à saisir" list
 NO_STORE = {"Cache-Control": "no-store"}
+# The example prompts under the home composer: the first example of each of these chat tools that
+# the user may use, in this order (the chat's own registry, so a prompt is always one it answers).
+HINT_TOOLS = ("list_sales", "open_flags", "help")
+
+
+def composer_hints(user: User) -> tuple[str, ...]:
+    """Two or three one-click questions the chat's rules answer for this user (no model)."""
+    allowed = {t.name for t in tools_for(user)}
+    return tuple(TOOLS[n].examples[0] for n in HINT_TOOLS if n in allowed and TOOLS[n].examples)
+
+
+def _composer_context(db: Session, shell: Shell, now: datetime) -> dict[str, Any]:
+    """The hero's composer and « Discussions récentes »: only for who may chat. The questions are
+    the person's own, of today (``chat_store.recent_questions``: one query, agency and user from
+    the session)."""
+    if not shell.can_chat:
+        return {"hints": (), "recent_questions": []}
+    return {
+        "hints": composer_hints(shell.user),
+        "recent_questions": chat_store.recent_questions(db, shell.user, now),
+        "max_paste_chars": MAX_TEXT_BYTES,
+    }
 
 
 def _manager_context(db: Session, shell: Shell, day: date | None, today: date) -> dict[str, Any]:
@@ -97,10 +128,11 @@ def home(
     context = shell_context(db, auth, ACTIVE_HOME)
     shell: Shell = context["shell"]
     chosen = requested or shell.latest_day
+    now = clock()
     if shell.sees_all:  # accountants intentionally get the manager dashboard
-        extra = _manager_context(db, shell, chosen, clock().date())
+        extra = _manager_context(db, shell, chosen, now.date())
         template = "home_manager.html"
     else:
         extra = _staff_context(db, shell, chosen)
         template = "home_staff.html"
-    return page(template, headers=NO_STORE, **context, **extra)
+    return page(template, headers=NO_STORE, **context, **extra, **_composer_context(db, shell, now))

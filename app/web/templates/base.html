@@ -17,8 +17,11 @@
 <body{% if csrf_token %} data-csrf-token="{{ csrf_token }}" data-hx-headers='{{ {"X-CSRF-Token": csrf_token}|tojson }}'{% endif %}>
 {% if shell %}
   <a class="skip-link" href="#main">{{ _("Aller au contenu") }}</a>
-  <div class="shell">
+  <div class="shell{% block shell_class %}{% endblock %}">
+    {# The rail: icons only on a desktop, widened over the page (not pushing it) while the pointer
+       is on it or the keyboard focus is in it. Every label stays in the page as the link's name. #}
     <div class="sidebar">
+     <div class="rail">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">{{ shell.initial }}</span>
         <span class="brand-text">
@@ -28,101 +31,99 @@
       </div>
 
       <nav class="nav" aria-label="{{ _('Navigation principale') }}">
+        <div class="nav-group">
         <a class="nav-link" href="/"{% if shell.active == "home" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("dashboard") }}{{ _("Tableau de bord") }}</span>
+          <span class="nav-label" title="{{ _("Tableau de bord") }}">{{ icon("dashboard") }}<span class="nav-text">{{ _("Tableau de bord") }}</span></span>
         </a>
         {% if shell.can_chat %}
         <a class="nav-link" href="/chat"{% if shell.active == "chat" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("chat") }}{{ _("Discussion") }}</span>
+          <span class="nav-label" title="{{ _("Discussion") }}">{{ icon("chat") }}<span class="nav-text">{{ _("Discussion") }}</span></span>
         </a>
         {% endif %}
         {% if shell.can_enter_sales %}
         <a class="nav-link" href="/sales/new"{% if shell.active == "sale_new" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("ticket") }}{{ _("Saisir une vente") }}</span>
+          <span class="nav-label" title="{{ _("Saisir une vente") }}">{{ icon("ticket") }}<span class="nav-text">{{ _("Saisir une vente") }}</span></span>
         </a>
         <a class="nav-link" href="/sales"{% if shell.active == "sales" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("list") }}{{ _("Mes ventes") }}</span>
+          <span class="nav-label" title="{{ _("Mes ventes") }}">{{ icon("list") }}<span class="nav-text">{{ _("Mes ventes") }}</span></span>
         </a>
         {% endif %}
         {% if shell.can_see_day_sales %}
         <a class="nav-link" href="/sales/new"{% if shell.active == "sale_new" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("ticket") }}{{ _("Saisir une vente") }}</span>
+          <span class="nav-label" title="{{ _("Saisir une vente") }}">{{ icon("ticket") }}<span class="nav-text">{{ _("Saisir une vente") }}</span></span>
         </a>
         <a class="nav-link" href="/sales"{% if shell.active == "sales" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("list") }}{{ _("Ventes du jour") }}</span>
+          <span class="nav-label" title="{{ _("Ventes du jour") }}">{{ icon("list") }}<span class="nav-text">{{ _("Ventes du jour") }}</span></span>
         </a>
         {% endif %}
         <a class="nav-link" href="/flags"{% if shell.active == "flags" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("check") }}{{ _("Écarts") }}</span>
+          <span class="nav-label" title="{{ _("Écarts") }}">{{ icon("check") }}<span class="nav-text">{{ _("Écarts") }}</span></span>
           {% if shell.flag_badge %}<span class="badge">{{ shell.flag_badge }}<span class="visually-hidden"> {{ _("à traiter") }}</span></span>{% endif %}
         </a>
         {% if shell.can_validate %}
         <a class="nav-link" href="/flags/validate"{% if shell.active == "validate" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("approve") }}{{ _("À valider") }}</span>
+          <span class="nav-label" title="{{ _("À valider") }}">{{ icon("approve") }}<span class="nav-text">{{ _("À valider") }}</span></span>
           {% if shell.validate_badge %}<span class="badge">{{ shell.validate_badge }}<span class="visually-hidden"> {{ _("en attente de validation") }}</span></span>{% endif %}
         </a>
         {% endif %}
+        </div>
+        <div class="nav-group">
         <a class="nav-link" href="/days"{% if shell.active == "days" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("stats") }}{{ _("Journées") }}</span>
+          <span class="nav-label" title="{{ _("Journées") }}">{{ icon("stats") }}<span class="nav-text">{{ _("Journées") }}</span></span>
         </a>
         {% if shell.can_see_sales_report %}
         <a class="nav-link" href="/sales-report"{% if shell.active == "sales_report" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("trend") }}{{ _("Bilan des ventes") }}</span>
+          <span class="nav-label" title="{{ _("Bilan des ventes") }}">{{ icon("trend") }}<span class="nav-text">{{ _("Bilan des ventes") }}</span></span>
         </a>
         {% endif %}
         {% if shell.can_see_money_reports %}
         <a class="nav-link" href="/owed-by-age"{% if shell.active == "owed_by_age" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("list") }}{{ _("Créances par ancienneté") }}</span>
+          <span class="nav-label" title="{{ _("Créances par ancienneté") }}">{{ icon("list") }}<span class="nav-text">{{ _("Créances par ancienneté") }}</span></span>
         </a>
         <a class="nav-link" href="/money-received"{% if shell.active == "money_received" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("cash") }}{{ _("Encaissements") }}</span>
+          <span class="nav-label" title="{{ _("Encaissements") }}">{{ icon("cash") }}<span class="nav-text">{{ _("Encaissements") }}</span></span>
         </a>
         {% endif %}
         <a class="nav-link" href="/uploads"{% if shell.active == "uploads" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("upload") }}{{ _("Rapports") }}</span>
+          <span class="nav-label" title="{{ _("Rapports") }}">{{ icon("upload") }}<span class="nav-text">{{ _("Rapports") }}</span></span>
         </a>
+        </div>
+        {% if shell.can_manage_partners or shell.can_manage_clients or shell.can_view_agency_details or shell.can_manage_staff %}
+        <div class="nav-group">
         {% if shell.can_manage_partners %}
         <a class="nav-link" href="/partners"{% if shell.active == "partners" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("partners") }}{{ _("Partenaires") }}</span>
+          <span class="nav-label" title="{{ _("Partenaires") }}">{{ icon("partners") }}<span class="nav-text">{{ _("Partenaires") }}</span></span>
           {% if shell.pending_aliases %}<span class="badge">{{ shell.pending_aliases }}<span class="visually-hidden"> {{ _("noms d'agence à valider") }}</span></span>{% endif %}
         </a>
         <a class="nav-link" href="/partner-accounts"{% if shell.active == "partner_accounts" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("cash") }}{{ _("Comptes partenaires") }}</span>
+          <span class="nav-label" title="{{ _("Comptes partenaires") }}">{{ icon("cash") }}<span class="nav-text">{{ _("Comptes partenaires") }}</span></span>
         </a>
         {% endif %}
         {% if shell.can_manage_clients %}
         <a class="nav-link" href="/clients"{% if shell.active == "clients" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("user") }}{{ _("Clients") }}</span>
+          <span class="nav-label" title="{{ _("Clients") }}">{{ icon("user") }}<span class="nav-text">{{ _("Clients") }}</span></span>
         </a>
         {% endif %}
         {% if shell.can_view_agency_details %}
         <a class="nav-link" href="/agency-details"{% if shell.active == "agency_details" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("list") }}{{ _("Coordonnées de l'agence") }}</span>
+          <span class="nav-label" title="{{ _("Coordonnées de l'agence") }}">{{ icon("list") }}<span class="nav-text">{{ _("Coordonnées de l'agence") }}</span></span>
         </a>
         {% endif %}
         {% if shell.can_manage_staff %}
         <a class="nav-link" href="/staff"{% if shell.active == "staff" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("team") }}{{ _("Équipe") }}</span>
+          <span class="nav-label" title="{{ _("Équipe") }}">{{ icon("team") }}<span class="nav-text">{{ _("Équipe") }}</span></span>
         </a>
+        {% endif %}
+        </div>
         {% endif %}
       </nav>
 
       <div class="side-foot">
         <a class="nav-link" href="/password/change"{% if shell.active == "profile" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("user") }}{{ _("Compte") }}</span>
+          <span class="nav-label" title="{{ _("Compte") }}">{{ icon("user") }}<span class="nav-text">{{ _("Compte") }}</span></span>
         </a>
-        <div class="user-block">
-          <span class="avatar" aria-hidden="true">{{ shell.user_initial }}</span>
-          <span class="user-text">
-            <span class="user-name">{{ shell.user.display_name or shell.user.phone }}</span>
-            <span class="user-role">{{ role_name(shell.user.role) }}</span>
-          </span>
-          <form class="inline-form" method="post" action="/logout">
-            {% include "_csrf.html" %}
-            <button class="btn btn-quiet btn-icon" type="submit" aria-label="{{ _('Se déconnecter') }}" title="{{ _('Se déconnecter') }}">{{ icon("logout") }}</button>
-          </form>
-        </div>
       </div>
+     </div>
     </div>
 
     <div class="content-col">
@@ -142,6 +143,17 @@
         </div>
         <div class="topbar-tools">
           <a class="btn btn-primary upload-cta" href="/uploads/new">{{ icon("upload", small=true) }}{{ _("Envoyer un rapport") }}</a>
+          <div class="user-block">
+            <span class="avatar" aria-hidden="true">{{ shell.user_initial }}</span>
+            <span class="user-text">
+              <span class="user-name">{{ shell.user.display_name or shell.user.phone }}</span>
+              <span class="user-role">{{ role_name(shell.user.role) }}</span>
+            </span>
+            <form class="inline-form" method="post" action="/logout">
+              {% include "_csrf.html" %}
+              <button class="btn btn-quiet btn-icon" type="submit" aria-label="{{ _('Se déconnecter') }}" title="{{ _('Se déconnecter') }}">{{ icon("logout") }}</button>
+            </form>
+          </div>
         </div>
       </header>
       <main class="main" id="main">

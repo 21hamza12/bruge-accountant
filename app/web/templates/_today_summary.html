@@ -1,0 +1,23 @@
+{# « Aujourd'hui » (app/morning_summary.py, TodayFigures): the sales filed under today. Manager: counts, P.B total, cost, profit, margin; accountant: counts and P.B total only; agents: nothing (no block). #}
+{% if morning and morning.today %}
+{% set t = morning.today %}
+<section class="card" aria-labelledby="today-title" id="today-summary">
+  <div class="card-head">
+    <h2 class="card-title" id="today-title">{{ _("Aujourd'hui") }}</h2>
+    <span class="muted">{{ t.day|date_fr(weekday=True) }}</span>
+  </div>
+  {% if t.sales %}
+  <div class="stat-row"><span>{{ _("Ventes") }}</span><span class="num">{{ t.sales }}</span></div>
+  <div class="stat-row"><span>{{ _("Billets") }}</span><span class="num">{{ t.tickets }}</span></div>
+  <div class="stat-row"><span>{{ _("P.B total") }}</span><span class="num">{{ t.pb|money_fr }} {{ agency.currency }}</span></div>
+  {% if t.profit is not none %}
+  <div class="stat-row"><span>{{ _("Coût") }}</span><span class="num">{{ t.cost|money_fr }} {{ agency.currency }}</span></div>
+  <div class="stat-row"><span>{{ _("Profit") }}</span><span class="num">{{ t.profit|money_fr }} {{ agency.currency }}</span></div>
+  <div class="stat-row"><span>{{ _("Marge") }}</span><span class="num">{{ t.margin }}</span></div>
+  {% endif %}
+  {% else %}
+  <p class="muted" id="today-no-sales">{{ _("Aucune vente aujourd'hui.") }}</p>
+  {% endif %}
+  <p><a class="card-link card-link-next" href="{{ t.link }}">{{ _("Journée d'aujourd'hui") }}</a></p>
+</section>
+{% endif %}

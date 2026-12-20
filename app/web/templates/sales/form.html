@@ -19,7 +19,7 @@
 
 {% if f.from_paste and not sale %}
 <p class="notice price-read" id="price-read" role="status">
-  {% if f.pb_read_amount is not none %}{{ _("P.B lu sur la ligne RM : %(pb)s %(cur)s", pb=f.pb_read_amount|money_fr, cur=agency.currency) }}{% else %}{{ _("P.B : aucun prix sur la ligne RM, à saisir") }}{% endif %}
+  {% if f.pb_read_amount is not none %}{{ _("P.B lu sur la ligne RM : %(pb)s %(cur)s", pb=f.pb_read_amount|money_fr, cur=agency.currency) }}{% elif ask and ask.kind == "partner" %}{{ _("P.B : calculé (coût + frais du partenaire)") }}{% else %}{{ _("P.B : aucun prix sur la ligne RM, à saisir") }}{% endif %}
   · {% if f.cost_read is not none %}{{ _("Coût Amadeus : %(cost)s %(cur)s", cost=f.cost_read|money_fr, cur=agency.currency) }}{% else %}{{ _("Coût Amadeus : à vérifier") }}{% endif %}
   · <strong>{{ _("Vente du %(day)s", day=sale_day|date_fr) }}</strong>
 </p>

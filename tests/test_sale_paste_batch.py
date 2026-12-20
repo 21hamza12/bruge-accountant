@@ -462,3 +462,9 @@ def test_the_list_pages_have_no_inline_script_or_style(env: Env) -> None:
     first = paste(c, pnr("three_adults_rm"))
     assert no_inline_code(first.text)
     assert 'href="/sales"' in first.text and 'href="/sales/new"' in first.text
+
+
+def test_the_issue_date_of_a_proposal_is_said_once(env: Env) -> None:
+    text = text_of(paste(env.staff_a(), pnr("three_adults_rm")).text)
+    assert "Émis le Émis le" not in text
+    assert text.count("Émis le 21 octobre 2026 · Vente du 21 octobre 2026") == 3

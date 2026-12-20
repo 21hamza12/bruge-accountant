@@ -28,8 +28,10 @@ CEILING = 12  # 7 to 10 per page (session, user, agency, signs, days, counts, ti
 # report's totals of yesterday, five statements at most, and one of counts), the accountant's 12
 # (yesterday's sales and one of counts). Phase I2 adds one to every home page: the person's own
 # questions of today (« Discussions récentes »), which uses up the last statement of margin.
+# « Aujourd'hui » adds one to the manager's home (today's sales); the accountant's comes in the
+# statement of her yesterday's sales, so her count does not move.
 # The staff home: 10 on SQLite, 12 on Postgres, under CEILING.
-MANAGER_HOME_CEILING = 18  # 16 on SQLite, 18 on Postgres (the tenant is bound in SQL there)
+MANAGER_HOME_CEILING = 19  # 17 on SQLite, 19 on Postgres (the tenant is bound in SQL there)
 ACCOUNTANT_HOME_CEILING = 15  # 13 on SQLite, 15 on Postgres
 
 

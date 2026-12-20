@@ -60,6 +60,8 @@ SALE_CREATED = "sale_created"
 SALE_EDITED = "sale_edited"
 SALE_VOIDED = "sale_voided"
 SALE_MOVED = "sale_moved"
+# « Annuler après clôture » (the manager, in one transaction): ids and counts only
+SALE_CANCELLED_AFTER_CLOSE = "sale_cancelled_after_close"
 DAY_OPENED = "day_opened"
 DAY_CLOSED = "day_closed"
 DAY_REOPENED = "day_reopened"

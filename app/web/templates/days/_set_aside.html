@@ -6,7 +6,7 @@
   <h2 class="card-title" id="set-aside-title">{{ _("Billets écartés (pas une vente)") }}</h2>
   <p class="muted">{{ _("Billets du rapport Amadeus qui n'ont jamais été des ventes, écartés avec un motif et validés par une deuxième personne. Ils restent dans le rapport et ne sont pas dans le TJQ APRES.") }}</p>
   <ul class="list-plain">
-    {% for t in set_aside %}<li><span class="mono">{{ t.doc_number }}</span> · {{ t.pax_name or "—" }} · <span class="mono">{{ t.sign or "—" }}</span>{% if t.total_doc is not none %} · {{ t.total_doc | money_fr }} {{ agency.currency }}{% endif %}<br><span class="muted">{{ _("Motif") }} : {{ t.reason }}</span></li>
+    {% for t in set_aside %}<li><span class="mono">{{ t.doc_number }}</span> · {{ t.pax_name or "—" }} · <span class="mono">{{ t.sign or "—" }}</span>{% if t.total_doc is not none %} · {{ t.total_doc | money_fr }} {{ agency.currency }}{% endif %}<br><span class="muted">{{ _("Motif") }} : {{ t.reason }}</span>{% if t.guided %}<br><span class="muted">{{ _("Vente annulée après la clôture par le gérant, sans deuxième validation.") }}</span>{% endif %}</li>
     {% endfor %}
   </ul>
 </section>

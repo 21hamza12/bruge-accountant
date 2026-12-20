@@ -50,6 +50,10 @@ enregistrée au nom de **« CLIENT »**.
 Après des corrections, touchez « Relancer la comparaison ». Quand c'est vous qui la relancez et
 qu'il ne reste aucun écart bloquant, la journée passe à **« Approuvée »**.
 
+**Le compteur « Écarts bloquants »** ne compte que ce qui bloque encore maintenant ; les écarts
+déjà réglés sont sur la ligne « Écarts réglés ». Sur téléphone, chaque écart s'affiche comme une
+fiche, avec ses boutons de réponse en dessous.
+
 ## 3. Valider les corrections
 
 Menu « À valider ». Vous y trouvez :
@@ -86,6 +90,18 @@ clôturée refuse toute modification de ses ventes, et le TJQ APRES est enregist
 **Rouvrir (gérant seulement)** : « Rouvrir la journée », un motif (5 caractères au moins), puis
 « Rouvrir la journée ». À la clôture suivante, une nouvelle version du TJQ APRES est enregistrée ;
 les anciennes restent dans « TJQ APRES enregistré ».
+
+**Annuler une vente après la clôture (gérant seulement).** Un client annule alors que la journée
+est déjà clôturée : ouvrez la vente, « Annuler après clôture », donnez le motif, puis « Oui,
+annuler la vente et clôturer à nouveau ». En une seule fois, l'application rouvre la journée,
+annule la vente, refait la comparaison, écarte les billets de cette vente « Pas une vente » avec
+le même motif (sans deuxième validation, et l'historique le dit) et clôture à nouveau avec un
+nouveau TJQ APRES. Si autre chose empêche la clôture, rien n'est changé et la page dit pourquoi :
+suivez alors le chemin habituel (rouvrir, annuler, relancer, clôturer). Le remboursement du
+client se fait ensuite depuis son compte, comme d'habitude.
+
+Après une vente modifiée ou annulée, le cadre « Avant de clôturer » demande de relancer la
+comparaison au lieu d'afficher « Tout est réglé ».
 
 ## 5. Télécharger le TJQ APRES
 
@@ -218,6 +234,9 @@ ventes directes et de ses paiements. Les agents ne voient rien de ces pages.
   vérification dans « Ventes sans client » reste sur le compte de son ancien client (ou du
   client proposé) jusqu'à ce qu'elle soit rattachée : elle est marquée « provisoire » et ne
   figurera pas dans une relance.
+- **Ventes sans client** : les ventes à crédit sont en haut, car elles changent ce qu'un client
+  doit. Les ventes payées au comptoir (jamais à « Crédit ») sont dans une deuxième liste, repliée,
+  « Ventes payées au comptoir » : rattachez-les quand vous avez le temps.
 - **Enregistrer un paiement** : montant, mode, date, référence, reçu par. Sans rien cocher, le
   paiement va aux ventes impayées les plus anciennes ; une vente cochée est payée d'abord. Ce qui
   dépasse reste en crédit. Une vente cochée reste à ce client : pour la changer de client,
@@ -413,6 +432,9 @@ Comptable et gérant ; les agents ne voient rien.
 En haut du tableau de bord, « Résumé du matin » montre la journée d'**hier** (le jour du
 calendrier d'avant, même un lundi : c'est alors le dimanche), comparée à avant-hier.
 
+- Au-dessus, le bloc **« Aujourd'hui »** donne les ventes saisies aujourd'hui : le gérant voit
+  ventes, billets, P.B total, coût, profit et marge (P.B moins coût, comme sur la page de la
+  journée) ; la comptable voit ventes, billets et P.B total ; les agents ne le voient pas.
 - **Le gérant** y voit les chiffres de « Bilan des ventes » pour ce jour : ventes, billets,
   remboursements s'il y en a, P.B, coût Amadeus, profit et marge. Le lien « Bilan des ventes
   d'hier » ouvre le détail.

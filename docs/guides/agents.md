@@ -102,6 +102,9 @@ signale les **écarts**. Pour les voir : « Tableau de bord », « Voir la journ
 | **Non envoyé** | un billet Amadeus que personne n'a saisi | « Saisir cette vente » ; ou, si ce billet ne sera jamais une vente (le client n'a pas pris le billet), « Pas une vente » avec un motif |
 | **Ailleurs**, **Numéro invalide** | le billet est sur un autre jour, ou le numéro est faux | corrigez la vente, ou demandez au gérant |
 
+Sur téléphone, chaque écart s'affiche comme une fiche : le type et le billet en haut, puis les
+valeurs, puis les boutons de réponse.
+
 Une annulation, ou un changement de coût, de numéro ou de type de billet, attend ensuite la validation du gérant ou de
 la comptable (« En attente de validation »).
 

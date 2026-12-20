@@ -3,13 +3,13 @@
 {% from "_bookings.html" import ticket_count %}
 {% block title %}{{ _("Tableau de bord") }}{% endblock %}
 {% block heading %}{{ _("Bonjour, %(name)s", name=shell.user.display_name or shell.user.phone) }}{% endblock %}
+{% block shell_class %} shell-home{% endblock %}
 {% block content %}
+{% set hero_sub = _("Vos billets, vos ventes et vos écarts du jour, en une question.") %}
+{% set greeting_is_heading = true %}
+{% include "_home_hero.html" %}
 <div class="home-narrow">
-<nav class="quick-actions" aria-label="{{ _("Accès rapides") }}">
-{% if shell.can_chat %}<p class="chat-entry"><a class="card-link quick-card" href="/chat">{{ icon("chat", small=true) }}{{ _("Discussion") }}</a></p>{% endif %}
-{% if shell.can_enter_sales %}<p><a class="card-link quick-card" href="/sales">{{ icon("list", small=true) }}{{ _("Mes ventes") }}</a></p>{% endif %}
-<p><a class="card-link quick-card" href="/days">{{ icon("stats", small=true) }}{{ _("Journées") }}</a></p>
-</nav>
+<h2 class="home-below-title">{{ _("Votre journée") }}</h2>
 {% if not shell.my_signs %}
   <section class="card empty">
     <h2 class="empty-title">{{ _("Aucun code agent") }}</h2>

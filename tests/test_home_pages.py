@@ -85,7 +85,7 @@ def test_the_staff_navigation_has_no_team_pages(env: Env) -> None:
     assert tabbar.count('class="tab"') == 5  # five fit a 320px screen
 
 
-def test_the_sidebar_logout_is_a_csrf_protected_post(env: Env) -> None:
+def test_the_logout_in_the_top_bar_is_a_csrf_protected_post(env: Env) -> None:
     env.load()
     with env.manager_a() as c:
         html = c.get("/").text

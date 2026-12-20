@@ -1,0 +1,72 @@
+{#- The top of both home pages (phase I, the « Iris » assistant screen): the orb, the greeting, the
+    question, the composer that posts to the chat, three quick actions and the person's own
+    questions of today. Inputs: shell, hero_sub, greeting_is_heading (the page's h1 already says
+    « Bonjour »), hints, recent_questions, max_paste_chars. Every link is one the role may open. -#}
+{% from "_icons.html" import icon %}
+<section class="hero" aria-labelledby="hero-title">
+  <span class="orb orb-hero" aria-hidden="true"></span>
+  <p class="hero-greeting"{% if greeting_is_heading %} aria-hidden="true"{% endif %}>{% if shell.user.display_name %}{{ _("Bonjour, %(name)s", name=shell.user.display_name) }}{% else %}{{ _("Bonjour") }}{% endif %}</p>
+  <h2 class="hero-title" id="hero-title">{{ _("Que voulez-vous faire ?") }}</h2>
+  <p class="hero-sub">{{ hero_sub }}</p>
+
+  {% if shell.can_chat %}
+  <div class="chat-entry">
+    <div class="composer">
+      <form class="composer-form" id="home-composer" method="post" action="/chat">
+        {% include "_csrf.html" %}
+        <label class="visually-hidden" for="home-chat-text">{{ _("Votre question pour la discussion") }}</label>
+        <textarea id="home-chat-text" name="text" rows="2" maxlength="{{ max_paste_chars }}" required autocomplete="off" enterkeyhint="send" aria-describedby="home-chat-note" placeholder="{{ _('Posez une question…') }}"></textarea>
+      </form>
+      <div class="composer-row">
+        {% if hints %}
+        <ul class="composer-hints" aria-label="{{ _('Exemples de questions') }}">
+          {% for hint in hints %}
+          <li>
+            <form class="hint-form" method="post" action="/chat">
+              {% include "_csrf.html" %}
+              <button class="hint-chip" type="submit" name="text" value="{{ hint }}">{{ hint }}</button>
+            </form>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        <button class="composer-send" type="submit" form="home-composer" aria-label="{{ _('Envoyer') }}" title="{{ _('Envoyer') }}">{{ icon("send") }}</button>
+      </div>
+    </div>
+    <p class="composer-note" id="home-chat-note">{{ _("La réponse s'ouvre dans la discussion. N'écrivez pas de données personnelles de clients : les questions libres sont lues par un service d'IA.") }}</p>
+  </div>
+  {% endif %}
+
+  <nav class="quick-actions" aria-label="{{ _("Accès rapides") }}">
+    {% if shell.sees_all %}
+      {% if shell.can_see_sales_report %}
+      <a class="card-link quick-card" href="/sales-report"><span class="qa-head"><span class="qa-icon qa-tone-1">{{ icon("trend", small=true) }}</span><span class="qa-title">{{ _("Bilan des ventes") }}</span></span><span class="qa-caption">{{ _("Chiffres et évolution") }}</span></a>
+      {% elif shell.can_validate %}
+      <a class="card-link quick-card" href="/flags/validate"><span class="qa-head"><span class="qa-icon qa-tone-1">{{ icon("approve", small=true) }}</span><span class="qa-title">{{ _("À valider") }}</span></span><span class="qa-caption">{{ _("Réponses en attente") }}</span></a>
+      {% else %}
+      <a class="card-link quick-card" href="/sales/new"><span class="qa-head"><span class="qa-icon qa-tone-1">{{ icon("ticket", small=true) }}</span><span class="qa-title">{{ _("Saisir une vente") }}</span></span><span class="qa-caption">{{ _("Une nouvelle vente") }}</span></a>
+      {% endif %}
+      <a class="card-link quick-card" href="/flags"><span class="qa-head"><span class="qa-icon qa-tone-2">{{ icon("check", small=true) }}</span><span class="qa-title">{{ _("Écarts à traiter") }}</span></span><span class="qa-caption">{{ _("Comparaison avec le rapport") }}</span></a>
+    {% else %}
+      {% if shell.can_enter_sales %}
+      <a class="card-link quick-card" href="/sales/new"><span class="qa-head"><span class="qa-icon qa-tone-1">{{ icon("ticket", small=true) }}</span><span class="qa-title">{{ _("Saisir une vente") }}</span></span><span class="qa-caption">{{ _("Une nouvelle vente") }}</span></a>
+      {% else %}
+      <a class="card-link quick-card" href="/uploads/new"><span class="qa-head"><span class="qa-icon qa-tone-1">{{ icon("upload", small=true) }}</span><span class="qa-title">{{ _("Envoyer un rapport") }}</span></span><span class="qa-caption">{{ _("Le rapport Amadeus du jour") }}</span></a>
+      {% endif %}
+      <a class="card-link quick-card" href="/flags"><span class="qa-head"><span class="qa-icon qa-tone-2">{{ icon("check", small=true) }}</span><span class="qa-title">{{ _("Écarts") }}</span></span><span class="qa-caption">{{ _("Vos billets à vérifier") }}</span></a>
+    {% endif %}
+      <a class="card-link quick-card" href="/days"><span class="qa-head"><span class="qa-icon qa-tone-3">{{ icon("stats", small=true) }}</span><span class="qa-title">{{ _("Journées") }}</span></span><span class="qa-caption">{{ _("Les jours, un par un") }}</span></a>
+  </nav>
+
+  {% if recent_questions %}
+  <section class="recent" aria-labelledby="recent-title">
+    <h3 class="recent-title" id="recent-title">{{ icon("clock", small=true) }}{{ _("Discussions récentes") }}</h3>
+    <ol class="recent-list">
+      {% for q in recent_questions %}
+      <li><a class="recent-row" href="/chat"><span class="recent-text">{{ q.text }}</span><time class="recent-time" datetime="{{ q.created_at.isoformat() }}">{{ _("Aujourd'hui, %(time)s", time=q.created_at.strftime("%H:%M")) }}</time></a></li>
+      {% endfor %}
+    </ol>
+    <a class="card-link card-link-next recent-more" href="/chat">{{ _("Voir plus") }}</a>
+  </section>
+  {% endif %}
+</section>

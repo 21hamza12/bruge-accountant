@@ -2,14 +2,13 @@
 {% from "_icons.html" import icon %}
 {% from "_bookings.html" import ticket_count %}
 {% block title %}{{ _("Tableau de bord") }}{% endblock %}
+{% block shell_class %} shell-home{% endblock %}
 {% block content %}
+{% set hero_sub = _("Une question sur les ventes, les écarts ou les comptes : la réponse vient de vos données.") %}
+{% set greeting_is_heading = false %}
+{% include "_home_hero.html" %}
+<h2 class="home-below-title">{{ _("Votre agence aujourd'hui") }}</h2>
 {% include "_morning_summary.html" %}
-<nav class="quick-actions" aria-label="{{ _("Accès rapides") }}">
-{% if shell.can_chat %}<p class="chat-entry"><a class="card-link quick-card" href="/chat">{{ icon("chat", small=true) }}{{ _("Discussion") }}</a></p>{% endif %}
-{% if shell.can_see_sales_report %}<p><a class="card-link quick-card" href="/sales-report">{{ icon("trend", small=true) }}{{ _("Bilan des ventes") }}</a></p>{% endif %}
-<p><a class="card-link quick-card" href="/flags">{{ icon("check", small=true) }}{{ _("Écarts") }}</a></p>
-<p><a class="card-link quick-card" href="/days">{{ icon("stats", small=true) }}{{ _("Journées") }}</a></p>
-</nav>
 {% include "_partner_alerts.html" %}
 {% include "_client_alerts.html" %}
 {% if day is none %}

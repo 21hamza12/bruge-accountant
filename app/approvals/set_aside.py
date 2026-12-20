@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -119,6 +120,36 @@ def set_aside_for_day(db: Session, actor: User, report_day: ReportDay) -> tuple[
             )
         )
     return tuple(out)
+
+
+def not_sent_raised(
+    db: Session, agency_id: int, report_day_id: int, docs: Iterable[str]
+) -> dict[int, datetime]:
+    """The « Non envoyé » flags ever raised on this day for these (normalised) ticket numbers:
+    flag id -> when it was raised. Reads only (the guard of « Annuler après clôture »)."""
+    rows = db.scalars(
+        select(ComparisonFlag).where(
+            ComparisonFlag.agency_id == agency_id,
+            ComparisonFlag.report_day_id == report_day_id,
+            ComparisonFlag.kind == FLAG_NOT_SENT,
+            ComparisonFlag.doc_number.in_(sorted(docs)),
+        )
+    ).all()
+    return {f.id: f.created_at for f in rows}
+
+
+def ever_answered_not_a_sale(db: Session, agency_id: int, flag_ids: Iterable[int]) -> bool:
+    """One of these flags was answered « Pas une vente » at some point. Reads only."""
+    found = db.scalars(
+        select(FlagDecision.id)
+        .where(
+            FlagDecision.agency_id == agency_id,
+            FlagDecision.flag_id.in_(list(flag_ids)),
+            FlagDecision.choice == CHOICE_NOT_A_SALE,
+        )
+        .limit(1)
+    ).first()
+    return found is not None
 
 
 def set_aside_docs(db: Session, agency_id: int, report_day_id: int) -> frozenset[str]:

@@ -70,7 +70,13 @@ from app.approvals.overrides import (
     validate_override,
     validation_queue,
 )
-from app.approvals.set_aside import SetAside, set_aside_docs, set_aside_for_day
+from app.approvals.set_aside import (
+    SetAside,
+    ever_answered_not_a_sale,
+    not_sent_raised,
+    set_aside_docs,
+    set_aside_for_day,
+)
 
 __all__ = [
     "AMADEUS_REASON",
@@ -99,7 +105,9 @@ __all__ = [
     "close_day",
     "corrections_for",
     "decisions_for",
+    "ever_answered_not_a_sale",
     "gate_status",
+    "not_sent_raised",
     "partner_digest",
     "partner_list",
     "partner_list_seen",

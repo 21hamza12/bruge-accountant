@@ -102,8 +102,9 @@ def test_the_home_page_sends_the_same_number_of_statements_for_2_or_12_partners(
     _more_partners(env, 10, 100)
     many = _home_statements(env, m)
     assert count(home(m), "partner-overdue-count") == 12
-    # 21 on Postgres since the morning summary (H3) added its six statements to this page
-    assert len(many) == len(few) <= 22, (len(few), len(many))
+    # 21 on Postgres since the morning summary (H3) added its six statements to this page;
+    # 23 since « Aujourd'hui » (20 Dec 2026) added one grouped read of the day's sales
+    assert len(many) == len(few) <= 23, (len(few), len(many))
     assert not any("snapshot" in statement for statement in many)
 
 

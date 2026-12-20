@@ -39,13 +39,9 @@ from app.clock import utc_now
 from app.comparison import normalise_doc
 from app.models import (
     AG_DIRECT,
-    CHOICE_NOT_A_SALE,
     DAY_CLOSED,
-    FLAG_NOT_SENT,
     SALE_VOIDED,
-    ComparisonFlag,
     DayEvent,
-    FlagDecision,
     ReportDay,
     SaleVersion,
     User,
@@ -154,14 +150,7 @@ def was_a_sale_at_first_close(
             }
     if not docs or not docs <= held:
         return False
-    not_sent = db.scalars(
-        select(ComparisonFlag).where(
-            ComparisonFlag.agency_id == actor.agency_id,
-            ComparisonFlag.report_day_id == report_day.id,
-            ComparisonFlag.kind == FLAG_NOT_SENT,
-            ComparisonFlag.doc_number.in_(sorted(docs)),
-        )
-    ).all()
+    not_sent = approvals.not_sent_raised(db, actor.agency_id, report_day.id, docs)
     if not not_sent:
         return True
     created = db.scalars(
@@ -171,18 +160,9 @@ def was_a_sale_at_first_close(
             SaleVersion.version_no == 1,
         )
     ).one()
-    if view.created_by_user_id == actor.id and any(f.created_at <= created for f in not_sent):
+    if view.created_by_user_id == actor.id and any(at <= created for at in not_sent.values()):
         return False
-    answered = db.scalars(
-        select(FlagDecision.id)
-        .where(
-            FlagDecision.agency_id == actor.agency_id,
-            FlagDecision.flag_id.in_([f.id for f in not_sent]),
-            FlagDecision.choice == CHOICE_NOT_A_SALE,
-        )
-        .limit(1)
-    ).first()
-    return answered is None
+    return not approvals.ever_answered_not_a_sale(db, actor.agency_id, not_sent)
 
 
 def cancelled_here(db: Session, agency_id: int, view: SaleView) -> bool:

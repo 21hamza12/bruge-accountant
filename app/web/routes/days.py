@@ -136,10 +136,14 @@ def day_view(
     counts = summary.counts if summary else None
     # Tickets of the report set aside as « Pas une vente » (decision 27): not sales, not flags.
     set_aside = approvals.set_aside_for_day(db, user, report_day) if report_day else ()
-    # The close gate (B9), read-only: what would stop a closer today.
+    # The close gate (B9), read-only: what would stop a closer today, and whether the flags still
+    # match the sales and the report (``stale``: the same check the close makes before it re-runs
+    # the comparison), so a sale changed since the run is never shown as « Tout est réglé ».
     can_close = report_day is not None and not closed and permissions.can_close_day(user)
     gate = (
-        approvals.gate_status(db, user, report_day, partner_tickets=summary.partner_not_in_report)
+        approvals.gate_status(
+            db, user, report_day, partner_tickets=summary.partner_not_in_report, check_stale=True
+        )
         if can_close and report_day and summary
         else None
     )

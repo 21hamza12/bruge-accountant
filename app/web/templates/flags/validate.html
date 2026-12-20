@@ -14,7 +14,7 @@
 <section class="card" aria-labelledby="answers-title">
   <h2 class="card-title" id="answers-title">{{ _("Réponses à valider") }}</h2>
   <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Réponses à valider (défilement horizontal)') }}">
-    <table class="table">
+    <table class="table table-stack">
       <caption class="visually-hidden">{{ _("Réponses d'agents en attente de validation") }}</caption>
       <thead>
         <tr>
@@ -31,14 +31,14 @@
       <tbody>
       {% for item in flag_items %}
         <tr>
-          <td>{{ item.day | date_fr }}</td>
-          <td class="mono">{{ item.row.doc_number }}</td>
-          <td>{% if item.issued %}{{ item.issued | date_fr }}{% else %}—{% endif %}</td>
-          <td>{{ item.row.field or item.row.kind }}</td>
-          <td class="num">{{ item.row.app_value }}</td>
-          <td class="num">{{ item.row.amadeus_value }}</td>
-          <td>{{ item.answer }}{% if item.reason %}<br><span class="muted">{{ _("Motif") }} : {{ item.reason }}</span>{% endif %}<br><span class="muted">{{ item.by }}</span></td>
-          <td>
+          <td class="cell-lead" data-label="{{ _('Jour') }}">{{ item.day | date_fr }}</td>
+          <td class="mono" data-label="{{ _('Billet') }}">{{ item.row.doc_number }}</td>
+          <td data-label="{{ _('Émis le') }}">{% if item.issued %}{{ item.issued | date_fr }}{% else %}—{% endif %}</td>
+          <td data-label="{{ _('Champ') }}">{{ item.row.field or item.row.kind }}</td>
+          <td class="num" data-label="{{ _('Application') }}">{{ item.row.app_value }}</td>
+          <td class="num" data-label="{{ _('Amadeus') }}">{{ item.row.amadeus_value }}</td>
+          <td data-label="{{ _("Réponse de l'agent") }}">{{ item.answer }}{% if item.reason %}<br><span class="muted">{{ _("Motif") }} : {{ item.reason }}</span>{% endif %}<br><span class="muted">{{ item.by }}</span></td>
+          <td class="cell-actions" data-label="{{ _('Décision') }}">
             {% if item.own %}
             {# Four eyes: whoever answered cannot validate. No dead button: say who can. #}
             <p class="muted own-answer">{{ _("Votre réponse : un autre validateur (le gérant ou la comptable) doit la valider.") }}</p>
@@ -74,7 +74,7 @@
 <section class="card" aria-labelledby="overrides-title">
   <h2 class="card-title" id="overrides-title">{{ _("Frais exceptionnels de partenaires") }}</h2>
   <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Frais exceptionnels (défilement horizontal)') }}">
-    <table class="table">
+    <table class="table table-stack">
       <caption class="visually-hidden">{{ _("Frais de partenaire saisis à la main, à valider") }}</caption>
       <thead>
         <tr>
@@ -90,13 +90,13 @@
       <tbody>
       {% for item in override_items %}
         <tr>
-          <td>{{ item.sale.day | date_fr }}</td>
-          <td><a href="/sales/{{ item.sale.id }}">{{ _("Vente #%(id)s", id=item.sale.id) }}</a></td>
-          <td class="mono">{{ item.sale.staff_sign }}</td>
-          <td class="num col-end">{{ item.sale.fee_applied | money_fr }} {{ agency.currency }}</td>
-          <td>{{ item.sale.fee_override_reason }}</td>
-          <td>{{ item.by }}</td>
-          <td>
+          <td class="cell-lead" data-label="{{ _('Jour') }}">{{ item.sale.day | date_fr }}</td>
+          <td data-label="{{ _('Vente') }}"><a href="/sales/{{ item.sale.id }}">{{ _("Vente #%(id)s", id=item.sale.id) }}</a></td>
+          <td class="mono" data-label="{{ _('Signe') }}">{{ item.sale.staff_sign }}</td>
+          <td class="num col-end" data-label="{{ _('Frais appliqués') }}">{{ item.sale.fee_applied | money_fr }} {{ agency.currency }}</td>
+          <td data-label="{{ _('Motif') }}">{{ item.sale.fee_override_reason }}</td>
+          <td data-label="{{ _('Saisi par') }}">{{ item.by }}</td>
+          <td class="cell-actions" data-label="{{ _('Décision') }}">
             {% if item.own %}
             <p class="muted own-answer">{{ _("Vous avez saisi ces frais : un autre validateur (le gérant ou la comptable) doit les valider.") }}</p>
             {% else %}

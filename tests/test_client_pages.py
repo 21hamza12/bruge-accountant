@@ -417,6 +417,80 @@ def test_attaching_by_hand_changes_the_record_only_when_asked(env: Env) -> None:
     assert event.details["fields"] == ["phone"] and P2 not in str(event.details)
 
 
+# --- sales paid at the counter are listed apart (decision of 20 December 2026) ---------------
+
+
+def _section(text: str) -> tuple[str, str]:
+    """The page before the counter section, and the counter section (empty when there is none)."""
+    before, _, rest = text.partition('<details class="counter-sales"')
+    return before, rest.split("</details>", 1)[0] if rest else ""
+
+
+def test_counter_sales_wait_apart_below_the_credit_sales(env: Env) -> None:
+    store(env, sale_data("ESMA", P1), sale_data("Ali Synth"))
+    store(
+        env, sale_data("Ali Synth", P2),  # on credit: it changes what Ali Synth owes
+        sale_data("Ali Synth", P2, payment_method="cash"),
+        sale_data("Ali Synth", P2, payment_method="bankily"),
+    )  # fmt: skip
+    with accountant(env) as c:
+        listed = html.unescape(c.get("/clients").text)
+        assert "Ventes sans client (1 à crédit, 2 au comptoir)" in listed
+        text = html.unescape(c.get("/clients/unattached").text)
+    assert "Ventes sans client (3)" in text
+    main, counter = _section(text)
+    assert counter, "the counter section is missing"
+    assert '<details class="counter-sales" open' not in text  # collapsed by default
+    assert "Ventes payées au comptoir (2)" in counter
+    assert "Rattacher cette vente à Ali Synth" in main and "Rattacher les 2" not in main
+    assert "Rattacher les 2 ventes à Ali Synth" in counter
+    assert counter.count('name="sale"') == 2 and main.count('name="sale"') == 1
+    assert "Toutes les ventes directes ont un client." not in text
+
+
+def test_a_counter_group_is_confirmed_from_its_own_section(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    waiting = store(
+        env, sale_data("ESMAA", P1, payment_method="cash"),
+        sale_data("ESMAA", P1, payment_method="cash"),
+    )  # fmt: skip
+    with accountant(env) as c:
+        assert "Ventes sans client (2)" in html.unescape(c.get("/clients").text)
+        page = c.get("/clients/unattached").text
+        main, counter = _section(html.unescape(page))
+        assert "Ventes payées au comptoir (2)" in counter
+        assert "Toutes les ventes directes ont un client." not in main
+        seen = re.findall(r'name="sale" value="([^"]*)"', page)
+        assert sorted(int(v.split(":")[0]) for v in seen) == sorted(waiting)
+        done = c.post(
+            "/clients/unattached/attach",
+            data={"csrf_token": csrf_for(c, "/clients"), "client_id": hidden(page, "client_id"),
+                  "sale": seen, "status": hidden(page, "status")},
+            follow_redirects=False,
+        )  # fmt: skip
+        assert done.headers["location"].endswith("fait=groupe")
+        after = c.get("/clients/unattached").text
+    assert "Toutes les ventes directes ont un client." in after
+    assert "counter-sales" not in after
+
+
+def test_a_sale_once_on_credit_stays_with_the_credit_sales(env: Env) -> None:
+    store(env, sale_data("ESMA", P1))
+    [sale] = store(env, sale_data("ESMAA", P1))
+    with owner_session(env.db.owner_url) as s:
+        rebind_tenant(s, env.seeded.agency_a)
+        user = s.scalars(select(User).where(User.id == env.seeded.manager_a)).one()
+        paid = sale_data("ESMAA", P1, payment_method="cash")
+        sales.edit_sale(s, user, sale, paid, "Payé finalement", now=T0)
+        s.commit()
+    with accountant(env) as c:
+        listed = html.unescape(c.get("/clients").text)
+        text = html.unescape(c.get("/clients/unattached").text)
+    assert "Ventes sans client (1)" in listed and "au comptoir" not in listed
+    main, counter = _section(text)
+    assert counter == "" and "Rattacher cette vente à ESMA" in main
+
+
 # --- groups only where one click is safe; undoing a confirmation (review 3) -----------------
 
 

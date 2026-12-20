@@ -430,3 +430,104 @@ def test_amounts_are_untouched_for_the_other_sales(w: FlagWorld) -> None:
         assert after[v.id].version_no == v.version_no
     assert sum((after[v.id].pb for v in others), Decimal(0)) > 0
     assert flags.is_current(w.db, w.manager, w.day())
+
+
+# --- the exception cannot be reached for a ticket that was not a sale at the first close ----------
+
+
+def flag_states(w: FlagWorld) -> list[tuple[int, str]]:
+    w.db.expire_all()
+    return [(f.id, f.status) for f in w.all_flags()]
+
+
+def refused_untouched(w: FlagWorld, sale_id: int) -> None:
+    before, flags_before = snapshot(w), flag_states(w)
+    view = sales.get_sale_for(w.db, w.manager, sale_id)
+    assert view is not None
+    with pytest.raises(days.DayError) as caught:
+        cancel_after_close.cancel_after_close(
+            w.db, w.manager, sale_id, REASON, expected_version=view.version_no,
+            now=LATER + timedelta(hours=1),
+        )  # fmt: skip
+    w.db.rollback()
+    assert str(caught.value) == cancel_after_close.NOT_FROM_FIRST_CLOSE
+    assert snapshot(w) == before and flag_states(w) == flags_before
+    assert w.day().status == "closed"
+    after = sales.get_sale_for(w.db, w.manager, sale_id)
+    assert after is not None and after.status == "active"
+
+
+def test_a_sale_entered_after_a_reopen_for_a_set_aside_ticket_is_refused(w: FlagWorld) -> None:
+    """The review's sequence: X is « Pas une vente » (validated by a second person), the day is
+    closed; the manager reopens, enters a sale holding X, closes, and tries the guided action."""
+    doc = issued_doc(w)
+    upload_id, _ = clear_day(w, skip=(doc,))
+    w.run()
+    flag = next(f for f in w.live() if f.kind == "not_sent" and f.doc_number == doc)
+    approvals.answer_flag(w.db, w.manager, flag.id, "not_a_sale", REASON, now=NOW)
+    approvals.validate_flag(w.db, w.accountant, flag.id, True, now=NOW)
+    w.db.commit()
+    close(w)
+    days.reopen_day(w.db, w.manager, w.day(), "Vente oubliée à saisir", now=LATER)
+    w.db.commit()
+    line = next(x for x in issued(w, upload_id) if x.doc_number == doc)
+    data = SaleInput(
+        tickets=[w.ticket_of(line)], ag_kind="direct", pb="88000", clt="Client Fictif",
+        payment_method="cash", staff_sign=line.staff_sign,
+    )  # fmt: skip
+    entered = sales.create_sale(w.db, w.manager, data, day=D20, now=LATER).sale
+    w.db.commit()
+    flags.run_comparison(w.db, w.manager, w.day(), now=LATER)
+    export_apres.close_day_with_export(w.db, w.manager, w.day(), now=LATER)
+    w.db.commit()
+    refused_untouched(w, entered.id)
+
+
+def test_a_sale_the_manager_entered_for_a_flagged_ticket_is_refused(w: FlagWorld) -> None:
+    doc = issued_doc(w)
+    upload_id, _ = clear_day(w, skip=(doc,))
+    w.run()  # X is « Non envoyé »
+    line = next(x for x in issued(w, upload_id) if x.doc_number == doc)
+    data = SaleInput(
+        tickets=[w.ticket_of(line)], ag_kind="direct", pb="88000", clt="Client Fictif",
+        payment_method="cash", staff_sign=line.staff_sign,
+    )  # fmt: skip
+    entered = sales.create_sale(w.db, w.manager, data, day=D20, now=NOW + timedelta(minutes=30))
+    w.db.commit()
+    flags.run_comparison(w.db, w.manager, w.day(), now=NOW + timedelta(minutes=30))
+    export_apres.close_day_with_export(w.db, w.accountant, w.day(), now=NOW + timedelta(hours=1))
+    w.db.commit()
+    refused_untouched(w, entered.sale.id)
+
+
+def test_a_sale_an_agent_entered_before_the_first_close_still_works(w: FlagWorld) -> None:
+    from tests.fixtures import synthetic_20oct as fx
+
+    doc = next(
+        str(x["DOC NUMBER"]) for x in fx.LINES if x["TRNC"] == "TKTT" and x["AS"] == "0004SV"
+    )
+    upload_id, _ = clear_day(w, skip=(doc,))
+    line = next(x for x in issued(w, upload_id) if x.doc_number == doc)
+    data = SaleInput(
+        tickets=[w.ticket_of(line, issue_date=D20)], ag_kind="direct", pb="88000",
+        clt="Client Fictif", payment_method="cash", staff_sign="0004SV",
+    )  # fmt: skip
+    entered = sales.create_sale(w.db, w.staff, data, now=NOW).sale
+    w.db.commit()
+    w.run()
+    close(w)
+    done = cancel(w, entered.id)
+    assert len(done.set_aside) == 1 and w.day().status == "closed"
+
+
+def test_the_banner_check_knows_a_guided_cancel_from_a_normal_one(w: FlagWorld) -> None:
+    target = closed_with(w, "cash")
+    cancel(w, target.id)
+    guided = sales.get_sale_for(w.db, w.manager, target.id)
+    assert guided is not None and cancel_after_close.cancelled_here(w.db, w.agency_id, guided)
+    other = next(v for v in sales.sales_for_day_for(w.db, w.manager, D20) if v.status == "active")
+    days.reopen_day(w.db, w.manager, w.day(), "Correction d'une vente", now=LATER)
+    sales.void_sale(w.db, w.manager, other.id, REASON, now=LATER)
+    w.db.commit()
+    normal = sales.get_sale_for(w.db, w.manager, other.id)
+    assert normal is not None and not cancel_after_close.cancelled_here(w.db, w.agency_id, normal)

@@ -36,15 +36,34 @@ from sqlalchemy.orm import Session
 
 from app import approvals, audit, days, export_apres, flags, permissions, sales
 from app.clock import utc_now
-from app.models import AG_DIRECT, DAY_CLOSED, SALE_VOIDED, ReportDay, User
+from app.comparison import normalise_doc
+from app.models import (
+    AG_DIRECT,
+    CHOICE_NOT_A_SALE,
+    DAY_CLOSED,
+    FLAG_NOT_SENT,
+    SALE_VOIDED,
+    ComparisonFlag,
+    DayEvent,
+    FlagDecision,
+    ReportDay,
+    SaleVersion,
+    User,
+)
 from app.reasons import MAX_REASON_LENGTH, ReasonError, required_reason
-from app.sales_rules import SaleView
+from app.sales_rules import SaleView, lines_from_json
 
 FORBIDDEN: Final = "Seul le gérant peut annuler une vente après la clôture."
 DAY_NOT_CLOSED: Final = (
     "La journée de cette vente n'est pas clôturée : utilisez « Annuler la vente »."
 )
 REOPEN_REASON: Final = "Annulation après clôture de la vente {sale_id} : {reason}"
+NOT_FROM_FIRST_CLOSE: Final = (
+    "Cette vente ne peut pas être annulée en une fois : elle (ou l'un de ses billets) n'était pas "
+    "une vente de la journée à sa première clôture, ou l'un de ses billets a déjà été signalé "
+    "« Non envoyé ». Faites-le pas à pas : rouvrez la journée, annulez la vente, relancez la "
+    "comparaison, répondez « Pas une vente », qu'une deuxième personne valide, puis clôturez."
+)
 NOTHING_CHANGED: Final = (
     "Rien n'a été changé : la journée reste clôturée et la vente active. "
     "Faites-le pas à pas : rouvrez la journée, annulez la vente, traitez les écarts, "
@@ -96,6 +115,104 @@ def _reopen_reason(sale_id: int, reason: str) -> str:
     return text[:MAX_REASON_LENGTH]
 
 
+def was_a_sale_at_first_close(
+    db: Session, actor: User, view: SaleView, report_day: ReportDay
+) -> bool:
+    """The guard of the narrow exception: the action may only set aside tickets that were a real
+    sale of this day when it was FIRST closed by the normal process. So: an active version of the
+    sale, filed on this day, made no later than the day's first close, held every ticket the sale
+    holds now (a sale entered, or a ticket added, after a reopen does not qualify); and no ticket
+    of the sale was ever answered « Pas une vente » on this day, nor flagged « Non envoyé » before
+    the acting manager entered the sale. Reads only."""
+    first_close = db.scalars(
+        select(DayEvent.created_at)
+        .where(
+            DayEvent.agency_id == actor.agency_id,
+            DayEvent.report_day_id == report_day.id,
+            DayEvent.kind == "close",
+        )
+        .order_by(DayEvent.id)
+        .limit(1)
+    ).first()
+    if first_close is None:
+        return False
+    docs = {normalise_doc(t.doc_number, t.airline) for t in view.tickets}
+    held: set[str] = set()
+    for version in db.scalars(
+        select(SaleVersion)
+        .where(
+            SaleVersion.agency_id == actor.agency_id,
+            SaleVersion.sale_id == view.id,
+            SaleVersion.created_at <= first_close,
+        )
+        .order_by(SaleVersion.version_no)
+    ):
+        held = set()
+        if not version.voided and version.report_day_id == report_day.id:
+            held = {
+                normalise_doc(t.doc_number, t.airline) for t in lines_from_json(version.tickets)
+            }
+    if not docs or not docs <= held:
+        return False
+    not_sent = db.scalars(
+        select(ComparisonFlag).where(
+            ComparisonFlag.agency_id == actor.agency_id,
+            ComparisonFlag.report_day_id == report_day.id,
+            ComparisonFlag.kind == FLAG_NOT_SENT,
+            ComparisonFlag.doc_number.in_(sorted(docs)),
+        )
+    ).all()
+    if not not_sent:
+        return True
+    created = db.scalars(
+        select(SaleVersion.created_at).where(
+            SaleVersion.agency_id == actor.agency_id,
+            SaleVersion.sale_id == view.id,
+            SaleVersion.version_no == 1,
+        )
+    ).one()
+    if view.created_by_user_id == actor.id and any(f.created_at <= created for f in not_sent):
+        return False
+    answered = db.scalars(
+        select(FlagDecision.id)
+        .where(
+            FlagDecision.agency_id == actor.agency_id,
+            FlagDecision.flag_id.in_([f.id for f in not_sent]),
+            FlagDecision.choice == CHOICE_NOT_A_SALE,
+        )
+        .limit(1)
+    ).first()
+    return answered is None
+
+
+def cancelled_here(db: Session, agency_id: int, view: SaleView) -> bool:
+    """This voided sale was cancelled by « Annuler après clôture »: its day was reopened with this
+    sale's reason, by the same person, at the very moment of its void version (one query, only
+    asked for by the page shown right after the action)."""
+    if view.status != SALE_VOIDED or view.reason is None:
+        return False
+    found = db.scalars(
+        select(DayEvent.id)
+        .join(
+            SaleVersion,
+            (SaleVersion.agency_id == DayEvent.agency_id)
+            & (SaleVersion.sale_id == view.id)
+            & (SaleVersion.version_no == view.version_no)
+            & (SaleVersion.created_at == DayEvent.created_at),
+        )
+        .where(
+            DayEvent.agency_id == agency_id,
+            DayEvent.report_day_id == view.report_day_id,
+            DayEvent.kind == "reopen",
+            DayEvent.actor_user_id == view.actor_user_id,
+            DayEvent.reason == _reopen_reason(view.id, view.reason),
+            SaleVersion.voided.is_(True),
+        )
+        .limit(1)
+    ).first()
+    return found is not None
+
+
 def cancel_after_close(
     db: Session,
     actor: User,
@@ -139,6 +256,8 @@ def cancel_after_close(
     report_day = _report_day(db, actor.agency_id, view.report_day_id)
     if report_day.status != DAY_CLOSED:
         raise days.DayError(DAY_NOT_CLOSED)
+    if not was_a_sale_at_first_close(db, actor, view, report_day):
+        raise days.DayError(NOT_FROM_FIRST_CLOSE)
     # From here on everything is written in the caller's transaction: all of it, or none.
     days.reopen_day(db, actor, report_day, _reopen_reason(view.id, clean), now=moment, ip=ip)
     voided = sales.void_sale(
@@ -171,10 +290,13 @@ __all__ = [
     "DAY_NOT_CLOSED",
     "FORBIDDEN",
     "NOTHING_CHANGED",
+    "NOT_FROM_FIRST_CLOSE",
     "CancelForbidden",
     "CancelResult",
     "cancel_after_close",
+    "cancelled_here",
     "counter_paid",
     "offered",
     "refusal",
+    "was_a_sale_at_first_close",
 ]

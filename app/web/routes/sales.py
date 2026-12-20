@@ -76,9 +76,12 @@ def sale_detail(
     auth: Auth,
     fait: Annotated[str | None, Query(max_length=32)] = None,
 ) -> Response:
-    return detail_page(
-        db, auth, clock, get_sale(db, auth, sale_id), cancelled_after_close=fait == DONE_AFTER_CLOSE
+    view = get_sale(db, auth, sale_id)
+    # The banner only for a sale this action really cancelled; looked up only when asked for.
+    done = fait == DONE_AFTER_CLOSE and cancel_after_close.cancelled_here(
+        db, auth.user.agency_id, view
     )
+    return detail_page(db, auth, clock, view, cancelled_after_close=done)
 
 
 @router.get("/{sale_id}/void")
@@ -138,7 +141,14 @@ def _day_of(db: Db, auth: AuthContext, view: SaleView) -> ReportDay | None:
 def sale_confirm_cancel_after_close(sale_id: DbId, db: Db, clock: Now, auth: Reopener) -> Response:
     """The confirmation step: nothing changes until the form on this page is posted."""
     view = get_sale(db, auth, sale_id)
-    problem = cancel_after_close.refusal(auth.user, view, _day_of(db, auth, view))
+    report_day = _day_of(db, auth, view)
+    problem = cancel_after_close.refusal(auth.user, view, report_day)
+    if (
+        problem is None
+        and report_day is not None
+        and not cancel_after_close.was_a_sale_at_first_close(db, auth.user, view, report_day)
+    ):
+        problem = cancel_after_close.NOT_FROM_FIRST_CLOSE
     if problem is not None:
         return detail_page(db, auth, clock, view, error=problem, status_code=409)
     return cancel_after_close_page(db, auth, view)

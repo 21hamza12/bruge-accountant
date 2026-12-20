@@ -33,6 +33,7 @@ from app.web.cookies import owner_session_cookie_name
 from app.web.csrf import SAFE_METHODS, origin_allowed, submitted_token, tokens_match
 from app.web.deps import client_ip, get_clock, get_session, get_settings
 from app.web.errors import ResponseException
+from app.web.security import OWNER_RESOLVED_STATE
 
 PASSWORD_PATH = "/owner/password"  # noqa: S105 - a path, not a secret
 
@@ -53,6 +54,9 @@ def get_owner(
     settings: Annotated[Settings, Depends(get_settings)],
     clock: Annotated[Clock, Depends(get_clock)],
 ) -> OwnerContext | None:
+    # Tells OwnerAreaGuardMiddleware that the cookie was looked up: a 400 from here on is the
+    # answer to a signed-in owner (or comes after require_owner's 404), not a body-parse error.
+    setattr(request.state, OWNER_RESOLVED_STATE, True)
     token = request.cookies.get(owner_session_cookie_name(settings))
     if not token:
         return None

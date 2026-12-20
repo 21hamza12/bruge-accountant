@@ -33,6 +33,7 @@ from app.web.security import (
     CSP,
     AllowedHostMiddleware,
     DefaultCacheControlMiddleware,
+    OwnerAreaGuardMiddleware,
     SecurityHeadersMiddleware,
 )
 
@@ -348,6 +349,7 @@ def test_middleware_order_is_pinned(make_app: MakeApp, web_settings: Settings) -
         DefaultCacheControlMiddleware,
         AllowedHostMiddleware,
         ErrorBoundaryMiddleware,
+        OwnerAreaGuardMiddleware,
         RequestBodyLimitMiddleware,
     ]
 
@@ -364,6 +366,7 @@ def test_cors_sits_between_cache_control_and_host_check(
         CORSMiddleware,
         AllowedHostMiddleware,
         ErrorBoundaryMiddleware,
+        OwnerAreaGuardMiddleware,
         RequestBodyLimitMiddleware,
     ]
 

@@ -318,3 +318,75 @@ def test_unlock_owner_clears_the_limits_of_every_address(
     assert owner_login(from_address(env, OWNER_IP)).status_code == 303
     assert owner_login(from_address(env, ATTACKER_IP)).status_code == 303
 
+
+# --- the standard 404 before routing and body parsing (review I1, L1) ---------------------------
+
+OWNER_POSTS = [path for method, path in ROUTES if method == "POST"] + ["/owner/no-such-page"]
+BAD_MULTIPART = {
+    "content": b"--x\r\nbad",
+    "headers": {"content-type": "multipart/form-data"},  # no boundary: cannot be parsed
+}
+VARYING = {"date", "content-length", "x-request-id"}
+
+
+def _shape(response: object) -> tuple[int, list[tuple[str, str]], str]:
+    """Status, headers and body, without what differs between any two responses."""
+    r = response  # an httpx response
+    headers = sorted(
+        (k.lower(), v)
+        for k, v in r.headers.items()  # type: ignore[attr-defined]
+        if k.lower() not in VARYING
+    )
+    return r.status_code, headers, r.text.split("Référence")[0]  # type: ignore[attr-defined]
+
+
+def test_the_owner_404_is_the_standard_404_with_its_security_headers(env: OwnerEnv) -> None:
+    c = env.anonymous()
+    unknown = c.get("/definitely-not-a-page")
+    for response in (c.get("/owner"), c.request("TRACE", "/owner"), c.post("/owner/agencies")):
+        assert _shape(response) == _shape(unknown)
+    assert "Content-Security-Policy" in unknown.headers and "X-Request-ID" in unknown.headers
+
+
+@pytest.mark.parametrize("who", ["anonymous", "manager_a", "forged"])
+def test_a_body_that_cannot_be_parsed_is_a_404_for_whoever_is_not_the_owner(
+    env: OwnerEnv, who: str
+) -> None:
+    if who == "forged":  # a well-formed cookie that names no owner session
+        c = env.manager_a()
+        c.cookies.set(env.owner_cookie, "A" * 43)
+    else:
+        c = getattr(env, who)()
+    reference = _shape(c.get("/owner/zzz"))
+    for raw in OWNER_POSTS:
+        path = raw.format(a=env.seeded.agency_a)
+        response = c.post(path, follow_redirects=False, **BAD_MULTIPART)  # type: ignore[arg-type]
+        assert _shape(response) == reference, (who, path)
+
+
+@pytest.mark.parametrize("method", ["TRACE", "CONNECT", "PROPFIND"])
+def test_methods_no_owner_route_uses_are_the_same_404_on_real_and_unknown_paths(
+    env: OwnerEnv, method: str
+) -> None:
+    for c in (env.anonymous(), env.manager_a(), env.owner()):
+        reference = _shape(c.get("/definitely-not-a-page"))
+        for path in ("/owner", "/owner/login", "/owner/agencies", "/owner/zzz", "/owner/payments"):
+            response = c.request(method, path)
+            assert _shape(response) == reference, (method, path)
+            assert "allow" not in response.headers
+
+
+def test_the_owner_still_signs_in_and_writes_behind_the_guard(env: OwnerEnv) -> None:
+    c = env.anonymous()
+    malformed = c.post("/owner/login", **BAD_MULTIPART)  # type: ignore[arg-type]
+    assert malformed.status_code == 400  # the public sign-in page answers like any public form
+    with env.owner() as owner:
+        path = f"/owner/agencies/{env.seeded.agency_a}/suspend"
+        assert owner_post(owner, path).status_code == 303
+        # A signed-in owner's own malformed body (a browser never sends one): a 404 when the
+        # route parses its form before the session lookup, the 400 when the lookup came first.
+        assert owner.post("/owner/agencies", **BAD_MULTIPART).status_code == 404  # type: ignore[arg-type]
+        assert owner.post(path, **BAD_MULTIPART).status_code == 400  # type: ignore[arg-type]
+        # A validation error after the lookup stays the owner's 400.
+        bad = owner.get("/owner/payments?agency=abc")
+        assert bad.status_code == 400

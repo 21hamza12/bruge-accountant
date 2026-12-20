@@ -17,9 +17,9 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from app.db import Base, make_engine, make_session_factory
 from app.db_roles import GRANTS
 from app.models import CHAT_MAX_TEXT, ChatMessage, User
-from app.repository import create_agency
 from app.tenancy import rebind_tenant
 from tests.conftest import alembic_config, migrate
+from tests.rls_support import create_agency_at_any_revision
 
 TABLE = "chat_messages"
 
@@ -46,7 +46,7 @@ def _world(url: str) -> W:
                 ("a", "agence-a", "+22212390101"),
                 ("b", "agence-b", "+22212390102"),
             ):
-                agency = create_agency(s, slug, slug.upper()).id
+                agency = create_agency_at_any_revision(s, slug, slug.upper())
                 rebind_tenant(s, agency)
                 user = User(agency_id=agency, phone=phone, role="staff")
                 s.add(user)

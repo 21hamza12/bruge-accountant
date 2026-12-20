@@ -1653,9 +1653,12 @@ def test_app_role_cannot_create_agencies_or_edit_the_schema_bookkeeping(
 ) -> None:
     db, _, _ = app_role_world
     with app_session(db) as s:
+        # INSERT is granted since 0026 (the owner adds agencies from the web), but a new agency
+        # still has to pass tenant_isolation: without the bound id it is refused.
         s.add(Agency(slug="new-one", name="New"))
-        with pytest.raises(ProgrammingError, match="permission denied"):
+        with pytest.raises(DBAPIError) as info:
             s.commit()
+        assert violates_rls(info.value)
     with app_session(db) as s:
         assert s.scalar(text("SELECT count(*) FROM alembic_version")) == 1
         with pytest.raises(ProgrammingError, match="permission denied"):
@@ -1864,7 +1867,25 @@ def test_the_exact_policies_installed(world: World) -> None:
         ("agency_details", "tenant_read", "SELECT"),
         ("agency_details", "tenant_insert", "INSERT"),
         ("agency_details", "tenant_update", "UPDATE"),
+        # migration 0026: the platform owner. Its own tables have owner policies only; on the
+        # older tables the owner binding reads agencies, users and sessions (counts and dates)
+        # and only it may update an agency (RESTRICTIVE owner_only_update).
+        ("platform_owners", "owner_login_lookup", "SELECT"),
+        ("platform_owners", "owner_self", "ALL"),
+        ("owner_sessions", "owner_session_lookup", "SELECT"),
+        ("owner_sessions", "owner_self", "ALL"),
+        ("owner_payments", "owner_read", "SELECT"),
+        ("owner_payments", "owner_insert", "INSERT"),
+        ("owner_payment_cancellations", "owner_read", "SELECT"),
+        ("owner_payment_cancellations", "owner_insert", "INSERT"),
+        ("agencies", "owner_read", "SELECT"),
+        ("agencies", "owner_update", "UPDATE"),
+        ("agencies", "owner_only_update", "UPDATE"),
+        ("users", "owner_read", "SELECT"),
+        ("user_sessions", "owner_read", "SELECT"),
     }
+    if db.mode == "app-role":  # only the separate app role needs the owner binding to INSERT
+        expected.add(("agencies", "owner_only_insert", "INSERT"))
     assert installed == expected
 
 

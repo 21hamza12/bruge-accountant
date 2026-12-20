@@ -18,7 +18,9 @@ failures count, so five successful logins in a row from one office (one NAT addr
 
 Known trade-off of any per-phone limit: someone who knows a phone number can use up its five
 attempts and delay the real owner by up to 15 minutes. The per-IP limit is what bounds how many
-phones one client can do this to.
+phones one client can do this to. The platform owner's sign-in avoids it: its tight limit is per
+phone and address (``owner_login_subject``), with a high ceiling per phone across addresses and
+the ``unlock-owner`` command to clear both.
 """
 
 from __future__ import annotations
@@ -36,6 +38,11 @@ from app.models import RateLimitBucket
 
 MAX_WINDOW_SECONDS = 3600  # the longest short window below; purge keeps one of them as a margin
 PURGE_CHUNK = 10_000  # rows per DELETE statement, so a big backlog never holds a long lock
+
+
+# A subject is one string, or a (group, member) pair: the pair's key starts with the group's
+# hash, so every member of one group can be cleared at once (``reset_group``).
+Subject = str | tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -121,6 +128,26 @@ CLIENT_READ_USER = Limit("client_read_user", 600, 3600)
 CLIENT_WRITE_USER = Limit("client_write_user", 300, 3600)
 # Guesses at the current password of a logged-in account (stolen-session brute force).
 PASSWORD_CHANGE_USER = Limit("password_change_user", 5, 15 * 60)
+# The platform owner (phase I). Sign-in, failures only like the agencies' login, on top of the
+# shared LOGIN_IP flood guard: 5 failures in 15 minutes per phone *and client address*
+# (``owner_login_subject``), so somebody who knows the owner's phone and guesses from one address
+# cannot keep the owner out when the owner signs in from another one ...
+OWNER_LOGIN_PHONE = Limit("owner_login_phone", 5, 15 * 60)
+# ... and 100 in 15 minutes per phone across every address, so guessing spread over many
+# addresses stays bounded. When that ceiling locks the owner out, ``unlock-owner`` clears both.
+OWNER_LOGIN_PHONE_ALL = Limit("owner_login_phone_all", 100, 15 * 60)
+
+
+def owner_login_subject(phone: str, ip: str | None) -> Subject:
+    """The subject of ``OWNER_LOGIN_PHONE``: the phone (the group, so ``reset_group`` can clear
+    every address of one phone) and the client address. A connection without an address shares
+    one bucket with the others that have none."""
+    return (phone, ip or "-")
+
+
+# Every owner write (add an agency, suspend, reactivate, record or cancel a payment): 120 an hour
+# for each owner stops a script or a stuck client, not a person.
+OWNER_WRITE = Limit("owner_write", 120, 3600)
 
 
 @dataclass(frozen=True)
@@ -144,9 +171,15 @@ def window_start(now: datetime, window_seconds: int) -> datetime:
     return datetime.fromtimestamp(epoch - epoch % window_seconds, UTC)
 
 
-def bucket_key(limit: Limit, subject: str) -> str:
-    digest = hashlib.sha256(subject.encode("utf-8", "surrogatepass")).hexdigest()
-    return f"{limit.name}:{digest}"
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def bucket_key(limit: Limit, subject: Subject) -> str:
+    if isinstance(subject, tuple):
+        group, member = subject
+        return f"{limit.name}:{_digest(group)}:{_digest(member)}"
+    return f"{limit.name}:{_digest(subject)}"
 
 
 def _upsert(dialect_name: str, key: str, start: datetime) -> Any:
@@ -163,7 +196,7 @@ def _upsert(dialect_name: str, key: str, start: datetime) -> Any:
     ).returning(RateLimitBucket.__table__.c.count)
 
 
-def hit(session: Session, limit: Limit, subject: str, now: datetime) -> RateDecision:
+def hit(session: Session, limit: Limit, subject: Subject, now: datetime) -> RateDecision:
     """Count one attempt for ``subject`` and say whether it is within the limit."""
     start = window_start(now, limit.window_seconds)
     statement = _upsert(session.get_bind().dialect.name, bucket_key(limit, subject), start)
@@ -177,7 +210,7 @@ def hit(session: Session, limit: Limit, subject: str, now: datetime) -> RateDeci
     )
 
 
-def refund(session: Session, limit: Limit, subject: str, now: datetime) -> None:
+def refund(session: Session, limit: Limit, subject: Subject, now: datetime) -> None:
     """Give one hit back in the current window (never below zero). The caller commits."""
     session.execute(
         update(RateLimitBucket)
@@ -190,12 +223,23 @@ def refund(session: Session, limit: Limit, subject: str, now: datetime) -> None:
     )
 
 
-def reset(session: Session, limit: Limit, subject: str) -> None:
-    """Forget every window of one subject (a successful login clears the phone). The caller
-    commits."""
-    session.execute(
+def reset(session: Session, limit: Limit, subject: Subject) -> int:
+    """Forget every window of one subject (a successful login clears the phone); returns how
+    many rows went. The caller commits."""
+    result = session.execute(
         delete(RateLimitBucket).where(RateLimitBucket.key == bucket_key(limit, subject))
     )
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+def reset_group(session: Session, limit: Limit, group: str) -> int:
+    """Forget every window of every ``(group, member)`` subject of one group (``unlock-owner``
+    clears one phone from every address); returns how many rows went. The caller commits."""
+    prefix = f"{limit.name}:{_digest(group)}:"
+    result = session.execute(
+        delete(RateLimitBucket).where(RateLimitBucket.key.startswith(prefix, autoescape=True))
+    )
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 def purge_expired_windows(session: Session, now: datetime) -> int:

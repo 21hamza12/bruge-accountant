@@ -8,7 +8,8 @@ message; the internal ``reason`` goes to the audit event only.
 Order inside ``authenticate`` (the route has already passed CSRF and the rate limits):
 
 1. the exact-phone lookup (the narrow ``login_lookup`` policy; nothing is bound yet),
-2. only when a user was found is the tenant bound to the user's agency,
+2. only when a user was found is the tenant bound to the user's agency; a deactivated user or
+   a user of an agency the platform owner suspended (phase I) fails here, at the same cost,
 3. the transaction is ended (``commit``), so no database connection is held while Argon2 runs
    (about 45 ms and 19 MiB per verification; a login flood must not pin the connection pool),
 4. the password is verified,
@@ -25,12 +26,13 @@ from sqlalchemy.orm import Session
 
 from app.auth import temp_passwords
 from app.auth.passwords import hash_password, needs_rehash, verify_dummy, verify_password
-from app.models import User
+from app.models import Agency, User
 from app.tenancy import bind_tenant, lookup_scope
 
 REASON_INVALID_PHONE = "invalid_phone"
 REASON_UNKNOWN_PHONE = "unknown_phone"
 REASON_INACTIVE = "inactive"
+REASON_AGENCY_SUSPENDED = "agency_suspended"
 REASON_NO_CREDENTIALS = "no_credentials"
 REASON_BAD_PASSWORD = "bad_password"  # noqa: S105 - an internal reason code, not a secret
 REASON_TEMP_UNUSABLE = "temp_password_expired_or_used"  # noqa: S105 - a reason code
@@ -58,6 +60,12 @@ def find_user_by_phone(db: Session, phone: str) -> User | None:
     return db.scalars(select(User).where(User.phone == phone)).one_or_none()
 
 
+def agency_is_suspended(db: Session, agency_id: int) -> bool:
+    """The platform owner suspended this agency (phase I). Read under the agency's own binding."""
+    suspended = db.scalar(select(Agency.suspended_at).where(Agency.id == agency_id))
+    return suspended is not None
+
+
 def authenticate(db: Session, phone: str | None, password: str, now: datetime) -> LoginResult:
     """``phone`` is the E.164 form, or None when what was typed is not a phone number."""
     if phone is None:
@@ -73,6 +81,10 @@ def authenticate(db: Session, phone: str | None, password: str, now: datetime) -
         db.commit()
         verify_dummy()
         return _fail(REASON_INACTIVE, user)
+    if agency_is_suspended(db, user.agency_id):
+        db.commit()
+        verify_dummy()
+        return _fail(REASON_AGENCY_SUSPENDED, user)
     if user.password_hash is not None:
         db.commit()  # release the connection; the user object stays usable (no expire on commit)
         if not verify_password(password, user.password_hash):

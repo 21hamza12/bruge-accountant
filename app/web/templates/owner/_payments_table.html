@@ -1,0 +1,44 @@
+{#- The payments table, shared by an agency's page and the list of every payment. -#}
+{% macro payments_table(payments, table_id, show_agency=false, cancel_forms=false) -%}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Paiements (défilement horizontal)') }}">
+  <table class="table" aria-labelledby="{{ table_id }}">
+    <thead>
+      <tr>
+        <th scope="col">{{ _("Payé le") }}</th>
+        {% if show_agency %}<th scope="col">{{ _("Agence") }}</th>{% endif %}
+        <th scope="col">{{ _("Montant") }}</th>
+        <th scope="col">{{ _("Moyen") }}</th>
+        <th scope="col">{{ _("Période couverte") }}</th>
+        <th scope="col">{{ _("Note") }}</th>
+        <th scope="col">{{ _("État") }}</th>
+        {% if cancel_forms %}<th scope="col">{{ _("Annuler") }}</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for p in payments %}
+      <tr>
+        <td class="num">{{ p.row.paid_on|date_fr }}</td>
+        {% if show_agency %}<td><a href="/owner/agencies/{{ p.row.agency_id }}">{{ p.agency_name }}</a></td>{% endif %}
+        <td class="num">{{ p.row.amount|money_fr }} {{ p.row.currency }}</td>
+        <td>{{ p.method_label }}</td>
+        <td class="num">{% if p.row.period_from %}{{ p.row.period_from|date_fr }} – {{ p.row.period_to|date_fr }}{% else %}-{% endif %}</td>
+        <td>{{ p.row.note or "-" }}</td>
+        <td>{% if p.cancelled %}<span class="pill pill-neutral">{{ _("Annulé") }}</span> <span class="muted">{{ p.cancellation.reason }}</span>{% else %}<span class="pill pill-green">{{ _("Compté") }}</span>{% endif %}</td>
+        {% if cancel_forms %}
+        <td>
+          {% if not p.cancelled %}
+          <form class="inline-form" method="post" action="/owner/agencies/{{ p.row.agency_id }}/payments/{{ p.row.id }}/cancel">
+            {% include "_csrf.html" %}
+            <label class="visually-hidden" for="reason-{{ p.row.id }}">{{ _("Raison de l'annulation") }}</label>
+            <input id="reason-{{ p.row.id }}" name="reason" type="text" required minlength="5" maxlength="500" placeholder="{{ _('Raison') }}">
+            <button class="btn btn-danger" type="submit">{{ _("Annuler") }}</button>
+          </form>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{%- endmacro %}

@@ -14,6 +14,9 @@
 * Rotation: a new token is issued at login and at password change (``create_session``), never a
   reused one; the old sessions are then revoked.
 * Revocation is a timestamp (``revoked_at``): instant, and the purge job removes the row later.
+* A suspended agency (``agencies.suspended_at``, set by the platform owner, phase I): its users'
+  sessions stop resolving at once, like a deactivated user's, and resolve again after a
+  reactivation if they have not expired. Read in the same statement as the user.
 
 The functions never commit except ``lookup_session`` when it has to write ``last_seen_at``;
 callers commit their own work.
@@ -29,7 +32,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import User, UserSession
+from app.models import Agency, User, UserSession
 from app.settings import Settings
 from app.tenancy import bind_tenant, lookup_scope, unbind_tenant
 
@@ -126,10 +129,15 @@ def lookup_session(
     if row is None or not _alive(row, now):
         return None
     bind_tenant(db, row.agency_id)  # same transaction as the lookup; the user is known now
-    user = db.scalars(
-        select(User).where(User.agency_id == row.agency_id, User.id == row.user_id)
+    # The user and their agency's suspension (phase I) in one statement, as before.
+    found = db.execute(
+        select(User, Agency.suspended_at)
+        .join(Agency, Agency.id == User.agency_id)
+        .where(User.agency_id == row.agency_id, User.id == row.user_id)
     ).one_or_none()
-    if user is None or not user.is_active:
+    user = found[0] if found is not None else None
+    suspended = found is not None and found[1] is not None
+    if user is None or not user.is_active or suspended:
         unbind_tenant(db)  # nobody is logged in: leave the request session unscoped
         return None
     if touch_session(db, row, now, policy):

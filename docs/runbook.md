@@ -222,8 +222,8 @@ decision for a later phase.
 
 ### Creating the first agency and manager
 
-`add-agency` and `bootstrap-agency` insert into `agencies`, which the app role may not do, so run
-them with the owner connection, from Render Shell (the password is read from a prompt, asked
+`add-agency` and `bootstrap-agency` insert into `agencies`, which the app role may do only from the
+platform owner's page (`/owner`, phase I; see below), so run them with the owner connection, from Render Shell (the password is read from a prompt, asked
 twice; it is never an argument and never printed):
 
 ```bash
@@ -295,6 +295,74 @@ generated, never typed.
 
 - [ ] Rehearse once on a scratch database: reset a test manager, log in with the printed password,
       change it, and check the audit row (Results).
+
+### The platform owner's account (`/owner`, phase I)
+
+The owner's area (`/owner`: the agencies, adding one, suspending one, the payments agencies make
+to you) has its own account, which belongs to no agency. It is created **only** from the command
+line, once migration 0026 has run (`init-db`), with the owner connection like `bootstrap-agency`
+(the app role may not insert an owner), from the Render Shell of the web service:
+
+```bash
+DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app create-owner \
+    --phone "+222 99 88 77 66" --name "Your Name"
+```
+
+The password is read from a hidden prompt, asked twice (or `--password-stdin`: the first line of
+standard input); it is never an argument, never printed and never logged, and the same password
+rules apply as for a manager. The command prints the new owner id and the **masked** phone, and
+records an `owner_created` audit event (no agency, the OS user who ran it). It refuses (exit code
+2, nothing created) a phone that already belongs to an owner, an invalid phone or a weak password.
+
+Then sign in at **`https://<your-domain>/owner/login`** (not `/login`: that page is for the
+agencies; an agency's account is never an owner's and the reverse). The first sign-in leads
+straight to the password change: choose a new password (10 characters at least) within 30
+minutes. Everything else under `/owner` answers "page not found" to anybody who is not signed in
+as the owner, agency managers included; that is on purpose.
+
+- [ ] After the deploy of phase I: create the owner account, sign in, change the password, open
+      `/owner` and check that every agency is listed (Results).
+- With a separate app role, migration 0026 also creates the RESTRICTIVE policy
+  `owner_only_insert` on `agencies` for that role (its INSERT of an agency needs the owner's
+  binding). `grant-app-role` creates or refreshes the same policy for the role it grants, so a
+  role created later and granted that way is held back too (safe to run again).
+- **The owner is locked out of the sign-in** ("too many attempts"): five wrong passwords from one
+  address lock that address for 15 minutes, and 100 from all addresses together lock the phone.
+  Somebody who knows the owner's phone can cause either. Clear the counters of that phone (every
+  address) from the Render Shell; nothing else changes:
+
+  ```bash
+  DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app unlock-owner --phone "+222 99 88 77 66"
+  ```
+
+  It prints the masked phone and how many counters went, records an `owner_unlocked` audit event
+  (no agency, the OS user who ran it), and refuses (exit code 2) a phone that is no owner's. If
+  it happens again and again, look at the `rate_limited` audit rows (`scope: owner_phone` /
+  `owner_phone_all`) and the addresses in the JSON log.
+- **A forgotten owner password**: set a new one with the owner connection (hidden prompt asked
+  twice, or `--password-stdin`; never an argument, never printed):
+
+  ```bash
+  DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app reset-owner-password --phone "+222 99 88 77 66"
+  ```
+
+  The new password must be changed at the next sign-in; every owner session is revoked and the
+  sign-in counters of the phone are cleared. Audited as `owner_password_reset` (masked phone,
+  OS user, no password or hash). Refuses (exit code 2) an unknown phone or a weak password.
+- Owner sessions are few and are not purged by `purge-expired`.
+- Adding an agency from `/owner/agencies/new` creates the agency and its first manager in one
+  transaction and shows the manager's **temporary password once** (valid 30 minutes, usable
+  once, forced change at the first sign-in, like the staff page). If it was lost or expired
+  before the manager signed in, the agency's page has "Nouveau mot de passe temporaire" for a
+  manager who never chose a password; a manager already in use is still reset with
+  `reset-password` above.
+- Suspending an agency (its page, "Suspendre l'agence") stops its users at once: they cannot sign
+  in (the usual "wrong phone or password" message) and their open sessions stop working. Nothing
+  is deleted; "Réactiver l'agence" gives the access back (sessions that had not expired work
+  again).
+- Payments agencies make to you are recorded by hand on the agency's page (cash, transfer,
+  mobile money, other). They are never edited or deleted: a mistake is cancelled with a reason,
+  and the totals (per currency) leave it out.
 
 ## 4. How does `X-Forwarded-For` arrive, and what is `TRUSTED_PROXY_HOPS`?
 

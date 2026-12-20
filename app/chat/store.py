@@ -95,6 +95,31 @@ def recent_user_texts(db: Session, user: User, now: datetime, limit: int) -> lis
     return list(reversed(asked))
 
 
+RECENT_QUESTIONS = 4  # « Discussions récentes » on the home page
+
+
+def recent_questions(
+    db: Session, user: User, now: datetime, limit: int = RECENT_QUESTIONS
+) -> list[ChatMessage]:
+    """The last ``limit`` messages this person typed today, newest first, for « Discussions
+    récentes » on the home page: their own words only (no reply, no pasted-screen placeholder),
+    from the same day the chat page shows, so « Voir plus » leads to them. One query."""
+    return list(
+        db.scalars(
+            select(ChatMessage)
+            .where(
+                ChatMessage.agency_id == user.agency_id,
+                ChatMessage.user_id == user.id,
+                ChatMessage.role == CHAT_USER,
+                ChatMessage.text != PASTE_PLACEHOLDER,
+                ChatMessage.created_at >= day_start(now),
+            )
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(limit)
+        )
+    )
+
+
 def recent(db: Session, user: User, now: datetime, limit: int = HISTORY) -> list[ChatMessage]:
     """The last ``limit`` messages of this user's conversation since the start of today (the
     application clock's day), oldest first. Earlier ones stay in the table, unshown."""

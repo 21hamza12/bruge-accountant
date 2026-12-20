@@ -27,9 +27,9 @@ from app.models import (
     Upload,
     User,
 )
-from app.repository import create_agency
 from app.tenancy import rebind_tenant
 from tests.conftest import alembic_config, migrate
+from tests.rls_support import create_agency_at_any_revision
 
 TABLES = ("flag_decisions", "day_acknowledgements")
 DAY = date(2026, 10, 20)
@@ -65,7 +65,7 @@ def _world(url: str) -> W:
                 ("a", "agence-a", "+22212390101"),
                 ("b", "agence-b", "+22212390102"),
             ):
-                agency = create_agency(s, slug, slug.upper()).id
+                agency = create_agency_at_any_revision(s, slug, slug.upper())
                 rebind_tenant(s, agency)
                 user = User(agency_id=agency, phone=phone, role="manager")
                 upload = Upload(

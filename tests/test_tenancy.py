@@ -38,7 +38,13 @@ def test_set_config_statement_is_transaction_local_and_parameterised() -> None:
 
 
 def test_lookup_keys_are_exactly_the_three_documented_ones() -> None:
-    expected = {"app.login_phone", "app.session_token_hash", "app.agency_slug"}
+    expected = {
+        "app.login_phone",
+        "app.session_token_hash",
+        "app.agency_slug",
+        "app.owner_login_phone",  # the platform owner (phase I, migration 0026)
+        "app.owner_session_token_hash",
+    }
     assert frozenset(expected) == LOOKUP_KEYS
 
 

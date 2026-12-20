@@ -33,6 +33,7 @@ from app.web.security import (
     CSP,
     AllowedHostMiddleware,
     DefaultCacheControlMiddleware,
+    OwnerAreaGuardMiddleware,
     SecurityHeadersMiddleware,
 )
 
@@ -348,6 +349,7 @@ def test_middleware_order_is_pinned(make_app: MakeApp, web_settings: Settings) -
         DefaultCacheControlMiddleware,
         AllowedHostMiddleware,
         ErrorBoundaryMiddleware,
+        OwnerAreaGuardMiddleware,
         RequestBodyLimitMiddleware,
     ]
 
@@ -364,6 +366,7 @@ def test_cors_sits_between_cache_control_and_host_check(
         CORSMiddleware,
         AllowedHostMiddleware,
         ErrorBoundaryMiddleware,
+        OwnerAreaGuardMiddleware,
         RequestBodyLimitMiddleware,
     ]
 
@@ -391,7 +394,12 @@ def mw_client(make_app: MakeApp, web_settings: Settings) -> Iterator[TestClient]
 
 def test_extra_middleware_runs_innermost(make_app: MakeApp, web_settings: Settings) -> None:
     app = make_app(web_settings, extra_middleware=[Middleware(Misbehaving)])
-    assert stack(app)[-3:] == [ErrorBoundaryMiddleware, RequestBodyLimitMiddleware, Misbehaving]
+    assert stack(app)[-4:] == [
+        ErrorBoundaryMiddleware,
+        OwnerAreaGuardMiddleware,
+        RequestBodyLimitMiddleware,
+        Misbehaving,
+    ]
 
 
 @pytest.mark.parametrize(

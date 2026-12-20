@@ -106,6 +106,21 @@ CLIENT_REPORT_DOWNLOADED = "client_report_downloaded"
 CLIENT_OPENING_ENTERED = "client_opening_balance_entered"
 CLIENT_OPENING_DECIDED = "client_opening_balance_decided"
 CLIENT_OPENING_CANCELLED = "client_opening_balance_cancelled"
+# The platform owner (phase I). Written with no agency (no tenant can read them back) and to the
+# JSON log: ids, amounts, dates and short reasons, never a phone in clear, a name or a password.
+OWNER_CREATED = "owner_created"  # the create-owner command
+OWNER_LOGIN_SUCCESS = "owner_login_success"
+OWNER_LOGIN_FAILURE = "owner_login_failure"
+OWNER_LOGOUT = "owner_logout"
+OWNER_PASSWORD_CHANGED = "owner_password_changed"  # noqa: S105 - an event name
+OWNER_PASSWORD_RESET = "owner_password_reset"  # noqa: S105 - the reset-owner-password command
+OWNER_UNLOCKED = "owner_unlocked"  # the unlock-owner command
+OWNER_AGENCY_CREATED = "owner_agency_created"
+OWNER_AGENCY_SUSPENDED = "owner_agency_suspended"
+OWNER_AGENCY_REACTIVATED = "owner_agency_reactivated"
+OWNER_MANAGER_PASSWORD_ISSUED = "owner_manager_temp_password_issued"  # noqa: S105 - an event name
+OWNER_PAYMENT_RECORDED = "owner_payment_recorded"
+OWNER_PAYMENT_CANCELLED = "owner_payment_cancelled"
 
 _SECRET_KEY = re.compile(r"password|passwd|token|secret|hash|csrf|cookie|credential", re.IGNORECASE)
 

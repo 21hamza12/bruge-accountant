@@ -1,0 +1,38 @@
+{% extends "owner/_layout.html" %}
+{% from "owner/_totals.html" import currency_totals %}
+{% from "owner/_payments_table.html" import payments_table %}
+{% block title %}{{ _("Paiements reçus") }}{% endblock %}
+{% block content %}
+<section class="card" aria-labelledby="filter-title">
+  <h2 class="card-title" id="filter-title">{{ _("Filtrer") }}</h2>
+  <form class="form" method="get" action="/owner/payments">
+    <div class="field">
+      <label for="agency">{{ _("Agence") }}</label>
+      <select id="agency" name="agency">
+        <option value="">{{ _("Toutes les agences") }}</option>
+        {% for a in agencies %}<option value="{{ a.id }}"{% if chosen.agency == a.id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="from">{{ _("Payé du") }}</label>
+      <input id="from" name="from" type="date" value="{{ chosen.from }}">
+    </div>
+    <div class="field">
+      <label for="to">{{ _("au") }}</label>
+      <input id="to" name="to" type="date" value="{{ chosen.to }}">
+    </div>
+    <button class="btn btn-primary" type="submit">{{ _("Afficher") }}</button>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="list-title">
+  <h2 class="card-title" id="list-title">{{ _("Paiements") }}</h2>
+  <p>{{ _("Total compté (hors paiements annulés)") }} : {{ currency_totals(totals) }}</p>
+  {% if payments %}
+  {{ payments_table(payments, "list-title", show_agency=true) }}
+  {% if payments|length >= limit %}<p class="help">{{ _("Seuls les %(n)d plus récents sont affichés ; le total les compte tous.", n=limit) }}</p>{% endif %}
+  {% else %}
+  <p class="empty">{{ _("Aucun paiement pour ce filtre.") }}</p>
+  {% endif %}
+</section>
+{% endblock %}

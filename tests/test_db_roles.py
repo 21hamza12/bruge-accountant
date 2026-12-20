@@ -9,8 +9,11 @@ import pytest
 from app.db_roles import (
     GRANT_EXEMPT,
     GRANTS,
+    OWNER_INSERT_CHECK,
+    OWNER_INSERT_POLICY,
     describe_privilege_problem,
     grant_statements,
+    owner_insert_policy_statement,
     quote_role,
     revoke_statements,
     validate_role_name,
@@ -131,3 +134,36 @@ def test_the_web_role_only_reads_the_ai_settings_and_only_appends_the_usage() ->
     ``ai_usage`` is append-only."""
     assert GRANTS["agency_ai_settings"] == "SELECT"
     assert GRANTS["ai_usage"] == "SELECT, INSERT"
+
+
+# --- the owner_only_insert policy of migration 0026 (review I1, L2) ------------------------------
+
+
+def test_the_owner_insert_policy_is_created_restrictive_for_the_granted_role() -> None:
+    statement = owner_insert_policy_statement("bruge_app", "public", None)
+    assert statement == (
+        f'CREATE POLICY {OWNER_INSERT_POLICY} ON "public"."agencies" AS RESTRICTIVE FOR INSERT '
+        f'TO "bruge_app" WITH CHECK ({OWNER_INSERT_CHECK})'
+    )
+    assert OWNER_INSERT_CHECK == "app_current_owner_id() IS NOT NULL"
+    # The same text as migration 0026's own policy.
+    from tests.test_migration_0026 import _module
+
+    module = _module()
+    assert module.APP_ROLE_INSERT_POLICY == OWNER_INSERT_POLICY
+    assert module.OWNER_BOUND == OWNER_INSERT_CHECK
+
+
+def test_an_existing_owner_insert_policy_is_extended_never_narrowed() -> None:
+    first = owner_insert_policy_statement("bruge_app", "public", ["bruge_app"])
+    assert first.startswith(f"ALTER POLICY {OWNER_INSERT_POLICY} ON ")
+    assert ' TO "bruge_app" WITH CHECK' in first  # running it again changes nothing
+    later = owner_insert_policy_statement("bruge_app_2", "public", ["bruge_app"])
+    assert ' TO "bruge_app", "bruge_app_2" WITH CHECK' in later  # the older role stays held back
+    public = owner_insert_policy_statement("bruge_app", "public", ["public"])
+    assert ' TO PUBLIC, "bruge_app" WITH CHECK' in public
+
+
+def test_the_owner_insert_policy_validates_the_role() -> None:
+    with pytest.raises(ValueError, match="APP_DB_ROLE"):
+        owner_insert_policy_statement('x"; DROP TABLE agencies; --', "public", None)

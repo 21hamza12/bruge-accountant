@@ -16,23 +16,36 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
-from sqlalchemy import DDL, Boolean, Connection, Engine, String, column, func, select, table
+from sqlalchemy import (
+    DDL,
+    Boolean,
+    Connection,
+    Engine,
+    String,
+    column,
+    func,
+    select,
+    table,
+)
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import SQLAlchemyError
 
 ROLE_ENV_VAR = "APP_DB_ROLE"
 _ROLE_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
-# table -> privileges for the app role. Read-only: agencies and alembic_version. DELETE exists
+# table -> privileges for the app role. Read-only: alembic_version. DELETE exists
 # only where a narrow policy limits it: sessions and temporary passwords (purge and revocation),
 # audit events (the 400-day retention policy), sign links and rate limit buckets. Never on
 # tickets, uploads, users or agencies. A test fails when a table is missing here and from
 # GRANT_EXEMPT, so a future table cannot silently go without a decision.
 GRANTS = {
-    "agencies": "SELECT",
+    # Phase I (migration 0026): the platform owner adds agencies from the web (INSERT, still
+    # through ``tenant_isolation``: id = the bound tenant) and suspends them (UPDATE, which the
+    # RESTRICTIVE ``owner_only_update`` policy allows under the owner binding only). Was SELECT.
+    "agencies": "SELECT, INSERT, UPDATE",
     "alembic_version": "SELECT",
     "uploads": "SELECT, INSERT, UPDATE",
     "tickets": "SELECT, INSERT, UPDATE",
@@ -116,7 +129,17 @@ GRANTS = {
     "client_opening_balance_cancellations": "SELECT, INSERT",
     # Phase H4 (migration 0025). The weekly advice is append-only (a regeneration is a new row).
     "weekly_advice": "SELECT, INSERT",
+    # Phase I (migration 0026): the platform owner. The web never creates an owner (the
+    # ``create-owner`` command does, with the owner connection): it reads and updates the owner's
+    # own row (password change). Sessions are written and revoked, never deleted by the web.
+    # Payments to the owner and their cancellations are append-only.
+    "platform_owners": "SELECT, UPDATE",
+    "owner_sessions": "SELECT, INSERT, UPDATE",
+    "owner_payments": "SELECT, INSERT",
+    "owner_payment_cancellations": "SELECT, INSERT",
 }
+# What the app role held on ``agencies`` before migration 0026: its downgrade puts this back.
+AGENCIES_BEFORE_0026 = "SELECT"
 # The tables migration 0003 grants on, frozen. 0003 passes this to ``apply_grants`` instead of
 # relying on GRANTS, which later phases extend: a fresh ``alembic upgrade head`` runs 0003 before
 # those tables exist, and a GRANT on a missing table fails. Never edit this list; a later
@@ -133,6 +156,13 @@ MIGRATION_0003_TABLES: tuple[str, ...] = (
     "rate_limit_buckets",
     "audit_events",
 )
+# Migration 0026 gives the app role INSERT on ``agencies`` for the owner's page, held back by a
+# RESTRICTIVE policy for that role: an agency is inserted only under the platform owner's
+# binding. ``apply_grants`` creates or refreshes it for the role it grants (``grant-app-role`` on
+# a role created later), once the owner's binding function of 0026 exists.
+OWNER_INSERT_POLICY = "owner_only_insert"
+OWNER_INSERT_CHECK = "app_current_owner_id() IS NOT NULL"
+OWNER_BINDING_FUNCTION = "app_current_owner_id()"
 # Tables deliberately given no privileges at all (with the reason, when there are any).
 GRANT_EXEMPT: frozenset[str] = frozenset()
 
@@ -143,6 +173,13 @@ _PG_ROLES = table(
     column("rolname", String),
     column("rolsuper", Boolean),
     column("rolbypassrls", Boolean),
+)
+_PG_POLICIES = table(
+    "pg_policies",
+    column("schemaname", String),
+    column("tablename", String),
+    column("policyname", String),
+    column("roles", postgresql.ARRAY(String)),
 )
 _log = logging.getLogger("alembic.runtime.migration")
 _PREPARER = postgresql.dialect().identifier_preparer  # type: ignore[no-untyped-call]
@@ -302,15 +339,63 @@ def configured_role(connection: Connection, raw: str, *, must_exist: bool) -> st
     return role
 
 
+def owner_insert_policy_statement(role: str, schema: str, existing: Sequence[str] | None) -> str:
+    """The statement that makes ``owner_only_insert`` hold back ``role``: CREATE it when the
+    policy does not exist (``existing`` is None), otherwise ALTER it to the roles it already
+    names plus ``role``, with the same check (so running it again changes nothing)."""
+    who = quote_role(role)
+    target = f"{_quote(schema)}.{_quote('agencies')}"
+    if existing is None:
+        return (
+            f"CREATE POLICY {OWNER_INSERT_POLICY} ON {target} AS RESTRICTIVE FOR INSERT "
+            f"TO {who} WITH CHECK ({OWNER_INSERT_CHECK})"
+        )
+    names = [name for name in existing if name != role]
+    kept = ["PUBLIC" if name == "public" else _quote(name) for name in names]
+    roles = ", ".join([*kept, who])
+    return (
+        f"ALTER POLICY {OWNER_INSERT_POLICY} ON {target} TO {roles} "
+        f"WITH CHECK ({OWNER_INSERT_CHECK})"
+    )
+
+
+def _ensure_owner_insert_policy(connection: Connection, role: str, schema: str) -> None:
+    """Create or refresh ``owner_only_insert`` for ``role``; nothing before migration 0026 (no
+    owner binding function yet) or when there is no ``agencies`` table."""
+    ready = connection.execute(
+        select(
+            func.to_regclass(f"{_quote(schema)}.agencies").is_not(None)
+            & func.to_regprocedure(OWNER_BINDING_FUNCTION).is_not(None)
+        )
+    ).scalar()
+    if not ready:
+        return
+    found = connection.execute(
+        select(_PG_POLICIES.c.roles).where(
+            _PG_POLICIES.c.schemaname == schema,
+            _PG_POLICIES.c.tablename == "agencies",
+            _PG_POLICIES.c.policyname == OWNER_INSERT_POLICY,
+        )
+    ).first()
+    existing = None if found is None else [str(name) for name in found[0]]
+    statement = owner_insert_policy_statement(role, schema, existing)
+    connection.execute(DDL(statement))  # type: ignore[no-untyped-call]
+
+
 def apply_grants(connection: Connection, role: str, tables: Iterable[str] | None = None) -> None:
     """Give ``role`` the privileges of GRANTS, on every table or only on ``tables``. Idempotent:
     safe to run again, for a role created after migration 0003 or to repair one that lost its
     grants. A migration passes its own tables, because GRANTS also names tables that a later
-    migration creates."""
+    migration creates. When ``agencies`` is granted (it is in GRANTS with INSERT since 0026),
+    the RESTRICTIVE ``owner_only_insert`` policy is created or refreshed for ``role`` too, so a
+    role granted after migration 0026 ran is held back like the one that existed then."""
     assert_grantable(connection, role)
     schema = _current_schema(connection)
-    for statement in (HARDENING, *grant_statements(role, schema, tables)):
+    names = list(GRANTS) if tables is None else list(tables)
+    for statement in (HARDENING, *grant_statements(role, schema, names)):
         connection.execute(DDL(statement))  # type: ignore[no-untyped-call]
+    if "agencies" in names:
+        _ensure_owner_insert_policy(connection, role, schema)
 
 
 def revoke_grants(connection: Connection, role: str, tables: Iterable[str] | None = None) -> None:
@@ -327,3 +412,22 @@ def revoke_table_grants(connection: Connection, role: str, tables: Iterable[str]
     who, where = quote_role(role), _quote(schema)
     for name in tables:
         connection.execute(DDL(f"REVOKE ALL ON {where}.{_quote(name)} FROM {who}"))  # type: ignore[no-untyped-call]
+
+
+_PRIVILEGE_WORDS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
+
+
+def set_table_privileges(
+    connection: Connection, role: str, table_name: str, privileges: str
+) -> None:
+    """Replace ``role``'s privileges on one table by exactly ``privileges`` (plain words of
+    SELECT, INSERT, UPDATE, DELETE). For a downgrade that gives a table back the privileges it had
+    before (migration 0026 on ``agencies``)."""
+    words = [word.strip() for word in privileges.split(",")]
+    if not words or any(word not in _PRIVILEGE_WORDS for word in words):
+        raise ValueError(f"unexpected privileges: {privileges!r}")
+    schema = _current_schema(connection)
+    who, where = quote_role(role), _quote(schema)
+    target = f"{where}.{_quote(table_name)}"
+    connection.execute(DDL(f"REVOKE ALL ON {target} FROM {who}"))  # type: ignore[no-untyped-call]
+    connection.execute(DDL(f"GRANT {', '.join(words)} ON {target} TO {who}"))  # type: ignore[no-untyped-call]

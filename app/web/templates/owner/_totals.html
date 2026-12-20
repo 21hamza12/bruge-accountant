@@ -1,0 +1,4 @@
+{#- Totals per currency (never added across currencies). -#}
+{% macro currency_totals(totals) -%}
+{% if totals %}{% for t in totals %}<span class="num">{{ t.total|money_fr }} {{ t.currency }}</span>{% if not loop.last %} · {% endif %}{% endfor %}{% else %}<span class="muted">-</span>{% endif %}
+{%- endmacro %}

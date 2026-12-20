@@ -17,9 +17,9 @@ from sqlalchemy.exc import DataError, DBAPIError, IntegrityError
 from app.db import Base, make_engine, make_session_factory
 from app.db_roles import GRANTS
 from app.models import AGENCY_DETAIL_LIMITS, AgencyDetails, User
-from app.repository import create_agency
 from app.tenancy import rebind_tenant
 from tests.conftest import alembic_config, migrate
+from tests.rls_support import create_agency_at_any_revision
 
 TABLE = "agency_details"
 
@@ -35,7 +35,7 @@ def _world(url: str) -> tuple[int, int, int, int]:
         with make_session_factory(engine)() as s:
             out: list[int] = []
             for slug, phone in (("agence-a", "+22212390201"), ("agence-b", "+22212390202")):
-                agency = create_agency(s, slug, slug.upper()).id
+                agency = create_agency_at_any_revision(s, slug, slug.upper())
                 rebind_tenant(s, agency)
                 manager = User(agency_id=agency, phone=phone, role="manager")
                 s.add(manager)

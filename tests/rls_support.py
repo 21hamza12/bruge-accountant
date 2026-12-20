@@ -5,12 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
-from sqlalchemy import Connection, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import Connection, Table, insert, select, text
+from sqlalchemy.orm import Session, make_transient_to_detached
 
 from app.db import make_engine, make_session_factory
 from app.models import (
+    Agency,
     AgencyAiSettings,
     AgencyDetails,
     AiUsage,
@@ -45,11 +47,56 @@ from app.models import (
     UserSession,
 )
 from app.parsing.amadeus import parse_report
-from app.repository import create_agency, import_report
+from app.repository import _next_agency_id, import_report
+from app.tenancy import lookup_scope, rebind_tenant
 from tests.builders import build_workbook, ticket_row
 from tests.conftest import SHA
 
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
+
+# The agencies columns every revision has (0001). Later migrations add columns to the model
+# (0026: suspended_at); an ORM insert names every mapped column, so it fails on a database
+# migrated only to an older revision.
+_FIRST_AGENCY_COLUMNS = ("id", "slug", "name", "currency", "created_at")
+
+
+def create_agency_at_any_revision(
+    session: Session, slug: str, name: str, currency: str = "MRU"
+) -> int:
+    """``app.repository.create_agency`` for the tests that seed a database at an older revision:
+    the same steps (Postgres takes the id first and binds the tenant to it, so the row passes
+    the row-level security of 0003), but a Core insert of the first columns only. Returns the
+    id and leaves the session bound to the new agency, holding the agency, like
+    ``create_agency``."""
+    agency_id = _next_agency_id(session)
+    values: dict[str, object] = {"slug": slug, "name": name, "currency": currency}
+    values["created_at"] = datetime.now(UTC)
+    if agency_id is not None:
+        rebind_tenant(session, agency_id)  # before the INSERT: its WITH CHECK compares the id
+        values["id"] = agency_id
+    assert set(values) <= set(_FIRST_AGENCY_COLUMNS)
+    agencies = cast(Table, Agency.__table__)
+    new_id = int(
+        session.execute(insert(agencies).values(values).returning(agencies.c.id)).scalar_one()
+    )
+    session.commit()
+    # The agency is put in the session as a loaded object: ``session.get(Agency, id)``
+    # (``import_report``) then finds it without a SELECT naming the newer columns.
+    known = Agency(id=new_id, suspended_at=None, **{k: v for k, v in values.items() if k != "id"})
+    make_transient_to_detached(known)
+    session.add(known)
+    # The identity map holds clean objects weakly: keep this one alive as long as the session.
+    session.info.setdefault("tests_seeded_agencies", []).append(known)
+    rebind_tenant(session, new_id)
+    return new_id
+
+
+def agency_exists_at_any_revision(session: Session, slug: str) -> bool:
+    """``get_agency_by_slug(...) is not None`` without loading the whole (newer) model."""
+    lookup_scope(session, "app.agency_slug", slug)
+    return session.scalar(select(Agency.id).where(Agency.slug == slug)) is not None
+
+
 # Not agency-scoped on purpose: the migration bookkeeping and the shared rate-limit counters.
 UNSCOPED_TABLES = frozenset({"alembic_version", "rate_limit_buckets"})
 
@@ -96,7 +143,7 @@ def seed_tenant(
     engine = make_engine(owner_url)
     try:
         with make_session_factory(engine)() as s:
-            agency_id = create_agency(s, slug, slug.upper()).id
+            agency_id = create_agency_at_any_revision(s, slug, slug.upper())
             user = User(agency_id=agency_id, phone=phone, role="manager")
             s.add(user)
             s.commit()

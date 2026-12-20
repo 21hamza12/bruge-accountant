@@ -322,14 +322,34 @@ as the owner, agency managers included; that is on purpose.
 
 - [ ] After the deploy of phase I: create the owner account, sign in, change the password, open
       `/owner` and check that every agency is listed (Results).
-- [ ] With a separate app role, migration 0026 also creates the RESTRICTIVE policy
-      `owner_only_insert` on `agencies` for that role (its INSERT of an agency needs the owner's
-      binding). A role created **later** and granted with `grant-app-role` does not get that
-      policy: run `alembic downgrade 0025` then `upgrade head` with `APP_DB_ROLE` set (or create
-      the policy by hand), or the new role could insert an agency outside the owner's page.
-- A forgotten owner password has no command of its own yet: ask for one (or reset the hash by
-  hand with the owner connection). Owner sessions are few and are not purged by
-  `purge-expired`.
+- With a separate app role, migration 0026 also creates the RESTRICTIVE policy
+  `owner_only_insert` on `agencies` for that role (its INSERT of an agency needs the owner's
+  binding). `grant-app-role` creates or refreshes the same policy for the role it grants, so a
+  role created later and granted that way is held back too (safe to run again).
+- **The owner is locked out of the sign-in** ("too many attempts"): five wrong passwords from one
+  address lock that address for 15 minutes, and 100 from all addresses together lock the phone.
+  Somebody who knows the owner's phone can cause either. Clear the counters of that phone (every
+  address) from the Render Shell; nothing else changes:
+
+  ```bash
+  DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app unlock-owner --phone "+222 99 88 77 66"
+  ```
+
+  It prints the masked phone and how many counters went, records an `owner_unlocked` audit event
+  (no agency, the OS user who ran it), and refuses (exit code 2) a phone that is no owner's. If
+  it happens again and again, look at the `rate_limited` audit rows (`scope: owner_phone` /
+  `owner_phone_all`) and the addresses in the JSON log.
+- **A forgotten owner password**: set a new one with the owner connection (hidden prompt asked
+  twice, or `--password-stdin`; never an argument, never printed):
+
+  ```bash
+  DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app reset-owner-password --phone "+222 99 88 77 66"
+  ```
+
+  The new password must be changed at the next sign-in; every owner session is revoked and the
+  sign-in counters of the phone are cleared. Audited as `owner_password_reset` (masked phone,
+  OS user, no password or hash). Refuses (exit code 2) an unknown phone or a weak password.
+- Owner sessions are few and are not purged by `purge-expired`.
 - Adding an agency from `/owner/agencies/new` creates the agency and its first manager in one
   transaction and shows the manager's **temporary password once** (valid 30 minutes, usable
   once, forced change at the first sign-in, like the staff page). If it was lost or expired

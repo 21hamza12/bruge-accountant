@@ -20,14 +20,19 @@ processing, no automatic monthly fee).
 * **The same machinery**: Argon2id and its concurrency slots (`app.auth.passwords`), the password
   policy, the same token and hash functions and session lifetimes (`app.auth.sessions`), the
   login CSRF double-submit cookie and the synchronizer token (`app.web.csrf`), the per-IP login
-  limit (`LOGIN_IP`) plus a per-phone owner limit (`OWNER_LOGIN_PHONE`, 5 failures in 15 min),
-  the dummy verification on every failure (no timing difference), one generic message.
+  limit (`LOGIN_IP`) plus two owner limits: `OWNER_LOGIN_PHONE`, 5 failures in 15 min per
+  phone **and client address** (so somebody who knows the phone and guesses from one address
+  cannot keep the owner out of another one), and `OWNER_LOGIN_PHONE_ALL`, 100 in 15 min per phone
+  across every address (spread-out guessing stays bounded); the dummy verification on every
+  failure (no timing difference), one generic message. `unlock-owner --phone ...` (owner
+  connection, audited with the masked phone) clears both for one phone.
 * **Created by the CLI only**: `python -m app create-owner --phone ... --name ...`, run with the
   owner database connection like `bootstrap-agency`. The password is read from two hidden
   prompts or `--password-stdin`, never an argument, never echoed or logged; the account must
   change it at its first sign-in (`must_change_password`, a 30-minute session that only reaches
   `/owner/password`). No web route can create an owner: the application role has no INSERT on
-  `platform_owners`.
+  `platform_owners`. A forgotten password: `reset-owner-password --phone ...` (same prompt or
+  `--password-stdin`, forced change at the next sign-in, every owner session revoked).
 
 ## 2. Row-level security: a second, separate binding
 
@@ -48,7 +53,7 @@ owner's id in `session.info`, `set_config('app.owner_id', id, true)` re-applied 
 | `owner_sessions` | `owner_session_lookup` (SELECT, exact hash), `owner_self` (ALL, own rows) | SELECT, INSERT, UPDATE |
 | `owner_payments` | `owner_read` (SELECT), `owner_insert` (INSERT, recorded by the bound owner) | SELECT, INSERT |
 | `owner_payment_cancellations` | `owner_read` (SELECT), `owner_insert` (INSERT, by the bound owner) | SELECT, INSERT |
-| `agencies` | `owner_read` (SELECT), `owner_update` (UPDATE), `owner_only_update` (RESTRICTIVE, UPDATE) | SELECT, **INSERT, UPDATE** (was SELECT) |
+| `agencies` | `owner_read` (SELECT), `owner_update` (UPDATE), `owner_only_update` (RESTRICTIVE, UPDATE), `owner_only_insert` (RESTRICTIVE, INSERT, for the app role) | SELECT, **INSERT, UPDATE** (was SELECT) |
 | `users` | `owner_read` (SELECT) | unchanged |
 | `user_sessions` | `owner_read` (SELECT) | unchanged |
 
@@ -62,16 +67,27 @@ role to insert it (the CLI used the owner connection). The INSERT still has to p
 `tenant_isolation` (`id = app_current_agency_id()`), so only the "take the id, bind it, insert"
 sequence of `repository.add_agency_with_manager` can write one. The restrictive
 `owner_only_update` policy means only an owner binding can change an agency row (suspension):
-an agency cannot un-suspend or rename itself even though UPDATE is granted.
+an agency cannot un-suspend or rename itself even though UPDATE is granted. Likewise the
+restrictive `owner_only_insert` policy, for the app role, lets it insert an agency only under
+the owner binding. Migration 0026 creates it for the role that exists then; `grant-app-role`
+(`db_roles.apply_grants`) creates or refreshes it for the role it grants, so a role created
+later is held back too.
 
 **What the owner reads across agencies, and nothing else.** `agencies` (metadata), `users`
-(counted: active accounts per agency) and `user_sessions` (the latest `last_seen_at` per agency:
-the "last activity" date). These three SELECT policies exist only for the owner binding. The
-row policy cannot hide columns, so the owner code is kept minimal and a guard test checks that
-`app/owner/` selects only aggregate columns of `users` and `user_sessions` (never a phone, name,
-hash or token) and imports no business model (sales, tickets, clients, partners, invoices,
-payments of clients, chat). Under the owner binding every business table shows zero rows (a
-Postgres test checks each one).
+(counted: active accounts per agency; and, on one agency's page, the id, name, phone and role of
+its managers who never chose a password, so the owner can issue them a new temporary password)
+and `user_sessions` (the latest `last_seen_at` per agency: the "last activity" date). These
+three SELECT policies exist only for the owner binding. The row policy cannot hide columns, so
+the owner code is kept minimal and guard tests check that the overview selects only aggregate
+columns of `users` and `user_sessions` (never a phone, name, hash or token), that the
+pending-managers query selects only those four columns (never a hash or a token), and that
+`app/owner/` imports no business model (sales, tickets, clients, partners, invoices, payments of
+clients, chat). Under the owner binding every business table shows zero rows (a Postgres test
+checks each one).
+
+*Possible later hardening* (not done): replace the owner's SELECT policies on `users` and
+`user_sessions` by SECURITY DEFINER functions that return only the counts, dates and the
+pending-manager columns, so even a mistake in the owner code could not read other columns.
 
 ## 3. Suspension
 
@@ -116,8 +132,14 @@ Everyone who is not a signed-in owner gets **404, not 403**, on every route but 
 anonymous visitors, agents, accountants and managers alike, for every method and every path
 under `/owner` (a catch-all route turns a method mismatch into a 404 too, so no 405 reveals a
 route). The owner check runs before CSRF and before the form is validated, so a POST does not
-answer differently either. A signed-in owner who still has to change the password is sent to
-`/owner/password`.
+answer differently either. In front of the routing, `OwnerAreaGuardMiddleware`
+(`app/web/security.py`) answers the same standard 404 (same body and security headers) for every
+`/owner` path but the sign-in page when the request has no owner cookie or one that cannot be a
+token, and for any method no owner route uses (TRACE, CONNECT, ...) on every `/owner` path: so a
+body that cannot be parsed (a multipart without boundary) is never parsed, and no 405 or `Allow`
+header names a route. With a plausible but unknown cookie, a 400 that comes back before the
+session lookup ran (a body-parse error) becomes the same 404. A signed-in owner who still has to
+change the password is sent to `/owner/password`.
 
 ## 6. What the owner sees, and does not
 
@@ -136,14 +158,14 @@ business, client names, the agency's audit rows, chat. An owner who opens an age
 | Privilege escalation agency → owner | Separate tables, cookie and binding; `bind_tenant`/`bind_owner` refuse each other; no web path creates an owner; an agency manager's session is never read by the owner pages. SQL injection remains out of scope of RLS, as for tenants (ORM only, code guard on `set_config`). |
 | CSRF | Login: double-submit cookie + Origin. Signed-in owner: synchronizer token on `owner_sessions` + Origin, on every unsafe method. |
 | Enumeration via 404/403 | Same 404 page for every non-owner, every method, every sub-path; the owner check runs first. `/owner/login` itself exists and says so (as `/login` does). |
-| Brute force | `LOGIN_IP` (shared with agencies) + `OWNER_LOGIN_PHONE`; failures only; dummy Argon2 on every failure; one generic message. |
-| Double submit | Payment `request_key`; one cancellation per payment; suspending a suspended agency changes nothing; the temporary-password page is the POST response only. |
+| Brute force | `LOGIN_IP` (shared with agencies) + `OWNER_LOGIN_PHONE` (per phone and address) + `OWNER_LOGIN_PHONE_ALL` (per phone, every address); failures only; dummy Argon2 on every failure; one generic message. |
+| Owner lock-out by somebody who knows the phone | The tight limit is per address: failures from one address do not block the owner elsewhere. If the ceiling across addresses is reached, `unlock-owner` clears it (owner connection). |
+| Double submit | Payment `request_key`; one cancellation per payment; suspending a suspended agency changes nothing; the temporary-password page is the POST response only; re-issuing a manager's temporary password carries the id of the latest one (`temp_passwords.latest_id`, the staff pages' guard), so a reload or double click issues nothing and keeps the password just shown. |
 | Temporary password exposure | Shown once in the POST response, `Cache-Control: no-store`, never in a URL, redirect, log or audit row; valid 30 minutes, single use, forced change (the existing flow). |
 | Flooding writes | `OWNER_WRITE` (120 an hour per owner) on every owner write, counted and committed before the write. |
 | Audit | Every owner write and sign-in is an audit event with no agency (`agency_id` NULL: no tenant can read it) and goes to the JSON log; ids, amounts and dates only. Creating an agency also writes `agency_bootstrapped` and `temp_password_issued` in the new agency. |
 
 ## 8. Not in this slice
 
-Purging expired owner sessions (few rows: one owner), resetting a forgotten owner password from
-the CLI, editing an agency's name or currency, invoices or receipts for the payments, any
+Purging expired owner sessions (few rows: one owner), editing an agency's name or currency, invoices or receipts for the payments, any
 automatic fee.

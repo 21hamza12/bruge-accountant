@@ -415,6 +415,41 @@ def _not_found(exc: OwnerError) -> None:
         raise HTTPException(status_code=404) from None
 
 
+def _suspend_page(
+    db: Session,
+    ctx: OwnerContext,
+    agency_id: int,
+    *,
+    error: str | None = None,
+    reason: str = "",
+    status_code: int = 200,
+) -> Response:
+    """The confirmation of a suspension: the agency, how many active accounts it locks out, the
+    reason asked for. Nothing is written."""
+    try:
+        row = owner_agencies.get_agency_row(db, agency_id)
+    except OwnerNotFound:
+        raise HTTPException(status_code=404) from None
+    if row.agency.is_suspended:
+        return _back(agency_id)
+    return page(
+        "owner/agency_suspend.html",
+        status_code=status_code,
+        headers=NO_STORE,
+        **_shell(ctx, ACTIVE_AGENCIES),
+        row=row,
+        error=error,
+        reason=reason,
+        min_reason=owner_agencies.MIN_SUSPEND_REASON,
+        max_reason=owner_agencies.MAX_SUSPEND_REASON,
+    )
+
+
+@router.get("/agencies/{agency_id}/suspend")
+def owner_agency_suspend_confirm(agency_id: DbId, db: Db, ctx: Signed) -> Response:
+    return _suspend_page(db, ctx, agency_id)
+
+
 @router.post("/agencies/{agency_id}/suspend", dependencies=[Depends(owner_csrf)])
 def owner_agency_suspend(
     request: Request,
@@ -422,15 +457,20 @@ def owner_agency_suspend(
     db: Db,
     clock: Annotated[Clock, Depends(get_clock)],
     ctx: Signed,
+    reason: Annotated[str, Form(max_length=2048)] = "",
 ) -> Response:
     now = clock()
     _write_budget(db, request, ctx, now)
     try:
-        owner_agencies.suspend(db, ctx.owner, agency_id, now=now, ip=client_ip(request))
+        owner_agencies.suspend(
+            db, ctx.owner, agency_id, reason=reason, now=now, ip=client_ip(request)
+        )
     except OwnerError as exc:
         db.rollback()
         _not_found(exc)
-        raise
+        return _suspend_page(
+            db, ctx, agency_id, error=str(exc), reason=reason[:500], status_code=400
+        )
     db.commit()
     return _back(agency_id)
 

@@ -100,5 +100,16 @@ def test_the_top_line_says_when_there_is_no_rm_price(env: Env) -> None:
     assert "aucun prix sur la ligne RM" in line and "Coût Amadeus" in line
 
 
+def test_the_top_line_of_a_partner_booking_without_rm_says_the_price_is_computed(
+    env: Env,
+) -> None:
+    """A partner sale's price is cost + the partner's fee: nothing to type."""
+    make_partner(env, "REND", "500")
+    text = PASTE_UNKNOWN_AGENCY.replace("AGENCE SYNTHESE VOYAGES - A.S.V.", "REND")
+    line = price_line(paste(env, text.replace("  4 RM 29000 MRU\n", "")))
+    assert "aucun prix sur la ligne RM" not in line and "à saisir" not in line
+    assert "calculé (coût + frais du partenaire)" in line and "Coût Amadeus" in line
+
+
 def test_no_price_line_on_a_plain_form(env: Env) -> None:
     assert 'id="price-read"' not in env.staff_a().get("/sales/new").text

@@ -9,8 +9,9 @@ import httpx2 as httpx
 import pytest
 from sqlalchemy import select
 
+from app import audit
 from app.cli import _SLUG_RE
-from app.models import Agency, TemporaryPassword, User
+from app.models import Agency, AuditEvent, TemporaryPassword, User
 from app.owner import agencies as owner_agencies
 from app.tenancy import bind_owner, rebind_tenant
 from tests.owner_support import OwnerEnv, owner_post, owner_token
@@ -28,6 +29,13 @@ from tests.web_support import (
 SECRET = re.compile(r'<p class="secret"><code>([A-Za-z0-9]+)</code></p>')
 EXPECTED = re.compile(r'name="expected_temp_id" value="(\d+)"')
 NEW_PHONE = "+22212345690"
+REASON = "Abonnement impayé depuis deux mois"
+
+
+def agency_name(env: OwnerEnv, agency_id: int) -> str:
+    with owner_session(env.db.owner_url) as s:
+        bind_owner(s, env.owner_id)
+        return s.scalars(select(Agency.name).where(Agency.id == agency_id)).one()
 
 
 @pytest.fixture
@@ -213,9 +221,10 @@ def test_a_suspended_agencys_users_are_refused_and_come_back_on_reactivation(
     assert manager.get("/staff").status_code == 200
     with env.owner() as c:
         path = f"/owner/agencies/{env.seeded.agency_a}"
-        assert owner_post(c, f"{path}/suspend").status_code == 303
+        assert owner_post(c, f"{path}/suspend", reason=REASON).status_code == 303
         assert "Suspendue depuis le" in c.get(path).text
-        assert owner_post(c, f"{path}/suspend").status_code == 303  # again: nothing changes
+        again = owner_post(c, f"{path}/suspend", reason=REASON)
+        assert again.status_code == 303  # again: nothing changes
     # The open session stops at once; a new sign-in gets the generic failure.
     assert manager.get("/staff", follow_redirects=False).headers["location"] == "/login"
     refused = login(env.factory(), PHONE_A, PASSWORD_A)
@@ -231,8 +240,74 @@ def test_a_suspended_agencys_users_are_refused_and_come_back_on_reactivation(
 
 def test_suspending_an_unknown_agency_is_a_404(env: OwnerEnv) -> None:
     with env.owner() as c:
-        assert owner_post(c, "/owner/agencies/999999/suspend").status_code == 404
+        assert owner_post(c, "/owner/agencies/999999/suspend", reason=REASON).status_code == 404
+        assert c.get("/owner/agencies/999999/suspend").status_code == 404
         assert owner_post(c, "/owner/agencies/999999/reactivate").status_code == 404
+
+
+# --- suspending takes two steps -------------------------------------------------------------------
+
+
+def test_the_suspend_button_leads_to_a_confirmation_page(env: OwnerEnv) -> None:
+    path = f"/owner/agencies/{env.seeded.agency_a}"
+    with env.owner() as c:
+        detail = c.get(path).text
+        # the agency's page links to the confirmation; it posts nothing itself
+        assert f'href="{path}/suspend"' in detail
+        assert f'action="{path}/suspend"' not in detail
+        page = c.get(f"{path}/suspend")
+        assert page.status_code == 200
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page.text))
+        name = agency_name(env, env.seeded.agency_a)
+        assert name in text
+        staff = re.search(r'<dt>Comptes actifs</dt><dd class="num">(\d+)</dd>', detail)
+        assert staff and int(staff.group(1)) >= 2
+        assert f"{staff.group(1)} comptes actifs seront déconnectés" in text, text
+        assert "Oui, suspendre l'agence" in text and "Annuler" in text
+        assert f'action="{path}/suspend"' in page.text
+        assert re.search(r'<textarea[^>]*name="reason"[^>]*required', page.text)
+        assert f'href="{path}"' in page.text  # « Annuler » goes back
+        assert "style=" not in page.text and "<script>" not in page.text
+    # nothing changed by opening it
+    assert env.manager_a().get("/staff").status_code == 200
+
+
+@pytest.mark.parametrize("reason", ["", "   ", "abcd", "x" * 201])
+def test_a_suspension_without_a_proper_reason_is_refused(env: OwnerEnv, reason: str) -> None:
+    path = f"/owner/agencies/{env.seeded.agency_a}"
+    with env.owner() as c:
+        r = owner_post(c, f"{path}/suspend", reason=reason)
+        assert r.status_code == 400
+        assert "Indiquez la raison de la suspension (5 à 200 caractères)." in r.text
+        assert "Oui, suspendre l'agence" in r.text  # the confirmation page again
+        assert "Suspendue depuis le" not in c.get(path).text
+    assert env.manager_a().get("/staff").status_code == 200  # still signed in
+
+
+def test_the_reason_is_kept_in_the_owner_audit_event(env: OwnerEnv) -> None:
+    path = f"/owner/agencies/{env.seeded.agency_a}"
+    with env.owner() as c:
+        assert owner_post(c, f"{path}/suspend", reason=f"  {REASON}  ").status_code == 303
+    with owner_session(env.db.owner_url) as s:
+        bind_owner(s, env.owner_id)
+        rows = s.scalars(
+            select(AuditEvent).where(AuditEvent.event_type == audit.OWNER_AGENCY_SUSPENDED)
+        ).all()
+    if env.db.mode != "sqlite":
+        return  # an unscoped row is never readable back on Postgres (test_owner_access)
+    [event] = rows
+    assert event.details["reason"] == REASON
+    assert event.details["agency_id"] == env.seeded.agency_a
+
+
+def test_reactivation_stays_one_click(env: OwnerEnv) -> None:
+    path = f"/owner/agencies/{env.seeded.agency_a}"
+    with env.owner() as c:
+        assert owner_post(c, f"{path}/suspend", reason=REASON).status_code == 303
+        detail = c.get(path).text
+        assert f'action="{path}/reactivate"' in detail
+        assert owner_post(c, f"{path}/reactivate").status_code == 303
+        assert "Suspendue depuis le" not in c.get(path).text
 
 
 def test_the_dashboard_shows_counts_and_dates_only(env: OwnerEnv) -> None:

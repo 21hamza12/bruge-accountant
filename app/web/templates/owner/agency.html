@@ -26,10 +26,7 @@
   </form>
   {% else %}
   <p class="help">{{ _("Une agence suspendue ne peut plus se connecter : ses utilisateurs sont déconnectés à leur prochaine page. Rien n'est effacé ; la réactivation leur rend l'accès.") }}</p>
-  <form class="inline-form" method="post" action="/owner/agencies/{{ row.agency.id }}/suspend">
-    {% include "_csrf.html" %}
-    <button class="btn btn-danger" type="submit">{{ _("Suspendre l'agence") }}</button>
-  </form>
+  <p><a class="btn btn-danger" href="/owner/agencies/{{ row.agency.id }}/suspend">{{ _("Suspendre l'agence") }}</a></p>
   {% endif %}
 </section>
 

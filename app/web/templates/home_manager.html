@@ -8,6 +8,7 @@
 {% set greeting_is_heading = false %}
 {% include "_home_hero.html" %}
 <h2 class="home-below-title">{{ _("Votre agence aujourd'hui") }}</h2>
+{% include "_today_summary.html" %}
 {% include "_morning_summary.html" %}
 {% include "_partner_alerts.html" %}
 {% include "_client_alerts.html" %}
@@ -75,7 +76,7 @@
 
   <section class="card" aria-labelledby="agents-title">
     <div class="card-head">
-      <h2 class="card-title" id="agents-title">{{ _("Par agent") }}</h2>
+      <h2 class="card-title" id="agents-title">{{ _("Billets du rapport par agent") }}</h2>
       <a class="card-link card-link-next" href="/sales?date={{ day.isoformat() }}">{{ _("Ventes du jour") }}</a>
     </div>
     {% for agent in summary.agents %}
@@ -83,7 +84,7 @@
       <div class="agent-row-head">
         <span class="agent-row-name">{% if owners.get(agent.staff_sign) %}{{ owners[agent.staff_sign] }}{% else %}<span class="error">{{ _("Non attribué") }}</span>{% endif %} <span class="agent-code">{{ agent.staff_sign }}</span></span>
       </div>
-      <span class="agent-row-meta num">{{ agent.total_cost|money_fr }} {{ agency.currency }} · {{ ticket_count(agent.ticket_count) }}</span>
+      <span class="agent-row-meta num">{{ _("Coût") }} {{ agent.total_cost|money_fr }} {{ agency.currency }} · {{ ticket_count(agent.ticket_count) }}</span>
     </div>
     {% endfor %}
     <div class="subsection">

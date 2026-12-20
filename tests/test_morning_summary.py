@@ -151,6 +151,105 @@ def test_the_figures_follow_the_sales_report_exactly(env: Env, kind: str) -> Non
         assert "Remboursements" not in expected and "Commission des compagnies" not in expected
 
 
+# --- « Aujourd'hui »: today's entered sales -------------------------------------------------------
+
+
+def today_block(html: str) -> str:
+    """The text of the « Aujourd'hui » section, or '' when there is none."""
+    found = re.search(r'<section class="card"[^>]*id="today-summary">(.*?)</section>', html, re.S)
+    return text_of(found.group(1)) if found else ""
+
+
+def today_rows(html: str) -> dict[str, str]:
+    part = html.split('id="today-summary"')[1].split("</section>")[0]
+    found = re.findall(
+        r'<div class="stat-row"[^>]*><span>(.*?)</span><span class="num">(.*?)</span></div>', part
+    )
+    return {text_of(k).strip(): text_of(v).strip() for k, v in found}
+
+
+def sell_today(env: Env) -> None:
+    enter(env.manager_a(), tk(D1, COST), staff_sign=SIGN, day=TODAY, pb=PB)
+
+
+def test_the_manager_sees_todays_sales_with_cost_profit_and_margin(env: Env) -> None:
+    sell_today(env)
+    enter(env.manager_a(), tk(D2, "1000"), staff_sign=SIGN, day=YESTERDAY, pb="1100")
+    html = env.manager_a().get("/").text
+    shown = today_block(html)
+    assert "Aujourd'hui" in shown and "18 octobre 2026" in shown
+    assert today_rows(html) == {
+        "Ventes": "1",
+        "Billets": "1",
+        "P.B total": fr(77777) + " MRU",
+        "Coût": fr(54321) + " MRU",
+        "Profit": PROFIT + " MRU",
+        "Marge": MARGIN,
+    }
+    assert f'href="/days/{TODAY}"' in html.split('id="today-summary"')[1].split("</section>")[0]
+    # above « Résumé du matin »
+    assert html.index('id="today-summary"') < html.index('id="morning-summary"')
+
+
+def test_the_manager_today_figures_are_those_of_the_day_page(env: Env) -> None:
+    sell_today(env)
+    c = env.manager_a()
+    day_page = text_of(c.get(f"/days/{TODAY}").text)
+    found = today_rows(c.get("/").text)
+    assert found["Profit"].removesuffix(" MRU") in day_page
+    assert found["P.B total"].removesuffix(" MRU") in day_page
+
+
+def test_the_accountant_sees_todays_count_and_pb_never_cost_profit_or_margin(env: Env) -> None:
+    sell_today(env)
+    html = accountant(env).get("/").text
+    shown = today_block(html)
+    assert today_rows(html) == {"Ventes": "1", "Billets": "1", "P.B total": fr(77777) + " MRU"}
+    for word in ("Coût", "Profit", "Marge", "marge", "profit"):
+        assert word not in shown, word
+    for amount in (fr(54321), PROFIT, MARGIN):
+        assert amount not in html, amount  # not on the whole page
+
+
+def test_the_accountants_today_figures_never_sum_a_cost(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sell_today(env)
+    c = accountant(env)
+
+    def no_cost(*args: Any) -> Any:
+        raise AssertionError("a cost was summed for the accountant")
+
+    monkeypatch.setattr(sales_rules, "sale_cost", no_cost)
+    assert today_rows(c.get("/").text)["P.B total"] == fr(77777) + " MRU"
+
+
+def test_an_agent_gets_no_today_block_and_no_total(env: Env) -> None:
+    sell_today(env)
+    enter(env.manager_a(), tk(D2, "1000"), staff_sign=SIGN, day=TODAY, pb="1100")
+    html = env.staff_a().get("/").text
+    assert 'id="today-summary"' not in html and "Aucune vente aujourd'hui." not in html
+    for amount in (fr(78877), fr(55321), fr(77777), PROFIT, MARGIN, fr(23556)):
+        assert amount not in html, amount
+
+
+@pytest.mark.parametrize("role", ["manager", "accountant"])
+def test_no_sale_today_is_an_empty_state(env: Env, role: str) -> None:
+    sell_yesterday(env)
+    c = env.manager_a() if role == "manager" else accountant(env)
+    html = c.get("/").text
+    assert "Aucune vente aujourd'hui." in today_block(html)
+    assert today_rows(html) == {}
+
+
+def test_another_agency_never_sees_todays_figures(env: Env) -> None:
+    sell_today(env)
+    html = env.manager_b().get("/").text
+    assert "Aucune vente aujourd'hui." in today_block(html)
+    for amount in (fr(77777), fr(54321), PROFIT):
+        assert amount not in html, amount
+
+
 # --- sales left out of the figures ----------------------------------------------------------------
 
 TO_CORRECT_LINK = (
@@ -403,7 +502,9 @@ def _grow(env: Env) -> None:
         enter(c, tk(f"399{day[-2:]}00000", "800"), staff_sign=SIGN, day=day, pb="900")
 
 
-@pytest.mark.parametrize(("role", "added"), [("manager", 6), ("accountant", 2), ("staff", 0)])
+# The manager's « Aujourd'hui » reads today's sales (one statement); the accountant's comes with
+# the sales of yesterday and the day before, in the same statement.
+@pytest.mark.parametrize(("role", "added"), [("manager", 7), ("accountant", 2), ("staff", 0)])
 def test_the_block_adds_a_fixed_number_of_statements(
     env: Env, monkeypatch: pytest.MonkeyPatch, role: str, added: int
 ) -> None:

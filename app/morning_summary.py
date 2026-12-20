@@ -17,11 +17,15 @@ days not closed and flags waiting. docs/design/18-reports-plan.md §1 and « H3 
   read, ``client_alerts`` and ``partner_alerts``: no statement more), the days not closed (count and
   oldest) and the flags waiting (open or answered), in one statement of counts.
 * **Agents** get nothing (None): what they may see is already on their home page.
+* **« Aujourd'hui »** (``TodayFigures``, above the summary): the sales filed under today as the
+  day page counts them (``sales.day_totals``), the page it links to. The manager gets sales,
+  tickets, P.B total, cost, profit and margin (one statement more); the accountant the counts and
+  the P.B total, read in the statement of her yesterday's sales (no statement more, no cost).
 
 A fixed number of statements whatever the data: the manager adds the report's totals (five at
-most) and one; the accountant adds two; an agent none. When a statement fails the home page opens
-without the block, as for the client alerts: rolled back, the tenant binding put back, logged by
-the error's type and the agency's id only.
+most), one of counts and today's sales; the accountant adds two; an agent none. When a statement
+fails the home page opens without the block, as for the client alerts: rolled back, the tenant
+binding put back, logged by the error's type and the agency's id only.
 """
 
 from __future__ import annotations
@@ -71,6 +75,25 @@ class Waiting:
 
 
 @dataclass(frozen=True)
+class TodayFigures:
+    """« Aujourd'hui »: the sales filed under today, as the day page counts them (the active
+    sales, ``sales.day_totals``). ``cost``, ``profit`` and ``margin`` are the manager's only
+    (``permissions.can_see_profit``): None for the accountant, whose cost is never even summed."""
+
+    day: date
+    sales: int
+    tickets: int
+    pb: Decimal
+    cost: Decimal | None = None
+    profit: Decimal | None = None
+    margin: str | None = None  # « 30,2 % », or « — » when the P.B total is zero
+
+    @property
+    def link(self) -> str:
+        return f"/days/{self.day.isoformat()}"
+
+
+@dataclass(frozen=True)
 class MorningSummary:
     yesterday: date
     day_before: date
@@ -82,6 +105,7 @@ class MorningSummary:
     waiting: Waiting
     to_correct: int = 0  # the manager's: yesterday's sales to correct, out of the figures
     refunds_without_amount: int = 0  # the manager's: yesterday's RFND lines with no amount
+    today: TodayFigures | None = None  # « Aujourd'hui », shown above the summary
 
     @property
     def figures_link(self) -> str:
@@ -110,12 +134,22 @@ def _row(label: str, now: Decimal, before: Decimal, *, count: bool = False) -> C
     )
 
 
+def _manager_today(db: Session, actor: User, today: date) -> TodayFigures:
+    """The day page's totals of today (``sales.day_totals``, with the profit): one statement."""
+    totals = sales.day_totals(sales.sales_for_days_for(db, actor, [today]), with_profit=True)
+    pb, cost = totals.revenue or ZERO, totals.cost or ZERO
+    profit = totals.profit if totals.profit is not None else pb - cost
+    ratio = (profit / pb).quantize(Decimal("0.001"), ROUND_HALF_UP) if pb else None
+    return TodayFigures(today, totals.sales, totals.tickets, pb, cost, profit, percent_fr(ratio))
+
+
 def _accountant_rows(
-    db: Session, actor: User, yesterday: date, before: date
-) -> tuple[tuple[CompareRow, ...], bool]:
+    db: Session, actor: User, today: date, yesterday: date, before: date
+) -> tuple[tuple[CompareRow, ...], bool, TodayFigures]:
     """Counts of sales and P.B totals as the list of days gives them (``sales.day_totals``: the
-    sales not voided, their P.B added up), the cost never summed, so no profit either."""
-    views = sales.sales_for_days_for(db, actor, [yesterday, before])
+    sales not voided, their P.B added up), the cost never summed, so no profit either. Today's
+    come in the same statement as yesterday's and the day before's."""
+    views = sales.sales_for_days_for(db, actor, [today, yesterday, before])
 
     def count_and_pb(day: date) -> tuple[int, Decimal]:
         of_day = [v for v in views if v.day == day and v.status != SALE_VOIDED]
@@ -126,7 +160,10 @@ def _accountant_rows(
         _row(SALES_LABEL, Decimal(now), Decimal(then), count=True),
         _row(PB_TOTAL_LABEL, now_pb, then_pb),
     )
-    return rows, now > 0
+    of_today = [v for v in views if v.day == today and v.status != SALE_VOIDED]
+    tickets = sum(len(v.tickets) for v in of_today)
+    count, pb = count_and_pb(today)
+    return rows, now > 0, TodayFigures(today, count, tickets, pb)
 
 
 def _counts(
@@ -191,8 +228,9 @@ def _build(
         provisional, previous_provisional = report.provisional, report.previous_provisional
         to_correct = len(report.to_correct) - report.previous_to_correct  # yesterday's only
         without_amount = report.refunds_without_amount
+        today_figures = _manager_today(db, actor, today)
     else:
-        rows, has_sales = _accountant_rows(db, actor, yesterday, before)
+        rows, has_sales, today_figures = _accountant_rows(db, actor, today, yesterday, before)
         # The report's rule for a past day: written to (it has a day) and not closed.
         provisional = status_now is not None and status_now != DAY_CLOSED
         previous_provisional = status_before is not None and status_before != DAY_CLOSED
@@ -217,6 +255,7 @@ def _build(
         waiting=waiting,
         to_correct=to_correct,
         refunds_without_amount=without_amount,
+        today=today_figures,
     )
 
 
@@ -245,4 +284,4 @@ def morning_summary(
         return None
 
 
-__all__ = ["MorningSummary", "Waiting", "morning_summary", "yesterday_of"]
+__all__ = ["MorningSummary", "TodayFigures", "Waiting", "morning_summary", "yesterday_of"]

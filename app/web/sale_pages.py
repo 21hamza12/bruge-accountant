@@ -21,7 +21,17 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 from starlette.responses import RedirectResponse, Response
 
-from app import audit, days, direct_label, partners, permissions, reasons, sales
+from app import (
+    audit,
+    cancel_after_close,
+    client_links,
+    days,
+    direct_label,
+    partners,
+    permissions,
+    reasons,
+    sales,
+)
 from app.ai import budget as ai_budget
 from app.auth import ratelimit
 from app.clock import Clock
@@ -577,9 +587,13 @@ def detail_page(
     *,
     error: str = "",
     status_code: int = 200,
+    cancelled_after_close: bool = False,
 ) -> Response:
     """A sale with its warnings and its history, newest version first (who, when, what changed,
-    why). The edit and void buttons show only when the sale can still be changed."""
+    why). The edit and void buttons show only when the sale can still be changed; « Annuler après
+    clôture » only to the manager, on an active sale of a closed day. ``cancelled_after_close``:
+    the page right after that action (a voided sale only), with the way to the client's account
+    for the refund of a direct sale paid at the counter, to whoever may record it."""
     user = auth.user
     history = sales.sale_history_for(db, user, view.id)
     previous: dict[int, SaleVersion | None] = {}
@@ -591,6 +605,14 @@ def detail_page(
     report_day = days.get_day(db, user.agency_id, view.day)
     closed = report_day is not None and report_day.status == DAY_CLOSED
     editable = view.status != SALE_VOIDED and not closed
+    after_close = cancelled_after_close and view.status == SALE_VOIDED
+    refund_client: int | None = None
+    if (
+        after_close
+        and cancel_after_close.counter_paid(view)
+        and permissions.can_record_client_payment(user)
+    ):
+        refund_client = client_links.client_of_sale(db, user.agency_id, view.id)
     return page(
         "sales/detail.html",
         status_code=status_code,
@@ -612,7 +634,35 @@ def detail_page(
         ],
         editable=editable,
         day_closed=closed,
+        can_cancel_after_close=cancel_after_close.offered(user, view, report_day),
+        after_close=after_close,
+        counter_paid=after_close and cancel_after_close.counter_paid(view),
+        refund_client=refund_client,
         error=error,
+    )
+
+
+def cancel_after_close_page(
+    db: Session,
+    auth: AuthContext,
+    view: SaleView,
+    *,
+    reason: str = "",
+    error: str = "",
+    errors: dict[str, str] | None = None,
+    status_code: int = 200,
+) -> Response:
+    """The confirmation of « Annuler après clôture »: the sale, what will happen, one reason."""
+    return page(
+        "sales/cancel_after_close.html",
+        status_code=status_code,
+        headers=NO_STORE,
+        **shell_context(db, auth, ACTIVE_SALES),
+        s=view,
+        reason=reason,
+        error=error,
+        errors=errors or {},
+        counter_paid=cancel_after_close.counter_paid(view),
     )
 
 

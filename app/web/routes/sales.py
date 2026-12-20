@@ -1,6 +1,8 @@
-"""The sale pages that are not the entry form: the day's list, a sale with its history, and the
-void confirmation. The entry, read-back, confirm and edit routes are in ``sale_entry.py``; the
-shared logic (errors as pages, rate limits, page builders) in ``app/web/sale_pages.py``.
+"""The sale pages that are not the entry form: the day's list, a sale with its history, the
+void confirmation, and « Annuler après clôture » (the manager cancels a sale of a closed day in
+one guided action: ``app/cancel_after_close.py``). The entry, read-back, confirm and edit routes
+are in ``sale_entry.py``; the shared logic (errors as pages, rate limits, page builders) in
+``app/web/sale_pages.py``.
 
 Same rules as the entry routes: CSRF on the router, ``can_use_sales_screens``, the agency from the
 session, another agency's or (staff) another sign's sale is a 404, no-store pages.
@@ -11,20 +13,25 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
-from starlette.responses import Response
+from sqlalchemy.exc import DBAPIError
+from starlette.responses import RedirectResponse, Response
 
-from app import accounts, reasons, sales
-from app.errors import UserError
-from app.models import SALE_VOIDED
+from app import accounts, approvals, cancel_after_close, days, permissions, reasons, sales
+from app.auth import ratelimit
+from app.errors import RETRY_LATER, UserError, is_lock_conflict
+from app.models import SALE_VOIDED, ReportDay
+from app.sales import SaleView
 from app.web import sale_forms
 from app.web.csrf import csrf_protect
-from app.web.deps import client_ip
+from app.web.deps import AuthContext, client_ip, require_permission
 from app.web.params import DayParam, DbId, parse_day
 from app.web.sale_pages import (
     Auth,
     Db,
+    Failure,
     Now,
     Posted,
+    cancel_after_close_page,
     detail_page,
     failure_for,
     get_sale,
@@ -37,6 +44,9 @@ from app.web.sale_pages import (
 router = APIRouter(prefix="/sales", dependencies=[Depends(csrf_protect)])
 
 MAX_SIGN_FILTER = 32
+DONE_AFTER_CLOSE = "annulee-apres-cloture"
+# The permission that guards « Rouvrir la journée »: the manager only.
+Reopener = Annotated[AuthContext, Depends(require_permission(permissions.can_reopen_day))]
 
 
 @router.get("")
@@ -59,8 +69,16 @@ def sale_list(
 
 
 @router.get("/{sale_id}")
-def sale_detail(sale_id: DbId, db: Db, clock: Now, auth: Auth) -> Response:
-    return detail_page(db, auth, clock, get_sale(db, auth, sale_id))
+def sale_detail(
+    sale_id: DbId,
+    db: Db,
+    clock: Now,
+    auth: Auth,
+    fait: Annotated[str | None, Query(max_length=32)] = None,
+) -> Response:
+    return detail_page(
+        db, auth, clock, get_sale(db, auth, sale_id), cancelled_after_close=fait == DONE_AFTER_CLOSE
+    )
 
 
 @router.get("/{sale_id}/void")
@@ -107,6 +125,72 @@ def sale_void(
         failure = failure_for(exc)
         return detail_page(db, auth, clock, view, error=failure.message, status_code=failure.status)
     return go_to(view.id)
+
+
+# --- « Annuler après clôture » (the manager only) ---------------------------------------------
+
+
+def _day_of(db: Db, auth: AuthContext, view: SaleView) -> ReportDay | None:
+    return days.get_day(db, auth.user.agency_id, view.day)
+
+
+@router.get("/{sale_id}/cancel-after-close")
+def sale_confirm_cancel_after_close(sale_id: DbId, db: Db, clock: Now, auth: Reopener) -> Response:
+    """The confirmation step: nothing changes until the form on this page is posted."""
+    view = get_sale(db, auth, sale_id)
+    problem = cancel_after_close.refusal(auth.user, view, _day_of(db, auth, view))
+    if problem is not None:
+        return detail_page(db, auth, clock, view, error=problem, status_code=409)
+    return cancel_after_close_page(db, auth, view)
+
+
+@router.post("/{sale_id}/cancel-after-close")
+def sale_cancel_after_close(
+    sale_id: DbId, request: Request, db: Db, clock: Now, auth: Reopener, posted: Posted
+) -> Response:
+    """Reopen, cancel, compare, set aside and close again, in one transaction (see
+    ``app/cancel_after_close.py``). Anything that still blocks the close: everything is rolled
+    back and the manager is told why, and how to do it step by step."""
+    throttle(db, request, auth, clock, write=True, limit=ratelimit.DAY_ACTION_USER)
+    view = get_sale(db, auth, sale_id)
+    raw = posted.get("reason")
+    reason = raw[: sale_forms.CLIP] if isinstance(raw, str) else ""
+    raw_version = posted.get("version_no")
+    version = sale_forms.parse_version(raw_version) if isinstance(raw_version, str) else None
+    if version is None:
+        return detail_page(db, auth, clock, view, error=sale_forms.BAD_VERSION, status_code=400)
+    try:
+        reasons.required_reason(reason)
+    except reasons.ReasonError as exc:
+        return cancel_after_close_page(
+            db, auth, view, reason=reason, errors={"reason": str(exc)}, status_code=400
+        )
+    try:
+        cancel_after_close.cancel_after_close(
+            db, auth.user, view.id, reason, expected_version=version, now=clock(),
+            ip=client_ip(request),
+        )  # fmt: skip
+        db.commit()
+    except approvals.CloseBlocked as blocked:
+        db.rollback()  # all or nothing: the day stays closed and the sale active
+        message = f"{cancel_after_close.NOTHING_CHANGED} {'; '.join(blocked.reasons)}"
+        return cancel_after_close_page(
+            db, auth, view, reason=reason, error=message, status_code=409
+        )
+    except UserError as exc:
+        db.rollback()
+        failure = failure_for(exc)
+        if isinstance(exc, days.DayError):
+            failure = Failure(409, str(exc))
+        return detail_page(db, auth, clock, view, error=failure.message, status_code=failure.status)
+    except DBAPIError as exc:
+        if not is_lock_conflict(exc):
+            raise
+        db.rollback()
+        return cancel_after_close_page(
+            db, auth, view, reason=reason, error=RETRY_LATER, status_code=409
+        )
+    return RedirectResponse(f"/sales/{view.id}?fait={DONE_AFTER_CLOSE}", status_code=303)
 
 
 __all__ = ["router"]

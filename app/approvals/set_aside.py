@@ -55,6 +55,12 @@ class SetAside:
     answered_by: int
     validated_by: int
 
+    @property
+    def guided(self) -> bool:
+        """Set aside by the manager alone, inside « Annuler après clôture »: the only way the
+        answer and the validation can carry the same person (``set_aside_for_cancelled_sale``)."""
+        return self.answered_by == self.validated_by
+
 
 def _settled(
     db: Session, agency_id: int, rows: Iterable[ComparisonFlag]

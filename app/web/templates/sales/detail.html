@@ -6,6 +6,15 @@
 <p><a class="card-link card-link-back" href="/sales?date={{ s.day.isoformat() }}">{% if shell.sees_all %}{{ _("Ventes du jour") }}{% else %}{{ _("Mes ventes") }}{% endif %}</a></p>
 
 {% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+{% if after_close %}
+<div class="notice" role="status" id="cancelled-after-close">
+  <p><strong>{{ _("Vente annulée après la clôture.") }}</strong> {{ _("La journée a été rouverte puis clôturée à nouveau ; un nouveau TJQ APRES est enregistré.") }}</p>
+  {% if counter_paid %}
+  {% if refund_client %}<p>{{ _("Si le client doit être remboursé :") }} <a href="/client-accounts/{{ refund_client }}">{{ _("ouvrir le compte du client") }}</a></p>
+  {% else %}<p>{{ _("Si le client doit être remboursé, faites-le depuis son compte client.") }}</p>{% endif %}
+  {% endif %}
+</div>
+{% endif %}
 {% if warnings %}
 <div class="notice" role="status">
   <p><strong>{{ _("Attention") }}</strong></p>
@@ -38,6 +47,11 @@
   <div class="actions">
     <a class="btn btn-primary" href="/sales/{{ s.id }}/edit">{{ _("Modifier la vente") }}</a>
     <a class="btn btn-danger" href="/sales/{{ s.id }}/void">{{ _("Annuler la vente") }}</a>
+  </div>
+  {% endif %}
+  {% if can_cancel_after_close %}
+  <div class="actions">
+    <a class="btn btn-danger" href="/sales/{{ s.id }}/cancel-after-close">{{ _("Annuler après clôture") }}</a>
   </div>
   {% endif %}
 </section>

@@ -239,6 +239,17 @@ def recheck_released(db: Session, agency_id: int, sale_ids: Collection[int]) -> 
     return again
 
 
+def client_of_sale(db: Session, agency_id: int, sale_id: int) -> int | None:
+    """The client a sale belongs to: the linked one, else the one it had before it started
+    waiting (``former_client_id``), else None. A read only (no lock, no matching)."""
+    link = db.scalars(
+        select(SaleClient).where(SaleClient.agency_id == agency_id, SaleClient.sale_id == sale_id)
+    ).first()
+    if link is None:
+        return None
+    return link.client_id if link.client_id is not None else link.former_client_id
+
+
 def frozen_by(db: Session, agency_id: int, sale_id: int) -> list[str]:
     """The numbers of the payments explicitly put on this sale (why it keeps its client)."""
     return list(db.scalars(_live_choices(agency_id, sale_id).order_by(ClientPayment.seq)))

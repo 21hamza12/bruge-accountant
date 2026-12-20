@@ -1,0 +1,23 @@
+{% extends "owner/_layout.html" %}
+{% block title %}{{ _("Suspendre %(name)s", name=row.agency.name) }}{% endblock %}
+{% block content %}
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<p><a class="card-link card-link-back" href="/owner/agencies/{{ row.agency.id }}">{{ _("Retour à l'agence") }}</a></p>
+
+<section class="card" aria-labelledby="suspend-title">
+  <h2 class="card-title" id="suspend-title">{{ _("Suspendre l'agence %(name)s ?", name=row.agency.name) }}</h2>
+  <p id="suspend-effect">{{ ngettext("%(num)d compte actif sera déconnecté à sa prochaine page et ne pourra plus se connecter.", "%(num)d comptes actifs seront déconnectés à leur prochaine page et ne pourront plus se connecter.", row.staff) }}</p>
+  <p class="help">{{ _("Rien n'est effacé ; la réactivation leur rend l'accès.") }}</p>
+  <form class="form" method="post" action="/owner/agencies/{{ row.agency.id }}/suspend">
+    {% include "_csrf.html" %}
+    <div class="field">
+      <label for="reason">{{ _("Raison de la suspension (%(min)s à %(max)s caractères)", min=min_reason, max=max_reason) }}</label>
+      <textarea id="reason" name="reason" required minlength="{{ min_reason }}" maxlength="{{ max_reason }}" aria-describedby="suspend-effect{% if error %} form-error{% endif %}">{{ reason }}</textarea>
+    </div>
+    <div class="actions">
+      <button class="btn btn-danger" type="submit">{{ _("Oui, suspendre l'agence") }}</button>
+      <a class="btn" href="/owner/agencies/{{ row.agency.id }}">{{ _("Annuler") }}</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

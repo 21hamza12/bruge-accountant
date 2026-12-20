@@ -33,6 +33,7 @@ ROUTES = [
     ("GET", "/owner/agencies/new"),
     ("POST", "/owner/agencies"),
     ("GET", "/owner/agencies/{a}"),
+    ("GET", "/owner/agencies/{a}/suspend"),  # the confirmation page
     ("POST", "/owner/agencies/{a}/suspend"),
     ("POST", "/owner/agencies/{a}/reactivate"),
     ("POST", "/owner/agencies/{a}/payments"),
@@ -211,7 +212,7 @@ def test_owner_writes_need_the_sessions_token_and_the_origin(env: OwnerEnv) -> N
             path, data={"csrf_token": token}, headers={"Origin": "https://evil.example"}
         )
         assert foreign.status_code == 403
-        assert owner_post(c, path).status_code == 303  # the real token and origin
+        assert owner_post(c, path, reason="Essai synthétique").status_code == 303  # real token
 
 
 def test_a_new_owner_must_change_the_password_first(web_db: WebDb) -> None:
@@ -382,11 +383,14 @@ def test_the_owner_still_signs_in_and_writes_behind_the_guard(env: OwnerEnv) -> 
     assert malformed.status_code == 400  # the public sign-in page answers like any public form
     with env.owner() as owner:
         path = f"/owner/agencies/{env.seeded.agency_a}/suspend"
-        assert owner_post(owner, path).status_code == 303
+        assert owner_post(owner, path, reason="Essai synthétique").status_code == 303
         # A signed-in owner's own malformed body (a browser never sends one): a 404 when the
-        # route parses its form before the session lookup, the 400 when the lookup came first.
+        # route parses its form before the session lookup (the reason of a suspension is a
+        # form field), the 400 when the lookup came first.
         assert owner.post("/owner/agencies", **BAD_MULTIPART).status_code == 404  # type: ignore[arg-type]
-        assert owner.post(path, **BAD_MULTIPART).status_code == 400  # type: ignore[arg-type]
+        assert owner.post(path, **BAD_MULTIPART).status_code == 404  # type: ignore[arg-type]
+        back = path.replace("/suspend", "/reactivate")
+        assert owner.post(back, **BAD_MULTIPART).status_code == 400  # type: ignore[arg-type]
         # A validation error after the lookup stays the owner's 400.
         bad = owner.get("/owner/payments?agency=abc")
         assert bad.status_code == 400

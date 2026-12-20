@@ -30,8 +30,10 @@ of the latest temporary password it saw (the staff pages' replay guard): a reloa
 click issues nothing and leaves the password just shown valid.
 
 **Suspending** sets ``agencies.suspended_at`` (only the owner binding may UPDATE an agency):
-from then on its users cannot sign in and their sessions stop resolving (``app.auth``).
-Reactivating clears it. Both are idempotent and audited. Functions commit only where said.
+from then on its users cannot sign in and their sessions stop resolving (``app.auth``). It takes
+two steps on the pages (a confirmation that says how many accounts are locked out) and a reason of
+5 to 200 characters, kept in the audit event's details. Reactivating clears it, in one click.
+Both are idempotent and audited. Functions commit only where said.
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ from app.owner.payments import (
     last_by_agency,
     totals_by_agency,
 )
+from app.parsing.amadeus import clean_text
 from app.tenancy import bound_tenant, rebind_tenant, restore_binding, unbind_tenant
 
 # The same rule as the CLI's (app/cli.py: _SLUG_RE); tests/test_owner_agencies.py keeps them equal.
@@ -71,6 +74,8 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 CURRENCY_RE = re.compile(r"[A-Z]{3}", re.ASCII)
 MAX_AGENCY_NAME = 200
 DEFAULT_CURRENCY = "MRU"
+MIN_SUSPEND_REASON = 5
+MAX_SUSPEND_REASON = 200
 
 BAD_SLUG = (
     "L'identifiant doit contenir de 1 à 63 lettres minuscules, chiffres ou tirets, et commencer "
@@ -80,6 +85,9 @@ BAD_NAME = f"Le nom de l'agence est obligatoire ({MAX_AGENCY_NAME} caractères a
 BAD_CURRENCY = "La devise doit être un code de trois lettres, par exemple MRU."
 SLUG_TAKEN = "Une agence utilise déjà cet identifiant."
 PHONE_TAKEN = "Un compte utilise déjà ce numéro de téléphone."
+BAD_SUSPEND_REASON = (
+    f"Indiquez la raison de la suspension ({MIN_SUSPEND_REASON} à {MAX_SUSPEND_REASON} caractères)."
+)
 TAKEN = "L'identifiant de l'agence ou le numéro du responsable est déjà utilisé."
 ALREADY_ISSUED = (
     "Un mot de passe temporaire a déjà été émis pour ce responsable depuis l'affichage de cette "
@@ -255,10 +263,27 @@ def _locked_agency(db: Session, agency_id: int) -> Agency:
     return agency
 
 
+def clean_suspend_reason(raw: str) -> str:
+    """The reason of a suspension, spaces folded; ``OwnerError`` unless 5 to 200 characters."""
+    reason = " ".join(clean_text(raw if isinstance(raw, str) else "").split())
+    if not MIN_SUSPEND_REASON <= len(reason) <= MAX_SUSPEND_REASON:
+        raise OwnerError(BAD_SUSPEND_REASON)
+    return reason
+
+
 def suspend(
-    db: Session, owner: PlatformOwner, agency_id: int, *, now: datetime, ip: str | None = None
+    db: Session,
+    owner: PlatformOwner,
+    agency_id: int,
+    *,
+    reason: str,
+    now: datetime,
+    ip: str | None = None,
 ) -> bool:
-    """Suspend the agency; False when it already was (nothing changes). The caller commits."""
+    """Suspend the agency, with the owner's reason (5 to 200 characters, kept in the audit
+    event's details); False when it already was (nothing changes). The reason is checked before
+    anything is read. The caller commits."""
+    why = clean_suspend_reason(reason)
     agency = _locked_agency(db, agency_id)
     if agency.suspended_at is not None:
         return False
@@ -268,7 +293,7 @@ def suspend(
         db,
         audit.OWNER_AGENCY_SUSPENDED,
         ip=ip,
-        details={"owner_id": owner.id, "agency_id": agency.id},
+        details={"owner_id": owner.id, "agency_id": agency.id, "reason": why},
         now=now,
     )
     return True

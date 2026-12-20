@@ -28,9 +28,9 @@ from app.models import (
     Upload,
     User,
 )
-from app.repository import create_agency
 from app.tenancy import rebind_tenant
 from tests.conftest import TEST_APP_DATABASE_URL_ENV, alembic_config, app_role_env, migrate
+from tests.rls_support import create_agency_at_any_revision
 
 TABLES = ("report_days", "day_events", "sales", "sale_tickets", "sale_versions")
 APPEND_ONLY = ("day_events", "sale_versions")
@@ -97,8 +97,8 @@ def _world(url: str) -> W:
     engine = make_engine(url)
     try:
         with make_session_factory(engine)() as s:
-            a = create_agency(s, "agence-a", "Agence A").id
-            b = create_agency(s, "agence-b", "Agence B").id
+            a = create_agency_at_any_revision(s, "agence-a", "Agence A")
+            b = create_agency_at_any_revision(s, "agence-b", "Agence B")
             ids: dict[str, int] = {}
             for key, agency, phone in (("a", a, "+22212360101"), ("b", b, "+22212360102")):
                 rebind_tenant(s, agency)

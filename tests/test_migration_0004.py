@@ -11,18 +11,18 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
 from app.db import Base, make_engine, make_session_factory
-from app.repository import create_agency, get_agency_by_slug
 from tests.conftest import alembic_config
+from tests.rls_support import agency_exists_at_any_revision, create_agency_at_any_revision
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def _insert_agency(url: str, slug: str) -> None:
-    """Through the repository, which also works under the row-level security of 0003."""
+    """Like the repository, which also works under the row-level security of 0003."""
     engine = make_engine(url)
     try:
         with make_session_factory(engine)() as session:
-            create_agency(session, slug, "Agence")
+            create_agency_at_any_revision(session, slug, "Agence")
     finally:
         engine.dispose()
 
@@ -31,7 +31,7 @@ def _exists(url: str, slug: str) -> bool:
     engine = make_engine(url)
     try:
         with make_session_factory(engine)() as session:
-            return get_agency_by_slug(session, slug) is not None
+            return agency_exists_at_any_revision(session, slug)
     finally:
         engine.dispose()
 

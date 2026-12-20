@@ -12,9 +12,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db import make_engine, make_session_factory
 from app.models import ROLE_ACCOUNTANT, ROLE_MANAGER, ROLE_STAFF, StaffSignLink, User
-from app.repository import create_agency
 from app.tenancy import rebind_tenant
 from tests.conftest import alembic_config, migrate
+from tests.rls_support import create_agency_at_any_revision
 
 ACCOUNTANT_PHONE = "+22212345799"
 
@@ -28,7 +28,7 @@ def _add_agency_with_users(url: str, *roles: str) -> int:
     engine = make_engine(url)
     try:
         with make_session_factory(engine)() as s:
-            agency_id = create_agency(s, "agence-m", "Agence M").id
+            agency_id = create_agency_at_any_revision(s, "agence-m", "Agence M")
             rebind_tenant(s, agency_id)
             for i, role in enumerate(roles):
                 s.add(User(agency_id=agency_id, phone=f"+2221234570{i}", role=role))

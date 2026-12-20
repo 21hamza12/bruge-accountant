@@ -75,12 +75,23 @@ def test_apply_grants_with_a_table_list_skips_the_other_tables(
     monkeypatch.setattr(db_roles, "assert_grantable", lambda connection, role: None)
     monkeypatch.setattr(db_roles, "_current_schema", lambda connection: "public")
     monkeypatch.setitem(GRANTS, "phase_b_table", "SELECT")
+    # The owner_only_insert step reads the catalogue: recorded here, checked on Postgres
+    # (tests/test_owner_rls.py).
+    policy_for: list[str] = []
+    monkeypatch.setattr(
+        db_roles,
+        "_ensure_owner_insert_policy",
+        lambda connection, role, schema: policy_for.append(role),
+    )
     everything, limited = _Recorder(), _Recorder()
     apply_grants(everything, "bruge_app")  # type: ignore[arg-type]
     apply_grants(limited, "bruge_app", tables=MIGRATION_0003_TABLES)  # type: ignore[arg-type]
     assert any("phase_b_table" in s for s in everything.statements)
     assert not any("phase_b_table" in s for s in limited.statements)
     assert any('"users"' in s for s in limited.statements)
+    assert policy_for == ["bruge_app", "bruge_app"]  # both lists hold agencies
+    apply_grants(_Recorder(), "bruge_app", tables=("users",))  # type: ignore[arg-type]
+    assert policy_for == ["bruge_app", "bruge_app"]  # no agencies: no policy step
 
 
 def test_migration_0003_passes_its_frozen_list() -> None:

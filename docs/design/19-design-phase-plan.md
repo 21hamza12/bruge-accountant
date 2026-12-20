@@ -34,16 +34,35 @@ Mono. Printed documents keep naming Geist, so paper looks as before. Sources, ha
 
 ## 2. The shell (`app/web/templates/base.html`)
 
-- **Rail** (desktop, 15rem): the agency block, then every link as icon plus visible label, 44px
-  high. The active link has the accent tint and a gradient tick on the start side (mirrored in
-  Arabic). Labels stay visible, so nothing depends on a tooltip.
+- **Rail** (desktop, I2, after the owner's reference of 20 Dec 2026): icons only, 3.75rem wide,
+  44px links in three groups (daily work, reports, settings, in the old order), the agency's mark
+  at the top and « Compte » at the foot. While the pointer is on it or the keyboard focus is in it
+  (`:hover` / `:focus-within`, CSS only) it widens to 15rem **over** the page and shows the
+  labels and the agency's name; still under `prefers-reduced-motion`. Each label stays in the DOM,
+  clipped (never `display: none`), so it stays the link's name; the label also carries a `title`.
+  Badges sit on the icon's corner when collapsed. The active link keeps `aria-current="page"`,
+  the accent tint and the gradient tick on the start side (mirrored in Arabic).
 - **Top bar**: breadcrumbs `LYAM › agency › page title` (a `nav` named « Fil d'Ariane », the
-  separators are drawn chevrons that mirror under `dir="rtl"`), then the page's `h1`, and the
-  « Envoyer un rapport » button.
+  separators are drawn chevrons that mirror under `dir="rtl"`), then the page's `h1`; at the end
+  the smaller « Envoyer un rapport » pill and the person (initial, name, role, the sign-out POST
+  with its CSRF token), moved there from the rail's foot. On phones the person is hidden, as
+  before (the « Compte » tab leads to the sign-out).
+- **Glow**: a soft blue and violet light from the top centre of the content column, two or three
+  radial gradients (tokens `--glow-1`, `--glow-2`), stronger on the home pages, none on paper.
 - **Bottom bar** (phones): unchanged tabs, dark, with a gradient bar over the current tab.
-- **Home pages**: quick-action cards (« Discussion », « Bilan des ventes » when allowed,
-  « Écarts », « Journées »; for agents « Mes ventes » and « Journées »). Only links the user
-  already has in the menu.
+- **Home pages** (I2): a centred hero (`_home_hero.html`) like the « Iris » assistant screen: the
+  orb as a glowing swirl, « Bonjour, name » (« Bonjour » without a name), the heading « Que
+  voulez-vous faire ? » in capitals, a line for the role. For who may chat, a **composer**: a
+  plain form posting `text` and the CSRF token to the existing `POST /chat`, which answers and
+  redirects to `/chat` (a pasted Amadeus screen opens the hand-off as in the chat); under it two
+  or three example questions, each a one-click form, taken from the chat's tool registry
+  (`composer_hints`), and the gradient send button. No dead controls. Then three **quick action**
+  cards (icon square, bold title, hairline, caption and chevron): manager « Bilan des ventes »,
+  accountant « À valider », staff « Saisir une vente »; then « Écarts » and « Journées » for
+  all. Then **« Discussions récentes »**: the person's own questions of today (the chat page
+  shows today only), at most four, one query scoped to the agency and the user, linking to
+  `/chat`; absent when there are none. The page's `h1` is visually hidden on these two pages. All
+  that the home showed before follows below, under a quiet label.
 - **Signed-out card** (login, errors, offline, forced password change): the LYAM mark and name, a
   gradient hairline, and a glass **orb** drawn with CSS gradients only (`aria-hidden`, no image,
   no video). It turns slowly and stands still under `prefers-reduced-motion: reduce`.
@@ -77,4 +96,5 @@ rule and its labels, and the default SQLite file name.
 
 - I1: the owner dashboard (in its own worktree: new files, one nav entry, a block at the end of
   `app.css`).
-- Open: a collapsible rail if the menu grows; whether printed documents should move to Inter Tight.
+- I2: the slim rail, the top bar's person and the home hero (above).
+- Open: whether printed documents should move to Inter Tight.

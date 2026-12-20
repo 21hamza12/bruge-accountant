@@ -278,6 +278,9 @@ svg {
   inline-size: var(--rail);
   overflow-x: hidden;
   overflow-y: auto;
+  /* No scrollbar in the slim rail: a classic one is as wide as an icon and squeezed every icon
+     out of sight. The wheel and the keyboard still scroll it; the widened rail shows a thin one. */
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -289,7 +292,17 @@ svg {
 
 .rail:is(:hover, :focus-within) {
   inline-size: var(--sidebar);
+  scrollbar-width: thin;
   box-shadow: 0 0 48px #000000b3;
+}
+
+/* The icon never gives up its room, whatever the width left to the link. */
+.rail .nav-label > .icon {
+  flex: none;
+}
+
+.rail .nav-label {
+  flex-shrink: 0;
 }
 
 /* Collapsed: the words are clipped, not removed (same as .visually-hidden). */

@@ -4,7 +4,7 @@ name and phone of an agency's managers who never chose a password.
 **What is read across agencies**, under the owner binding and the SELECT-only owner policies of
 migration 0026, and nothing else:
 
-* ``agencies``: name, slug, currency, created, suspended;
+* ``agencies``: name, slug, currency, direct-sale label, created, suspended;
 * ``users``: how many active accounts each agency has (a count; no phone, name or hash), and on
   one agency's page the id, name, phone and role of its active managers without a password
   (``pending_managers``: those four columns only, never a hash or a token);
@@ -49,6 +49,7 @@ from app import audit, permissions, repository
 from app.accounts import AccountError, clean_display_name, is_unique_violation
 from app.auth import temp_passwords
 from app.auth.phone import InvalidPhoneError, mask_phone, normalize_phone
+from app.direct_label import BAD_LABEL, clean_label
 from app.models import (
     Agency,
     OwnerPayment,
@@ -173,6 +174,7 @@ def create_agency(
     slug: str,
     name: str,
     currency: str,
+    direct_label: str,
     manager_name: str,
     manager_phone: str,
     now: datetime,
@@ -187,6 +189,9 @@ def create_agency(
     code = (currency or "").strip().upper() or DEFAULT_CURRENCY
     if CURRENCY_RE.fullmatch(code) is None:
         raise OwnerError(BAD_CURRENCY)
+    label = clean_label(direct_label)
+    if label is None:
+        raise OwnerError(BAD_LABEL)
     try:
         manager = clean_display_name(manager_name or "")
     except AccountError as exc:
@@ -199,7 +204,15 @@ def create_agency(
     previous = bound_tenant(db)
     try:
         created = repository.add_agency_with_manager(
-            db, slug, clean, phone, manager, None, operator=f"owner:{owner.id}", currency=code
+            db,
+            slug,
+            clean,
+            phone,
+            manager,
+            None,
+            operator=f"owner:{owner.id}",
+            currency=code,
+            direct_label=label,
         )
         user = db.scalars(
             select(User).where(User.agency_id == created.agency_id, User.id == created.user_id)

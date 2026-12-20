@@ -17,7 +17,7 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
-from app import partner_aliases, partners
+from app import direct_label, partner_aliases, partners
 from app.formatting import money
 from app.issue_sig import IssueSigner
 from app.parsing.pnr import MAX_TEXT_BYTES, parse_pnr_text
@@ -172,7 +172,8 @@ def read_paste(
     reading = parse_pnr_text(text, transcript=source == SOURCE_SCREENSHOT)
     names = [(p.id, p.name) for p in partners.list_active(db, agency_id)]
     aliases = partner_aliases.approved_pairs(db, agency_id)
-    sales = proposed_sales(reading, names, aliases)
+    label = direct_label.direct_label(db, agency_id)
+    sales = proposed_sales(reading, names, aliases, label)
     warnings = reading.warnings
     if today is not None and sales:
         sales, old = _issued_today_or_later(sales, today)

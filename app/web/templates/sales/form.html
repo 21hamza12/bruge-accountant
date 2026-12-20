@@ -188,7 +188,7 @@
         {{ _("Reconnue comme partenaire %(name)s", name=ask.partner_name) }}{% if ask.fee is not none %} ({{ _("frais %(fee)s %(cur)s/billet", fee=ask.fee | money_fr, cur=agency.currency) }}){% else %} ({{ _("aucun tarif en vigueur") }}){% endif %}.
         {{ _("C'est bien ce partenaire ?") }}
         {% elif ask.kind == "direct" %}
-        {{ _("Reconnue comme vente directe BRUGE.") }} {{ _("C'est bien une vente directe ?") }}
+        {{ _("Reconnue comme vente directe %(label)s.", label=agency.sale_label) }} {{ _("C'est bien une vente directe ?") }}
         {% elif ask.kind == "suggest" %}
         {{ _("Aucun partenaire de ce nom. Vouliez-vous dire %(name)s", name=ask.partner_name) }}{% if ask.fee is not none %} ({{ _("frais %(fee)s %(cur)s/billet", fee=ask.fee | money_fr, cur=agency.currency) }}){% endif %} ?
         {% else %}
@@ -200,7 +200,7 @@
       {% if ask.kind != "none" %}
       <div class="field field-check">
         <input id="ag_answer_yes" name="ag_answer" type="radio" value="yes"{% if ask.kind != "direct" %} data-partner{% endif %}{% if f.ag_answer == "yes" %} checked{% endif %}>
-        <label for="ag_answer_yes">{% if ask.kind == "direct" %}{{ _("Oui, vente directe BRUGE") }}{% else %}{{ _("Oui, %(name)s", name=ask.partner_name) }}{% endif %}</label>
+        <label for="ag_answer_yes">{% if ask.kind == "direct" %}{{ _("Oui, vente directe %(label)s", label=agency.sale_label) }}{% else %}{{ _("Oui, %(name)s", name=ask.partner_name) }}{% endif %}</label>
       </div>
       {% endif %}
       <div class="field field-check">
@@ -216,14 +216,14 @@
       </div>
       <div class="field field-check">
         <input id="ag_answer_direct" name="ag_answer" type="radio" value="direct"{% if f.ag_answer == "direct" %} checked{% endif %}>
-        <label for="ag_answer_direct">{{ _("Vente directe BRUGE") }}</label>
+        <label for="ag_answer_direct">{{ _("Vente directe %(label)s", label=agency.sale_label) }}</label>
       </div>
     </fieldset>
     {% else %}
     <div class="field">
       <label for="ag">{{ _("AG") }}</label>
       <select id="ag" name="ag"{{ described(errors, "ag") }}>
-        <option value="direct"{% if f.ag == "direct" %} selected{% endif %}>{{ _("BRUGE (vente directe)") }}</option>
+        <option value="direct"{% if f.ag == "direct" %} selected{% endif %}>{{ _("%(label)s (vente directe)", label=agency.sale_label) }}</option>
         {% for partner in partners %}<option value="{{ partner.id }}"{% if f.ag == partner.id|string %} selected{% endif %}>{{ partner.name }}</option>{% endfor %}
       </select>
       {{ field_error(errors, "ag") }}
@@ -231,7 +231,7 @@
     {% endif %}
 
     <div class="field field-pb">
-      <label for="pb">{{ _("P.B (prix Bruge, vente directe)") }}</label>
+      <label for="pb">{{ _("P.B (prix de vente, vente directe)") }}</label>
       <input id="pb" name="pb" type="text" inputmode="decimal" maxlength="24" autocomplete="off" value="{{ f.pb }}" aria-describedby="pb-help{% if errors.get('pb') %} pb-error{% endif %}"{% if errors.get('pb') %} aria-invalid="true"{% endif %}>
       {{ field_error(errors, "pb") }}
     </div>

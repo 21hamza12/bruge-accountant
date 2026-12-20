@@ -55,8 +55,8 @@ from tests.conftest import SHA
 NOW = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
 
 # The agencies columns every revision has (0001). Later migrations add columns to the model
-# (0026: suspended_at); an ORM insert names every mapped column, so it fails on a database
-# migrated only to an older revision.
+# (0026: suspended_at, 0027: direct_label); an ORM insert names every mapped column, so it fails
+# on a database migrated only to an older revision.
 _FIRST_AGENCY_COLUMNS = ("id", "slug", "name", "currency", "created_at")
 
 
@@ -82,7 +82,12 @@ def create_agency_at_any_revision(
     session.commit()
     # The agency is put in the session as a loaded object: ``session.get(Agency, id)``
     # (``import_report``) then finds it without a SELECT naming the newer columns.
-    known = Agency(id=new_id, suspended_at=None, **{k: v for k, v in values.items() if k != "id"})
+    known = Agency(
+        id=new_id,
+        suspended_at=None,
+        direct_label=None,
+        **{k: v for k, v in values.items() if k != "id"},
+    )
     make_transient_to_detached(known)
     session.add(known)
     # The identity map holds clean objects weakly: keep this one alive as long as the session.

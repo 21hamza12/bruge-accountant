@@ -54,7 +54,7 @@ DEFAULT_PAX_TYPE = "ADT"
 DEFAULT_TRNC = "TKTT"
 DIRECT = "direct"
 
-BAD_AG = "Choisissez BRUGE (vente directe) ou un partenaire."
+BAD_AG = "Choisissez la vente directe ou un partenaire."
 BAD_SOURCE = "Origine de la vente invalide."
 ASK_AGENCY = (
     "Confirmez l'agence : répondez Oui, choisissez un autre partenaire ou la vente directe."

@@ -21,7 +21,7 @@
   <p>
     {% if ask.text %}{{ _("Agence : %(text)s.", text=ask.text) }}{% else %}{{ _("Aucune agence dans le texte.") }}{% endif %}
     {% if ask.kind == "partner" %}{{ _("Reconnue comme partenaire %(name)s", name=ask.partner_name) }}{% if ask.fee is not none %} ({{ _("frais %(fee)s %(cur)s/billet", fee=ask.fee | money_fr, cur=agency.currency) }}){% endif %}.
-    {% elif ask.kind == "direct" %}{{ _("Reconnue comme vente directe BRUGE.") }}
+    {% elif ask.kind == "direct" %}{{ _("Reconnue comme vente directe %(label)s.", label=agency.sale_label) }}
     {% elif ask.kind == "suggest" %}{{ _("Aucun partenaire de ce nom ; suggestion : %(name)s.", name=ask.partner_name) }}
     {% else %}{{ _("Aucun partenaire reconnu.") }}{% endif %}
   </p>

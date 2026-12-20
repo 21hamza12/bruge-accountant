@@ -335,6 +335,7 @@ def owner_agency_create(
     slug: Annotated[str, Form(max_length=256)] = "",
     name: Annotated[str, Form(max_length=1024)] = "",
     currency: Annotated[str, Form(max_length=16)] = "",
+    direct_label: Annotated[str, Form(max_length=64)] = "",
     manager_name: Annotated[str, Form(max_length=512)] = "",
     manager_phone: Annotated[str, Form(max_length=256)] = "",
 ) -> Response:
@@ -344,6 +345,7 @@ def owner_agency_create(
         "slug": slug,
         "name": name,
         "currency": currency,
+        "direct_label": direct_label,
         "manager_name": manager_name,
         "manager_phone": manager_phone,
     }
@@ -354,6 +356,7 @@ def owner_agency_create(
             slug=slug,
             name=name,
             currency=currency,
+            direct_label=direct_label,
             manager_name=manager_name,
             manager_phone=manager_phone,
             now=now,

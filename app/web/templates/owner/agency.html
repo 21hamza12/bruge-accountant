@@ -12,6 +12,7 @@
     <dt>{{ _("Nom") }}</dt><dd>{{ row.agency.name }}</dd>
     <dt>{{ _("Identifiant") }}</dt><dd><code>{{ row.agency.slug }}</code></dd>
     <dt>{{ _("Devise") }}</dt><dd>{{ row.agency.currency }}</dd>
+    <dt>{{ _("Nom pour les ventes directes (colonne AG)") }}</dt><dd><code>{{ row.agency.sale_label }}</code></dd>
     <dt>{{ _("Créée le") }}</dt><dd class="num">{{ row.agency.created_at.date()|date_fr }}</dd>
     <dt>{{ _("Comptes actifs") }}</dt><dd class="num">{{ row.staff }}</dd>
     <dt>{{ _("Dernière activité") }}</dt><dd class="num">{% if row.last_activity %}{{ row.last_activity.date()|date_fr }}{% else %}-{% endif %}</dd>

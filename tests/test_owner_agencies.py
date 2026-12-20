@@ -40,6 +40,7 @@ def create(env: OwnerEnv, c: object, **overrides: str) -> httpx.Response:
         "name": "Agence Gamma",
         "slug": "agence-gamma",
         "currency": "mru",
+        "direct_label": "gamma",
         "manager_name": "Responsable Gamma",
         "manager_phone": "12 34 56 90",
         **overrides,

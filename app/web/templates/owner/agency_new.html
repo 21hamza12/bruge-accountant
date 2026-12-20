@@ -20,6 +20,11 @@
       <input id="currency" name="currency" type="text" maxlength="3" autocapitalize="characters" value="{{ form.currency or '' }}"{% if error %} aria-describedby="form-error"{% endif %}>
     </div>
     <div class="field">
+      <label for="direct_label">{{ _("Nom pour les ventes directes (colonne AG)") }}</label>
+      <input id="direct_label" name="direct_label" type="text" required maxlength="20" pattern="[A-Za-z0-9 ]+" autocapitalize="characters" spellcheck="false" value="{{ form.direct_label or '' }}" aria-describedby="direct_label-help{% if error %} form-error{% endif %}">
+      <p class="help" id="direct_label-help">{{ _("Le mot écrit dans la colonne AG quand l'agence vend à son propre client, et reconnu dans un texte Amadeus collé : 20 lettres (sans accent), chiffres ou espaces au maximum, par exemple le nom court de l'agence.") }}</p>
+    </div>
+    <div class="field">
       <label for="manager_name">{{ _("Nom du responsable") }}</label>
       <input id="manager_name" name="manager_name" type="text" required maxlength="100" value="{{ form.manager_name or '' }}"{% if error %} aria-describedby="form-error"{% endif %}>
     </div>

@@ -7,8 +7,10 @@ and a forgotten filter must not become an IDOR there either). A partner of anoth
 * Names: ``clean_text``, whitespace collapsed, 1 to 120 characters. ``name_key`` (NFKC,
   casefolded, whitespace collapsed, at most 480 characters) is unique per agency, so "Badi",
   " BADI " and "BA  DI" are the same partner as "badi" (only the case and the runs of spaces
-  differ; "ba di" with a space is another name). ``bruge`` is refused: AG = BRUGE means a direct
-  sale, not a partner.
+  differ; "ba di" with a space is another name). The agency's direct-sale label
+  (``app.direct_label``, BRUGE unless the agency chose another; case and spaces ignored) is
+  refused: AG = that label means a direct sale, not a partner. ``bruge`` stays refused in every
+  agency (the ``name_key_not_bruge`` CHECK of the database).
 * Fees: an append-only history. ``fee_on(day)`` is the entry with the largest ``valid_from`` on or
   before the day; on a tie the latest ``created_at``, then the highest id. A fee can be dated in
   the past or the future. Amounts are ``Decimal`` (see ``app.money``), never ``float``.
@@ -33,10 +35,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import audit
+from app import direct_label as labels
 from app.accounts import is_unique_violation
 from app.auth.phone import InvalidPhoneError, normalize_phone
 from app.errors import UserError
-from app.models import Partner, PartnerFee, User
+from app.models import AG_LABEL_DIRECT, Partner, PartnerFee, User
 from app.money import MoneyError, to_amount
 from app.parsing.amadeus import clean_text
 
@@ -48,6 +51,7 @@ DIRECT_SALE_KEY = "bruge"
 NAME_REQUIRED = "Le nom du partenaire est obligatoire."
 NAME_TOO_LONG = f"Le nom ne peut pas dépasser {MAX_NAME_LENGTH} caractères."
 NAME_IS_DIRECT_SALE = "Ce nom est réservé : BRUGE désigne une vente directe, pas un partenaire."
+NAME_RESERVED = "Ce nom est réservé."
 NAME_TAKEN = "Un partenaire portant ce nom existe déjà."
 NOT_FOUND = "Partenaire introuvable."
 INACTIVE = "Ce partenaire est désactivé."
@@ -80,9 +84,16 @@ def _collapse(text: str) -> str:
     return " ".join(text.split())
 
 
-def clean_name(raw: str) -> tuple[str, str]:
+def name_is_direct_sale(label: str) -> str:
+    """The refusal of a partner named like the agency's direct-sale label, naming the label."""
+    if label == AG_LABEL_DIRECT:
+        return NAME_IS_DIRECT_SALE
+    return f"Ce nom est réservé : {label} désigne une vente directe, pas un partenaire."
+
+
+def clean_name(raw: str, direct_label: str = AG_LABEL_DIRECT) -> tuple[str, str]:
     """``(name, name_key)`` for a typed name, or PartnerError (empty, too long, a key too long
-    once expanded, or ``bruge``)."""
+    once expanded, the agency's ``direct_label``, or ``bruge``)."""
     if not isinstance(raw, str):
         raise PartnerError(NAME_REQUIRED)
     name = _collapse(unicodedata.normalize("NFC", clean_text(raw)))
@@ -93,8 +104,10 @@ def clean_name(raw: str) -> tuple[str, str]:
     key = _collapse(unicodedata.normalize("NFKC", name).casefold())
     if len(key) > MAX_NAME_KEY_LENGTH:  # e.g. 120 x U+FDFA expands to 2160 characters
         raise PartnerError(NAME_TOO_LONG)
-    if key == DIRECT_SALE_KEY:
-        raise PartnerError(NAME_IS_DIRECT_SALE)
+    if key.replace(" ", "") == labels.direct_key(direct_label):
+        raise PartnerError(name_is_direct_sale(direct_label))
+    if key == DIRECT_SALE_KEY:  # the database refuses it in every agency
+        raise PartnerError(NAME_RESERVED)
     return name, key
 
 
@@ -257,7 +270,7 @@ def create_partner(
     ip: str | None = None,
 ) -> Partner:
     """Add a partner to the actor's agency (the caller commits); audits ``partner_created``."""
-    clean, key = clean_name(name)
+    clean, key = clean_name(name, labels.direct_label(db, actor.agency_id))
     normalized_phone = _clean_phone(phone)
     if _taken(db, actor.agency_id, key):
         raise PartnerError(NAME_TAKEN)
@@ -293,7 +306,7 @@ def update_partner(
     """Change the name and phone of an active partner; no event when nothing changed."""
     _lock(db, actor, partner)
     _active(partner)
-    clean, key = clean_name(name)
+    clean, key = clean_name(name, labels.direct_label(db, actor.agency_id))
     normalized_phone = _clean_phone(phone)
     if _taken(db, actor.agency_id, key, except_id=partner.id):
         raise PartnerError(NAME_TAKEN)

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 from starlette.responses import RedirectResponse, Response
 
-from app import audit, days, partners, permissions, reasons, sales
+from app import audit, days, direct_label, partners, permissions, reasons, sales
 from app.ai import budget as ai_budget
 from app.auth import ratelimit
 from app.clock import Clock
@@ -259,9 +259,9 @@ def _duplicate_rows(form: SaleForm, duplicate: DuplicateTicket) -> list[int]:
 @dataclass(frozen=True)
 class AgencyAsk:
     """What the agent is asked about the agency of a pasted booking. ``kind``: ``direct`` (read as
-    BRUGE), ``partner`` (read as a partner), ``suggest`` (a close name: a suggestion only) or
-    ``none`` (nothing recognised). ``exact`` is false for anything but an exact match: the block
-    then has the warning style and says why (``reason``)."""
+    the agency's direct-sale label), ``partner`` (read as a partner), ``suggest`` (a close name: a
+    suggestion only) or ``none`` (nothing recognised). ``exact`` is false for anything but an
+    exact match: the block then has the warning style and says why (``reason``)."""
 
     text: str
     kind: str
@@ -305,11 +305,11 @@ def agency_ask(db: Session, agency_id: int, today: date, form: SaleForm) -> Agen
     )
 
 
-def _answer_text(form: SaleForm, result: ValidatedSale) -> str:
+def _answer_text(form: SaleForm, result: ValidatedSale, label: str) -> str:
     if form.ag_answer == sale_forms.ANSWER_YES:
         return "Oui, c'est bien cette agence."
     if form.ag_answer == sale_forms.ANSWER_DIRECT:
-        return "Vente directe BRUGE."
+        return f"Vente directe {label}."
     return f"Autre partenaire choisi : {result.ag_label}."
 
 
@@ -444,7 +444,9 @@ def readback_page(
         v=result,
         notes=notes,
         ask=ask,
-        answer=_answer_text(form, result) if ask is not None else "",
+        answer=_answer_text(form, result, direct_label.direct_label(db, user.agency_id))
+        if ask is not None
+        else "",
         profit=_profit_for(user, result),
         sign=sign,
         day=day,
@@ -462,13 +464,15 @@ class ProposalTicket:
     cost: Decimal | None
 
 
-DIRECT_LABEL = "BRUGE (vente directe)"
+def direct_choice(label: str) -> str:
+    """The direct sale as a choice: « BRUGE (vente directe) », with the agency's own label."""
+    return f"{label} (vente directe)"
 
 
-def _proposal_agency(form: SaleForm, names: dict[int, str]) -> str:
+def _proposal_agency(form: SaleForm, names: dict[int, str], label: str) -> str:
     """The agency a proposal suggests, in words (the agent confirms it on the form)."""
     if form.ag_proposed == sale_forms.DIRECT:
-        return DIRECT_LABEL
+        return direct_choice(label)
     partner_id = parse_db_id(form.ag_proposed)
     if partner_id is None or partner_id not in names:
         return "à choisir"
@@ -505,6 +509,7 @@ def choose_page(
     just confirmed from this list."""
     user = auth.user
     names = {p.id: p.name for p in partners.list_active(db, user.agency_id)}
+    label = direct_label.direct_label(db, user.agency_id)
     numbers = [_row_numbers(form) for form in forms]
     stored = sales.active_ticket_lookup(db, user.agency_id, [n for row in numbers for n in row])
     visible: dict[int, bool] = {}
@@ -526,7 +531,7 @@ def choose_page(
                     if not row.is_blank
                 ],
                 "day": form.issue_day,
-                "agency": _proposal_agency(form, names),
+                "agency": _proposal_agency(form, names, label),
                 "agency_text": form.ag_text,
                 "pb": form.pb_read_amount,
                 "warnings": [n for n in form.notices if n not in warned],

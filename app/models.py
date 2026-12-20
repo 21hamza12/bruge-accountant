@@ -46,6 +46,7 @@ from sqlalchemy.sql.functions import FunctionElement
 from app.db import Base, BigIntType, JSONType, UTCDateTime
 
 PRICE_STATUS_AWAITING = "awaiting_price"
+MAX_DIRECT_LABEL = 20  # agencies.direct_label (migration 0027)
 PHONE_E164_CHECK = (
     "substr(phone, 1, 1) = '+' AND length(phone) BETWEEN 9 AND 16 "
     "AND substr(phone, 2, 1) <> '0' AND rtrim(substr(phone, 2), '0123456789') = ''"
@@ -72,10 +73,19 @@ class Agency(Base):
     # Migration 0026 (phase I): set by the platform owner; NULL means active. A suspended
     # agency's users cannot sign in and their sessions stop resolving (app.auth).
     suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Migration 0027: what a direct sale is called (the AG column, « Vente directe … », the
+    # recognition of a pasted booking). Set by the platform owner when adding the agency; NULL
+    # means ``AG_LABEL_DIRECT`` (the pilot agency, and every agency added before 0027).
+    direct_label: Mapped[str | None] = mapped_column(String(MAX_DIRECT_LABEL))
 
     @property
     def is_suspended(self) -> bool:
         return self.suspended_at is not None
+
+    @property
+    def sale_label(self) -> str:
+        """The direct-sale label of this agency (``direct_label``, else ``AG_LABEL_DIRECT``)."""
+        return self.direct_label or AG_LABEL_DIRECT
 
 
 class Upload(Base):
@@ -475,7 +485,7 @@ SALE_ACTIVE = "active"
 SALE_VOIDED = "voided"
 AG_DIRECT = "direct"
 AG_PARTNER = "partner"
-AG_LABEL_DIRECT = "BRUGE"
+AG_LABEL_DIRECT = "BRUGE"  # the direct-sale label of an agency whose direct_label is NULL
 PAYMENT_METHODS = ("cash", "bankily", "masrvi", "sedad", "virement", "cheque", "credit")
 SALE_SOURCES = ("form", "paste", "screenshot", "comparison")
 TICKET_TYPES = ("TKTT", "EMDA", "EMDS", "RFND", "CANX")

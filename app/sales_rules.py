@@ -172,6 +172,7 @@ class ValidationContext:
 
     day: date
     partner: PartnerContext | None = None
+    direct_label: str = AG_LABEL_DIRECT  # the agency's own (app.direct_label)
 
 
 @dataclass(frozen=True)
@@ -539,7 +540,7 @@ def validate(data: SaleInput, context: ValidationContext) -> ValidatedSale | lis
         )  # fmt: skip
     warnings = (_below_cost(pb, cost_total),) if pb < cost_total else ()
     return ValidatedSale(
-        AG_DIRECT, None, AG_LABEL_DIRECT, tickets, pb, cost_total, None, None, None,
+        AG_DIRECT, None, context.direct_label, tickets, pb, cost_total, None, None, None,
         clt, ap, data.client_refused_phone, data.payment_method, warnings,
     )  # fmt: skip
 

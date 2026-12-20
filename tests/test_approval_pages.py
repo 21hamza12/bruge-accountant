@@ -831,10 +831,14 @@ def test_the_sidebar_link_and_badge_are_for_validators(world: FlagWeb) -> None:
     assert match and match.group(1) == "1"
 
 
-def test_the_day_page_does_not_compare_again_but_the_confirmation_does(
+def test_the_day_page_checks_staleness_for_closers_but_never_runs_the_comparison(
     world: FlagWeb, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The day page of whoever may close asks the close gate's own question (would a new run
+    change anything?) so it never says « Tout est réglé » after a sale changed; it only reads:
+    no run is made. Staff, who cannot close, do not pay for it."""
     from app import flags
+    from app.models import ComparisonRun
 
     setup_diff(world, OWN[0])
     calls: list[int] = []
@@ -844,9 +848,17 @@ def test_the_day_page_does_not_compare_again_but_the_confirmation_does(
         calls.append(1)
         return real(*args, **kwargs)
 
+    def runs() -> int:
+        with tenant_session(world) as s:
+            return len(list(s.scalars(select(ComparisonRun.id))))
+
+    before = runs()
     monkeypatch.setattr(flags, "is_current", spy)
+    with world.staff() as c:
+        assert c.get(f"/days/{DAY}").status_code == 200
+    assert calls == []
     with world.manager() as c:
         assert c.get(f"/days/{DAY}").status_code == 200
-        assert calls == []  # a view of the day never runs the staleness comparison
-        assert c.get(f"/days/{DAY}/close").status_code == 200
         assert calls != []
+        assert c.get(f"/days/{DAY}/close").status_code == 200
+    assert runs() == before  # read only: neither page runs the comparison

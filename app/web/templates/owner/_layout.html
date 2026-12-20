@@ -6,7 +6,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#5b4ce0">
+  <meta name="theme-color" content="#0e0e0e">
   <meta name="robots" content="noindex">
   <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0}'>
   <title>{% block title %}{% endblock %} · {{ _("LYAM, propriétaire") }}</title>
@@ -17,48 +17,64 @@
 <body data-csrf-token="{{ csrf_token }}" data-hx-headers='{{ {"X-CSRF-Token": csrf_token}|tojson }}'>
   <a class="skip-link" href="#main">{{ _("Aller au contenu") }}</a>
   <div class="shell">
+    {# The same slim rail and top bar as base.html (see there). #}
     <div class="sidebar">
+     <div class="rail">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">L</span>
+        <span class="brand-mark" aria-hidden="true">{{ product_name[:1] }}</span>
         <span class="brand-text">
-          <span class="brand-name">{{ _("LYAM") }}</span>
+          <span class="brand-name">{{ product_name }}</span>
           <span class="brand-sub">{{ _("Espace propriétaire") }}</span>
         </span>
       </div>
       <nav class="nav" aria-label="{{ _('Navigation principale') }}">
+        <div class="nav-group">
         <a class="nav-link" href="/owner"{% if owner_shell.active == "agencies" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("partners") }}{{ _("Agences") }}</span>
+          <span class="nav-label" title="{{ _("Agences") }}">{{ icon("partners") }}<span class="nav-text">{{ _("Agences") }}</span></span>
         </a>
         <a class="nav-link" href="/owner/agencies/new"{% if owner_shell.active == "new" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("team") }}{{ _("Ajouter une agence") }}</span>
+          <span class="nav-label" title="{{ _("Ajouter une agence") }}">{{ icon("team") }}<span class="nav-text">{{ _("Ajouter une agence") }}</span></span>
         </a>
         <a class="nav-link" href="/owner/payments"{% if owner_shell.active == "payments" %} aria-current="page"{% endif %}>
-          <span class="nav-label">{{ icon("cash") }}{{ _("Paiements reçus") }}</span>
+          <span class="nav-label" title="{{ _("Paiements reçus") }}">{{ icon("cash") }}<span class="nav-text">{{ _("Paiements reçus") }}</span></span>
         </a>
+        </div>
       </nav>
       <div class="side-foot">
         <a class="nav-link" href="/owner/password">
-          <span class="nav-label">{{ icon("user") }}{{ _("Mot de passe") }}</span>
+          <span class="nav-label" title="{{ _("Mot de passe") }}">{{ icon("user") }}<span class="nav-text">{{ _("Mot de passe") }}</span></span>
         </a>
-        <div class="user-block">
-          <span class="avatar" aria-hidden="true">{{ (owner_shell.owner.display_name or "?")[:1]|upper }}</span>
-          <span class="user-text">
-            <span class="user-name">{{ owner_shell.owner.display_name }}</span>
-            <span class="user-role">{{ _("Propriétaire") }}</span>
-          </span>
-          <form class="inline-form" method="post" action="/owner/logout">
-            {% include "_csrf.html" %}
-            <button class="btn btn-quiet btn-icon" type="submit" aria-label="{{ _('Se déconnecter') }}" title="{{ _('Se déconnecter') }}">{{ icon("logout") }}</button>
-          </form>
-        </div>
       </div>
+     </div>
     </div>
 
     <div class="content-col">
       <header class="topbar">
         <div class="topbar-title">
-          <span class="brand-mark" aria-hidden="true">L</span>
-          <h1 class="page-title">{% block heading %}{{ self.title() }}{% endblock %}</h1>
+          <span class="brand-mark" aria-hidden="true">{{ product_name[:1] }}</span>
+          <div class="topbar-heading">
+            <nav class="crumbs" aria-label="{{ _("Fil d'Ariane") }}">
+              <ol>
+                <li><span class="product-name">{{ product_name }}</span></li>
+                <li>{{ _("Espace propriétaire") }}</li>
+                <li>{{ self.title() }}</li>
+              </ol>
+            </nav>
+            <h1 class="page-title">{% block heading %}{{ self.title() }}{% endblock %}</h1>
+          </div>
+        </div>
+        <div class="topbar-tools">
+          <div class="user-block">
+            <span class="avatar" aria-hidden="true">{{ (owner_shell.owner.display_name or "?")[:1]|upper }}</span>
+            <span class="user-text">
+              <span class="user-name">{{ owner_shell.owner.display_name }}</span>
+              <span class="user-role">{{ _("Propriétaire") }}</span>
+            </span>
+            <form class="inline-form" method="post" action="/owner/logout">
+              {% include "_csrf.html" %}
+              <button class="btn btn-quiet btn-icon" type="submit" aria-label="{{ _('Se déconnecter') }}" title="{{ _('Se déconnecter') }}">{{ icon("logout") }}</button>
+            </form>
+          </div>
         </div>
       </header>
       <main class="main" id="main">

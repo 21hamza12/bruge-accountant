@@ -156,4 +156,6 @@ def test_the_pending_managers_read_names_and_phones_never_a_hash_or_token(
         lowered = statement.lower()
         assert "token_hash" not in lowered and "csrf_token" not in lowered
         assert "user_sessions" not in lowered
-    assert len([q for q in seen if q.lower().lstrip().startswith("select")]) <= 2
+    # Two reads; Postgres adds the statements that move the binding to the agency and back.
+    reads = [q for q in seen if q.lower().lstrip().startswith("select") and "set_config" not in q]
+    assert len(reads) <= 2

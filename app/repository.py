@@ -21,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
+from app.audit import AGENCY_BOOTSTRAPPED
 from app.auth.temp_passwords import issue_temporary_password
 from app.models import (
     PRICE_STATUS_AWAITING,
@@ -196,7 +197,7 @@ def add_agency_with_manager(
         AuditEvent(
             agency_id=agency.id,
             actor_user_id=None,
-            event_type="agency_bootstrapped",
+            event_type=AGENCY_BOOTSTRAPPED,
             details={
                 "agency_slug": slug,
                 "manager_user_id": user.id,

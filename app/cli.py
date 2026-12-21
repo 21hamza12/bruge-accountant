@@ -2,7 +2,7 @@
 
 ``python -m app <command>`` with command one of: init-db, add-agency, bootstrap-agency,
 create-owner, unlock-owner, reset-owner-password, reset-password, ai-budget, ai-smoke,
-grant-app-role, purge-expired, import, seed-demo, link-clients.
+grant-app-role, purge-expired, import, seed-demo, link-clients, clear-agency-data.
 
 Exit codes: 0 success, 1 failure (database, file, parse), 2 usage or refusal (bad arguments, a
 name already taken, a role that may not be used), 130 interrupted at the password prompt.
@@ -31,8 +31,9 @@ from alembic.util.exc import CommandError
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from app import alerting, audit, client_links, db_roles, models
+from app import agency_data, alerting, audit, client_links, db_roles, models
 from app.ai import budget as ai_budget
 from app.ai import pricing as ai_pricing
 from app.ai.chat_client import AnthropicChatClient, ChatRequest
@@ -325,6 +326,32 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     link.add_argument("--agency", required=True, help="the agency's slug")
+
+    clear = sub.add_parser(
+        "clear-agency-data",
+        parents=[db_option],
+        allow_abbrev=False,
+        help="delete every trial of one agency, keeping the agency and its accounts (owner "
+        "connection)",
+        description=(
+            "Delete the activity of one agency: sales, reports, days, exports, comparisons, "
+            "clients and their accounts, invoices, partner movements and closings, the chat, "
+            "the audit events of that activity and its users' sessions. The agency, its "
+            "settings, its users and their passwords, the staff signs, the partners with their "
+            "fees and aliases, the AI usage and the security audit trail stay. It must run in a "
+            "terminal. Without --delete it is a dry run: it prints the rows per table "
+            "and deletes nothing. With --delete it prints the same counts, asks you to type the "
+            "agency's slug, and deletes everything in one transaction (all or nothing). It "
+            "cannot be undone: take a backup first. Run it with the owner connection: "
+            'DATABASE_URL="$MIGRATION_DATABASE_URL".'
+        ),
+    )
+    clear.add_argument("--agency", required=True, help="the agency's slug")
+    clear.add_argument(
+        "--delete",
+        action="store_true",
+        help="really delete (asks for the slug first); without it, a dry run",
+    )
 
     imp = sub.add_parser("import", parents=[db_option], help="import an Amadeus daily report")
     imp.add_argument("file", type=Path, help="Amadeus report (.xlsx)")
@@ -927,6 +954,117 @@ def _link_clients(url: str, slug: str) -> int:
     return EXIT_OK
 
 
+def _stdin_is_terminal() -> bool:
+    """Whether a person can type the confirmation (the tests replace this seam)."""
+    isatty = getattr(sys.stdin, "isatty", None)
+    return bool(callable(isatty) and isatty())
+
+
+def _read_confirmation(slug: str) -> str:
+    """The line the operator types (visible), without its line ending; empty at end of input."""
+    print(
+        f"This deletes the data above for good. Type the agency's slug ({slug}) to confirm: ",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+    try:
+        line = sys.stdin.readline()
+    except KeyboardInterrupt:
+        raise _PromptEnded("cancelled; nothing was deleted", EXIT_INTERRUPTED) from None
+    return line.removesuffix("\n").removesuffix("\r")
+
+
+NOTHING_DELETED = "nothing was deleted (the transaction was rolled back)"
+
+
+def _clear_in_one_transaction(
+    session: Session, agency_id: int
+) -> tuple[dict[str, int], agency_data.Plan]:
+    """The delete, the audit event, the final check and the commit: all or nothing."""
+    now = utc_now()
+    deleted = agency_data.clear(session, agency_id)
+    audit.record(
+        session,
+        audit.AGENCY_DATA_CLEARED,
+        agency_id=agency_id,
+        details={"operator": _operator(), "deleted": deleted},
+        now=now,
+    )
+    remaining = agency_data.plan(session, agency_id)
+    if remaining.total:
+        raise agency_data.ClearError("rows are left after the clear")
+    session.commit()
+    return deleted, remaining
+
+
+def _clear_agency_data(url: str, slug: str, really: bool) -> int:
+    """A dry run, or (``really``) the counts, the typed slug, then one all-or-nothing delete."""
+    if really and not _stdin_is_terminal():
+        return _fail(
+            "--delete asks you to type the agency's slug, so it must run in a terminal (standard "
+            "input is not one); nothing was deleted",
+            EXIT_USAGE,
+        )
+    engine = make_engine(url)
+    try:
+        with make_session_factory(engine)() as session:
+            agency = get_agency_by_slug(session, slug)
+            if agency is None:
+                return _fail(f"unknown agency {slug!r}; nothing was changed", EXIT_USAGE)
+            agency_id = agency.id
+            bind_tenant(session, agency_id)  # row-level security: everything below is this agency
+            plan = agency_data.plan(session, agency_id)
+            session.rollback()  # no transaction stays open while the operator reads and types
+            _emit(
+                {
+                    "agency": slug,
+                    "mode": "plan" if really else "dry-run",
+                    "delete": plan.delete,
+                    "total_to_delete": plan.total,
+                    "keep": plan.keep,
+                }
+            )
+            if not really:
+                print("Dry run: nothing was deleted. Add --delete to delete.", file=sys.stderr)
+                return EXIT_OK
+            sys.stdout.flush()
+            try:
+                typed = _read_confirmation(slug)
+            except _PromptEnded as exc:
+                print(file=sys.stderr)
+                return _fail(str(exc), exc.code)
+            if typed != slug:
+                print(file=sys.stderr)
+                return _fail("the slug typed does not match; nothing was deleted", EXIT_USAGE)
+            try:
+                deleted, remaining = _clear_in_one_transaction(session, agency_id)
+            except KeyboardInterrupt:
+                session.rollback()
+                return _fail(f"interrupted; {NOTHING_DELETED}", EXIT_INTERRUPTED)
+            except SQLAlchemyError:
+                session.rollback()
+                print(f"error: the clear failed; {NOTHING_DELETED}", file=sys.stderr)
+                raise  # main() prints the database error and exits 1
+            except Exception as exc:  # db_roles' RuntimeError, ClearError, anything else
+                session.rollback()
+                return _fail(f"{type(exc).__name__}: {exc}; {NOTHING_DELETED}", EXIT_FAILURE)
+    finally:
+        engine.dispose()
+    print("The agency's data was deleted. Its users sign in again.", file=sys.stderr)
+    _emit(
+        {
+            "agency": slug,
+            "mode": "deleted",
+            "deleted": deleted,
+            "total_deleted": sum(deleted.values()),
+            "remaining": remaining.delete,
+            "keep": remaining.keep,
+        }
+    )
+    return EXIT_OK
+
+
 def _import(url: str, file: Path, slug: str, override: date | None) -> int:
     engine = make_engine(url)
     try:
@@ -973,10 +1111,15 @@ def _database_failure(exc: SQLAlchemyError) -> int:
     lowered = detail.lower()
     if "no such table" in lowered or "does not exist" in lowered:
         return _fail("database is not ready; run: init-db", EXIT_FAILURE)
-    if "permission denied" in lowered or "row-level security" in lowered:
+    if (
+        "permission denied" in lowered
+        or "row-level security" in lowered
+        or "must be owner" in lowered
+    ):
         return _fail(
             f"database error: {detail}\nAdministrative commands (add-agency, bootstrap-agency, "
-            "create-owner, unlock-owner, reset-owner-password, ai-budget) need the owner "
+            "create-owner, unlock-owner, reset-owner-password, ai-budget, clear-agency-data) need "
+            "the owner "
             "connection, not the web application's role: "
             "run them with DATABASE_URL set to the value of MIGRATION_DATABASE_URL.",
             EXIT_FAILURE,
@@ -1099,6 +1242,8 @@ def _dispatch(args: argparse.Namespace, url: str) -> int:
         return _seed_demo(url, args)
     if args.command == "link-clients":
         return _link_clients(url, args.agency)
+    if args.command == "clear-agency-data":
+        return _clear_agency_data(url, args.agency, args.delete)
     return _import(url, args.file, args.agency, args.date)
 
 

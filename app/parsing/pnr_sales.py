@@ -9,7 +9,8 @@ counts differ, a warning says so.
 
 Suggested AG (``ag_kind``):
 
-1. The AP agency decides first. ``BRUGE`` (any case, spaces ignored) is a direct sale.
+1. The AP agency decides first. The agency's own direct-sale label (``direct_label``, BRUGE unless
+   the agency chose another; any case, spaces ignored) is a direct sale.
 2. Otherwise ``find_partners`` looks for a partner on a normalised key (accents removed, case
    folded, punctuation and repeated spaces collapsed), stopping at the first rule that finds
    anything: ``exact`` (same key), ``packed`` (same key without spaces), ``prefix`` (the shorter
@@ -30,7 +31,7 @@ is unknown or ambiguous: the agent may answer "direct"); a partner's price is co
 the sales rules. Each ticket keeps the issue date of its FA line, and ``ProposedSale.issue_day``
 (the newest ticket's date; for an exchange, the new ticket) is the day the sale is filed under.
 
-The client is the FP hint unless it is ``CLIENT``, BRUGE or
+The client is the FP hint unless it is ``CLIENT``, the direct-sale label or
 names an agency (exact or packed match with a partner, a loose prefix match with the
 partner already chosen, or the AP agency). The phone is the first
 AP phone. FE non-refundable amounts are only noted in a warning, never used as a cost or a
@@ -65,7 +66,7 @@ SHORT_KEY_MAX = 11  # up to here one mistake is allowed, from 12 characters two
 MIN_INITIALS_WORDS = 3  # initials stand for a name of at least this many words
 _DIRECT: AgKind = "direct"
 _PARTNER: AgKind = "partner"
-_DIRECT_KEY = "bruge"
+DEFAULT_DIRECT_LABEL = "BRUGE"  # app.models.AG_LABEL_DIRECT
 
 W_EXCHANGE = "échange : vérifier le prix"
 W_EMD = "EMD : type EMDS proposé, à vérifier (EMDA ou EMDS)."
@@ -258,8 +259,13 @@ def suggest_close(name: str, candidates: Sequence[tuple[int, str]]) -> int | Non
     return winners[0] if len(winners) == 1 else None
 
 
-def _is_direct(name: str) -> bool:
-    return normalise_key(name).replace(" ", "") == _DIRECT_KEY
+def _direct_key(name: str) -> str:
+    return normalise_key(name).replace(" ", "")
+
+
+def _is_direct(name: str, label: str) -> bool:
+    key = _direct_key(label)
+    return bool(key) and _direct_key(name) == key
 
 
 @dataclass(frozen=True)
@@ -273,10 +279,13 @@ class _Agency:
 
 
 def _suggest_agency(
-    reading: PnrReading, partners: Sequence[tuple[int, str]], known: Sequence[tuple[int, str]]
+    reading: PnrReading,
+    partners: Sequence[tuple[int, str]],
+    known: Sequence[tuple[int, str]],
+    label: str,
 ) -> _Agency:
     """``partners`` are the registered names (for the warnings), ``known`` the names plus the
-    approved aliases (for the matching)."""
+    approved aliases (for the matching), ``label`` the agency's direct-sale label."""
     names = {pid: n for pid, n in partners if isinstance(n, str)}
     ap, fp = reading.ap_agency, reading.fp_hint
 
@@ -286,7 +295,7 @@ def _suggest_agency(
     unknown: tuple[str, ...] = ()
     close: int | None = None
     if ap:
-        if _is_direct(ap):
+        if _is_direct(ap, label):
             return _Agency(_DIRECT, None, (), ap, "exact")
         found = find_partners(ap, known)
         if len(found.ids) == 1 and found.rule is not None:
@@ -297,7 +306,7 @@ def _suggest_agency(
         unknown = (f"agence inconnue : {ap[:MAX_AGENCY_ECHO]}",)
         close = suggest_close(ap, known)
     if fp:
-        if _is_direct(fp):
+        if _is_direct(fp, label):
             return _Agency(_DIRECT, None, (*unknown, W_DIRECT_FROM_FP), fp, "fp")
         found = find_partners(fp, known)
         if len(found.ids) == 1:
@@ -308,12 +317,12 @@ def _suggest_agency(
 
 
 def _suggest_client(
-    reading: PnrReading, partners: Sequence[tuple[int, str]], chosen: int | None
+    reading: PnrReading, partners: Sequence[tuple[int, str]], chosen: int | None, label: str
 ) -> str | None:
     hint = reading.fp_hint
     if not hint:
         return None
-    if normalise_key(hint) == "client" or _is_direct(hint):
+    if normalise_key(hint) == "client" or _is_direct(hint, label):
         return None
     found = find_partners(hint, partners)
     if found.rule in ("exact", "packed") or (chosen is not None and chosen in found.ids):
@@ -346,12 +355,14 @@ def proposed_sales(
     reading: PnrReading,
     partners: Sequence[tuple[int, str]],
     aliases: Sequence[tuple[int, str]] = (),
+    direct_label: str = DEFAULT_DIRECT_LABEL,
 ) -> list[ProposedSale]:
     """One proposed sale per passenger that has tickets (see the module docstring). ``aliases``
-    are the approved ``(partner id, alias)`` pairs: they match like the partners' own names."""
+    are the approved ``(partner id, alias)`` pairs: they match like the partners' own names.
+    ``direct_label`` is the agency's direct-sale label (``app.direct_label``)."""
     known = [*partners, *aliases]
-    agency = _suggest_agency(reading, partners, known)
-    client = _suggest_client(reading, known, agency.partner_id)
+    agency = _suggest_agency(reading, partners, known, direct_label)
+    client = _suggest_client(reading, known, agency.partner_id, direct_label)
     phone = reading.ap_phones[0] if reading.ap_phones else None
     # The RM price is P.B unless a partner is recognised (its P.B is cost + fee). An agency that
     # is unknown or ambiguous may still be a direct sale once the agent answers, so its RM price

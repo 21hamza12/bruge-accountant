@@ -58,12 +58,13 @@ from sqlalchemy import Select, and_, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit, days, partner_book, partners, permissions
+from app import audit, days, direct_label, partner_book, partners, permissions
 from app.accounts import AccountError, get_signs, is_unique_violation, normalize_staff_sign
 from app.clock import utc_now
 from app.errors import UserError
 from app.formatting import day_month_fr
 from app.models import (
+    AG_DIRECT,
     AG_PARTNER,
     DAY_CLOSED,
     SALE_ACTIVE,
@@ -800,6 +801,9 @@ def build_context(
                 fee_id=None if fee is None else fee.id,
                 carried=carried,
             )
+    if data.ag_kind == AG_DIRECT:
+        label = direct_label.direct_label(db, actor.agency_id)
+        return ValidationContext(day=day, partner=partner_context, direct_label=label)
     return ValidationContext(day=day, partner=partner_context)
 
 

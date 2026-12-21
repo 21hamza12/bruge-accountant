@@ -1120,6 +1120,7 @@ ALL_POSTS = [
     "/sales/{id}/preview-edit",
     "/sales/{id}",
     "/sales/{id}/void",
+    "/sales/{id}/cancel-after-close",
 ]
 
 

@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from sqlalchemy import literal, select
 from sqlalchemy.orm import Session
 
-from app import accounts, approvals, flags, partner_aliases, permissions
+from app import accounts, approvals, direct_label, flags, partner_aliases, permissions
 from app.models import Agency, User
 from app.repository import latest_report_date, sign_owners
 from app.web.deps import AuthContext
@@ -106,6 +106,7 @@ def build_shell(db: Session, auth: AuthContext, active: str) -> Shell:
     agency = db.scalars(select(Agency).where(Agency.id == agency_id)).one_or_none()
     if agency is None:  # cannot happen (foreign key); fail closed rather than render half a page
         raise HTTPException(status_code=404)
+    direct_label.remember(db, agency_id, agency.direct_label)  # the row is here: no statement
     sees_all = permissions.sees_all_signs(user)
     my_signs: tuple[str, ...] = ()
     if not sees_all:

@@ -25,6 +25,7 @@
     <dt>{{ _("Journée") }}</dt><dd>{{ day_status }}</dd>
     {% if summary.counts.matched is not none %}<dt>{{ _("Billets identiques") }}</dt><dd class="num">{{ summary.counts.matched }}</dd>{% endif %}
     <dt>{{ _("Écarts bloquants") }}</dt><dd class="num">{{ summary.counts.blocking }}</dd>
+    {% if summary.counts.resolved %}<dt>{{ _("Écarts réglés") }}</dt><dd class="num">{{ summary.counts.resolved }}</dd>{% endif %}
     <dt>{{ _("Billets annulés") }}</dt><dd class="num">{{ summary.counts.cancelled }}</dd>
     {% if summary.counts.moves is not none %}<dt>{{ _("Billets déplacés") }}</dt><dd class="num">{{ summary.counts.moves }}</dd>{% endif %}
     <dt>{{ _("Billets partenaires absents du rapport") }}</dt><dd class="num">{{ summary.counts.partner_not_in_report }}</dd>
@@ -42,7 +43,7 @@
   <h2 class="card-title" id="flags-title">{{ _("Écarts à traiter") }}</h2>
   {% if rows %}
   <div class="table-wrap" tabindex="0" role="region" aria-label="{{ _('Écarts (défilement horizontal)') }}">
-    <table class="table" aria-labelledby="flags-title">
+    <table class="table table-stack" aria-labelledby="flags-title">
       <caption class="visually-hidden">{{ _("Écarts entre l'application et le rapport Amadeus") }}</caption>
       <thead>
         <tr>
@@ -59,14 +60,14 @@
       <tbody>
       {% for row in rows %}
         <tr>
-          <td>{{ row.kind }}{% if row.needs_validation %} <span class="muted">({{ _("validation du gérant ou du comptable") }})</span>{% endif %}</td>
-          <td class="mono">{{ row.doc_number }}</td>
-          <td>{{ row.field or "—" }}</td>
-          <td class="num">{{ row.app_value }}</td>
-          <td class="num">{{ row.amadeus_value }}</td>
-          <td class="mono">{{ row.sign }}</td>
-          <td>{{ row.status }}</td>
-          <td>
+          <td class="cell-lead" data-label="{{ _('Type') }}">{{ row.kind }}{% if row.needs_validation %} <span class="muted">({{ _("validation du gérant ou du comptable") }})</span>{% endif %}</td>
+          <td class="mono" data-label="{{ _('Billet') }}">{{ row.doc_number }}</td>
+          <td data-label="{{ _('Champ') }}">{{ row.field or "—" }}</td>
+          <td class="num" data-label="{{ _('Application') }}">{{ row.app_value }}</td>
+          <td class="num" data-label="{{ _('Amadeus') }}">{{ row.amadeus_value }}</td>
+          <td class="mono" data-label="{{ _('Signe') }}">{{ row.sign }}</td>
+          <td data-label="{{ _('Statut') }}">{{ row.status }}</td>
+          <td class="cell-actions" data-label="{{ _('Réponse') }}">
             {% if row.note %}<p class="muted">{{ row.note }}</p>{% endif %}
             {% if row.hint %}<p class="muted">{{ row.hint }}</p>{% endif %}
             {% if row.actions %}

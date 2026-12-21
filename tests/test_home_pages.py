@@ -164,13 +164,15 @@ def test_totals_per_agent_with_the_unassigned_flag_and_owner_names(env: Env) -> 
     with env.manager_a() as c:
         html = c.get("/").text
     card = html.split('aria-labelledby="agents-title">')[1].split("</section>")[0]
+    # the report's tickets and their cost, not the sales entered (« Aujourd'hui » has those)
+    assert "Billets du rapport par agent" in squash(card) and "Par agent" not in squash(card)
     rows = card.split('<div class="agent-row">')[1:]
     assert len(rows) == 2
     sv, er = squash(rows[0]), squash(rows[1])
     assert "Non attribué" in sv and "0004SV" in sv
-    assert f"{fr(746423)} MRU · 34 billets" in sv
+    assert f"Coût {fr(746423)} MRU · 34 billets" in sv
     assert "Staff A" in er and "0009ER" in er
-    assert f"{fr(372434)} MRU · 14 billets" in er
+    assert f"Coût {fr(372434)} MRU · 14 billets" in er
     assert "<progress" not in card
 
 

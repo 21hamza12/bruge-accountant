@@ -192,6 +192,29 @@ def test_the_example_prompts_are_ones_the_chat_answers_by_its_rules(env: Env) ->
     assert len(forms) == len(chips) and all('name="csrf_token"' in f for f in forms)
 
 
+def test_the_example_prompts_suit_the_role(env: Env) -> None:
+    """An agent's own question (« mes billets d'aujourd'hui ») is not offered to the manager or
+    the accountant: they get the questions of their work, all from the chat's registry."""
+    env.load()
+    env.link(env.seeded.staff_a, "0009ER")
+    clients = {"manager": env.manager_a(), "accountant": accountant(env), "staff": env.staff_a()}
+    for who, c in clients.items():
+        with c:
+            html = c.get("/").text
+        chips = [
+            chip.replace("&#39;", "'")
+            for chip in re.findall(
+                r'<button class="hint-chip" type="submit" name="text" value="([^"]+)">', html
+            )
+        ]
+        for chip in chips:
+            assert parse_message(chip, date(2026, 10, 1)).tool is not None, (who, chip)
+        if who == "staff":
+            assert chips[0] == "mes billets d'aujourd'hui", chips
+        else:
+            assert chips == ["qu'est-ce qui bloque ?", "factures impayées", "aide"], (who, chips)
+
+
 def test_who_cannot_chat_gets_the_hero_without_the_composer(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

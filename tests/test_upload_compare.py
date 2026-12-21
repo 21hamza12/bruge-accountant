@@ -222,3 +222,32 @@ def test_a_staff_member_cannot_run_it_again(
     assert "Comparaison à relancer" in page.text
     assert "/flags/run" not in page.text
     assert "Demandez au gérant de relancer la comparaison." in page.text
+
+
+# --- the blocking count is the number still blocking now ---------------------------------------
+
+
+def test_resolved_flags_leave_the_blocking_count_on_every_page(world: FlagWeb) -> None:
+    missing = [str(line["DOC NUMBER"]) for line in fx.LINES[:6] if line["TRNC"] == "TKTT"][:2]
+    world.sell_report(skip=missing)
+    with world.manager() as c:
+        result = world.upload(c).headers["location"]
+        before = c.get(result).text
+        assert tile(before, "Écarts bloquants") == "2"
+        assert "Écarts réglés" not in before  # none settled yet: no line
+        world.set_all_status("resolved")
+        pages = [c.get(result).text, c.get("/days/2026-10-20").text]
+        pages.append(c.get("/flags?date=2026-10-20").text)
+    for text in pages:
+        assert tile(text, "Écarts bloquants") == "0"
+        assert tile(text, "Écarts réglés") == "2"
+
+
+def test_an_answered_flag_still_blocks_and_is_not_settled(world: FlagWeb) -> None:
+    world.sell_report(skip=[str(fx.LINES[0]["DOC NUMBER"])])
+    with world.manager() as c:
+        world.upload(c)
+        world.set_all_status("answered")
+        text = c.get("/days/2026-10-20").text
+    assert tile(text, "Écarts bloquants") == "1"
+    assert "Écarts réglés" not in text

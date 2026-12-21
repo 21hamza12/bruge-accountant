@@ -4,7 +4,7 @@ name and phone of an agency's managers who never chose a password.
 **What is read across agencies**, under the owner binding and the SELECT-only owner policies of
 migration 0026, and nothing else:
 
-* ``agencies``: name, slug, currency, created, suspended;
+* ``agencies``: name, slug, currency, direct-sale label, created, suspended;
 * ``users``: how many active accounts each agency has (a count; no phone, name or hash), and on
   one agency's page the id, name, phone and role of its active managers without a password
   (``pending_managers``: those four columns only, never a hash or a token);
@@ -30,8 +30,10 @@ of the latest temporary password it saw (the staff pages' replay guard): a reloa
 click issues nothing and leaves the password just shown valid.
 
 **Suspending** sets ``agencies.suspended_at`` (only the owner binding may UPDATE an agency):
-from then on its users cannot sign in and their sessions stop resolving (``app.auth``).
-Reactivating clears it. Both are idempotent and audited. Functions commit only where said.
+from then on its users cannot sign in and their sessions stop resolving (``app.auth``). It takes
+two steps on the pages (a confirmation that says how many accounts are locked out) and a reason of
+5 to 200 characters, kept in the audit event's details. Reactivating clears it, in one click.
+Both are idempotent and audited. Functions commit only where said.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from app import audit, permissions, repository
 from app.accounts import AccountError, clean_display_name, is_unique_violation
 from app.auth import temp_passwords
 from app.auth.phone import InvalidPhoneError, mask_phone, normalize_phone
+from app.direct_label import BAD_LABEL, clean_label
 from app.models import (
     Agency,
     OwnerPayment,
@@ -64,6 +67,7 @@ from app.owner.payments import (
     last_by_agency,
     totals_by_agency,
 )
+from app.parsing.amadeus import clean_text
 from app.tenancy import bound_tenant, rebind_tenant, restore_binding, unbind_tenant
 
 # The same rule as the CLI's (app/cli.py: _SLUG_RE); tests/test_owner_agencies.py keeps them equal.
@@ -71,6 +75,8 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 CURRENCY_RE = re.compile(r"[A-Z]{3}", re.ASCII)
 MAX_AGENCY_NAME = 200
 DEFAULT_CURRENCY = "MRU"
+MIN_SUSPEND_REASON = 5
+MAX_SUSPEND_REASON = 200
 
 BAD_SLUG = (
     "L'identifiant doit contenir de 1 à 63 lettres minuscules, chiffres ou tirets, et commencer "
@@ -80,6 +86,9 @@ BAD_NAME = f"Le nom de l'agence est obligatoire ({MAX_AGENCY_NAME} caractères a
 BAD_CURRENCY = "La devise doit être un code de trois lettres, par exemple MRU."
 SLUG_TAKEN = "Une agence utilise déjà cet identifiant."
 PHONE_TAKEN = "Un compte utilise déjà ce numéro de téléphone."
+BAD_SUSPEND_REASON = (
+    f"Indiquez la raison de la suspension ({MIN_SUSPEND_REASON} à {MAX_SUSPEND_REASON} caractères)."
+)
 TAKEN = "L'identifiant de l'agence ou le numéro du responsable est déjà utilisé."
 ALREADY_ISSUED = (
     "Un mot de passe temporaire a déjà été émis pour ce responsable depuis l'affichage de cette "
@@ -173,6 +182,7 @@ def create_agency(
     slug: str,
     name: str,
     currency: str,
+    direct_label: str,
     manager_name: str,
     manager_phone: str,
     now: datetime,
@@ -187,6 +197,9 @@ def create_agency(
     code = (currency or "").strip().upper() or DEFAULT_CURRENCY
     if CURRENCY_RE.fullmatch(code) is None:
         raise OwnerError(BAD_CURRENCY)
+    label = clean_label(direct_label)
+    if label is None:
+        raise OwnerError(BAD_LABEL)
     try:
         manager = clean_display_name(manager_name or "")
     except AccountError as exc:
@@ -199,7 +212,15 @@ def create_agency(
     previous = bound_tenant(db)
     try:
         created = repository.add_agency_with_manager(
-            db, slug, clean, phone, manager, None, operator=f"owner:{owner.id}", currency=code
+            db,
+            slug,
+            clean,
+            phone,
+            manager,
+            None,
+            operator=f"owner:{owner.id}",
+            currency=code,
+            direct_label=label,
         )
         user = db.scalars(
             select(User).where(User.agency_id == created.agency_id, User.id == created.user_id)
@@ -255,10 +276,27 @@ def _locked_agency(db: Session, agency_id: int) -> Agency:
     return agency
 
 
+def clean_suspend_reason(raw: str) -> str:
+    """The reason of a suspension, spaces folded; ``OwnerError`` unless 5 to 200 characters."""
+    reason = " ".join(clean_text(raw if isinstance(raw, str) else "").split())
+    if not MIN_SUSPEND_REASON <= len(reason) <= MAX_SUSPEND_REASON:
+        raise OwnerError(BAD_SUSPEND_REASON)
+    return reason
+
+
 def suspend(
-    db: Session, owner: PlatformOwner, agency_id: int, *, now: datetime, ip: str | None = None
+    db: Session,
+    owner: PlatformOwner,
+    agency_id: int,
+    *,
+    reason: str,
+    now: datetime,
+    ip: str | None = None,
 ) -> bool:
-    """Suspend the agency; False when it already was (nothing changes). The caller commits."""
+    """Suspend the agency, with the owner's reason (5 to 200 characters, kept in the audit
+    event's details); False when it already was (nothing changes). The reason is checked before
+    anything is read. The caller commits."""
+    why = clean_suspend_reason(reason)
     agency = _locked_agency(db, agency_id)
     if agency.suspended_at is not None:
         return False
@@ -268,7 +306,7 @@ def suspend(
         db,
         audit.OWNER_AGENCY_SUSPENDED,
         ip=ip,
-        details={"owner_id": owner.id, "agency_id": agency.id},
+        details={"owner_id": owner.id, "agency_id": agency.id, "reason": why},
         now=now,
     )
     return True

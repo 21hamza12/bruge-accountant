@@ -7,7 +7,9 @@ does « Pas une vente » (decision 27): a report ticket nobody entered, set asid
 
 The parts, all importable from here:
 
-* ``answer``: ``answer_flag``, ``validate_flag``, ``decisions_for``, ``prefill_for_not_sent``.
+* ``answer``: ``answer_flag``, ``validate_flag``, ``decisions_for``, ``prefill_for_not_sent``,
+  and ``set_aside_for_cancelled_sale``: the one narrow exception to the second-person rule, for
+  « Annuler après clôture » only (``app.cancel_after_close``).
 * ``overrides``: one-off partner fees and the validators' queue and counts.
 * ``gate``: the partner list, ``can_close`` / ``close_day`` and the read-only ``gate_status``.
 * ``corrections``: ``corrections_for``, what the TJQ APRES (B10) shows as corrected.
@@ -23,9 +25,11 @@ committed before the error); the caller rolls back on any other error, except af
 """
 
 from app.approvals.answer import (
+    GUIDED_VALIDATION,
     answer_flag,
     decisions_for,
     prefill_for_not_sent,
+    set_aside_for_cancelled_sale,
     validate_flag,
 )
 from app.approvals.common import (
@@ -66,13 +70,20 @@ from app.approvals.overrides import (
     validate_override,
     validation_queue,
 )
-from app.approvals.set_aside import SetAside, set_aside_docs, set_aside_for_day
+from app.approvals.set_aside import (
+    SetAside,
+    ever_answered_not_a_sale,
+    not_sent_raised,
+    set_aside_docs,
+    set_aside_for_day,
+)
 
 __all__ = [
     "AMADEUS_REASON",
     "COLUMN_TITLES",
     "GATE_LIST",
     "GATE_NO_REPORT",
+    "GUIDED_VALIDATION",
     "SALE_FIELDS",
     "SALE_MOVED_ON",
     "AnswerResult",
@@ -94,7 +105,9 @@ __all__ = [
     "close_day",
     "corrections_for",
     "decisions_for",
+    "ever_answered_not_a_sale",
     "gate_status",
+    "not_sent_raised",
     "partner_digest",
     "partner_list",
     "partner_list_seen",
@@ -102,6 +115,7 @@ __all__ = [
     "prefill_for_not_sent",
     "require_can_close",
     "set_aside_docs",
+    "set_aside_for_cancelled_sale",
     "set_aside_for_day",
     "to_answer_count",
     "to_validate_count",

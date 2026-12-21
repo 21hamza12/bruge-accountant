@@ -14,6 +14,10 @@ due within three days or to cancel, and what waits for the manager on the client
 (``app.client_alerts``, phase G4: counts only, a constant number of queries). Staff never get
 them.
 
+Above « Résumé du matin », the manager and the accountant get « Aujourd'hui »: the sales filed
+under today as the day page counts them (``morning_summary.TodayFigures``); cost, profit and
+margin for the manager only. Staff get no total of several sales, so no such block.
+
 Phase I: both pages open on a hero (``_home_hero.html``): a composer that posts to the existing
 ``POST /chat`` (a plain form; the chat answers and redirects to ``/chat``), example questions taken
 from the chat's own registry, three quick actions chosen by role, and the person's own questions
@@ -29,7 +33,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from app import client_alerts, morning_summary, partner_alerts, sales
+from app import client_alerts, morning_summary, partner_alerts, permissions, sales
 from app.chat import store as chat_store
 from app.chat.tools import TOOLS, tools_for
 from app.clock import Clock
@@ -49,13 +53,17 @@ STAFF_LIST_LIMIT = 50  # rows in the staff member's "Billets à saisir" list
 NO_STORE = {"Cache-Control": "no-store"}
 # The example prompts under the home composer: the first example of each of these chat tools that
 # the user may use, in this order (the chat's own registry, so a prompt is always one it answers).
+# An agent asks about their own tickets; the manager and the accountant, who see every sign, about
+# what blocks and what is unpaid.
 HINT_TOOLS = ("list_sales", "open_flags", "help")
+HINT_TOOLS_ALL_SIGNS = ("open_flags", "client_unpaid_invoices", "help")
 
 
 def composer_hints(user: User) -> tuple[str, ...]:
     """Two or three one-click questions the chat's rules answer for this user (no model)."""
     allowed = {t.name for t in tools_for(user)}
-    return tuple(TOOLS[n].examples[0] for n in HINT_TOOLS if n in allowed and TOOLS[n].examples)
+    wanted = HINT_TOOLS_ALL_SIGNS if permissions.sees_all_signs(user) else HINT_TOOLS
+    return tuple(TOOLS[n].examples[0] for n in wanted if n in allowed and TOOLS[n].examples)
 
 
 def _composer_context(db: Session, shell: Shell, now: datetime) -> dict[str, Any]:

@@ -8,7 +8,7 @@
   <h2 class="card-title" id="clients-title">{{ _("Clients") }}</h2>
   <p class="help">{{ _("Les clients des ventes directes, créés à partir des ventes. Les partenaires ont leur propre compte.") }}</p>
   <div class="actions">
-    <a class="btn" href="/clients/unattached">{{ _("Ventes sans client") }} ({{ unattached }})</a>
+    <a class="btn" href="/clients/unattached">{% if unattached.on_credit and unattached.at_counter %}{{ _("Ventes sans client (%(credit)d à crédit, %(counter)d au comptoir)", credit=unattached.on_credit, counter=unattached.at_counter) }}{% else %}{{ _("Ventes sans client") }} ({{ unattached.total }}){% endif %}</a>
     <a class="btn" href="/client-accounts">{{ _("Comptes clients") }}</a>
   </div>
   <form class="form" method="post" action="/clients/search" role="search">

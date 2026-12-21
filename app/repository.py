@@ -87,14 +87,24 @@ def _next_agency_id(session: Session) -> int | None:
     return int(session.scalar(select(func.nextval(sequence))) or 0) or None
 
 
-def create_agency(session: Session, slug: str, name: str, currency: str = "MRU") -> Agency:
-    """Insert an agency and leave the session bound to it. Works under FORCEd row-level security."""
+def create_agency(
+    session: Session,
+    slug: str,
+    name: str,
+    currency: str = "MRU",
+    *,
+    direct_label: str | None = None,
+) -> Agency:
+    """Insert an agency and leave the session bound to it. Works under FORCEd row-level security.
+    ``direct_label`` (already cleaned) names its direct sales; None keeps the default, BRUGE."""
     previous = bound_tenant(session)
     agency_id = _next_agency_id(session)
     try:
         if agency_id is not None:
             rebind_tenant(session, agency_id)  # before the INSERT: its WITH CHECK compares the id
         agency = Agency(slug=slug, name=name, currency=currency)
+        if direct_label is not None:
+            agency.direct_label = direct_label
         if agency_id is not None:
             agency.id = agency_id
         session.add(agency)
@@ -140,6 +150,7 @@ def add_agency_with_manager(
     operator: str | None = None,
     *,
     currency: str = "MRU",
+    direct_label: str | None = None,
 ) -> BootstrapResult:
     """Add an agency, its first manager and the ``agency_bootstrapped`` audit event to the
     CALLER's open transaction (nothing is committed), and leave the session bound to the new
@@ -149,7 +160,9 @@ def add_agency_with_manager(
     ``phone`` is E.164 and ``password_hash`` an Argon2 hash; validating and hashing is the
     caller's job. ``password_hash=None`` (the platform owner's page, phase I) leaves the manager
     without a password and with ``must_change_password``: the caller then issues the first
-    temporary password (``temp_passwords.issue_temporary_password``). Works under FORCEd
+    temporary password (``temp_passwords.issue_temporary_password``). ``direct_label`` is the
+    agency's direct-sale label, already cleaned (``app.direct_label.clean_label``); None keeps
+    the default (BRUGE). Works under FORCEd
     row-level security: both lookups use the narrow policies, the id is taken from the sequence
     and bound as the tenant before the first INSERT.
     """
@@ -162,6 +175,8 @@ def add_agency_with_manager(
     if agency_id is not None:
         rebind_tenant(session, agency_id)
     agency = Agency(slug=slug, name=name, currency=currency)
+    if direct_label is not None:
+        agency.direct_label = direct_label
     if agency_id is not None:
         agency.id = agency_id
     session.add(agency)

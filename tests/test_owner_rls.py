@@ -283,7 +283,7 @@ def test_the_owner_adds_an_agency_through_the_tenants_own_policies(world: OwnerW
         bind_owner(s, world.owner_id)
         owner = s.scalars(select(PlatformOwner)).one()
         created = owner_agencies.create_agency(
-            s, owner, slug="agency-c", name="Agency C", currency="MRU",
+            s, owner, slug="agency-c", name="Agency C", currency="MRU", direct_label="AGENCY C",
             manager_name="Responsable C", manager_phone="+22233333333", now=NOW,
         )  # fmt: skip
         assert created.temporary_password
@@ -291,6 +291,8 @@ def test_the_owner_adds_an_agency_through_the_tenants_own_policies(world: OwnerW
     with session_for(world.db.app_url) as s:
         bind_tenant(s, created.agency_id)
         assert s.scalars(select(User.phone)).all() == ["+22233333333"]
+        # The tenant reads its own label (0027 adds a column; grants and policies are per table).
+        assert s.scalars(select(Agency.direct_label)).all() == ["AGENCY C"]
 
 
 @pytest.mark.parametrize(

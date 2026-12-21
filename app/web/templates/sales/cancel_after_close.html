@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "sales/_parts.html" import ticket_table, field_error, described %}
+{% block title %}{{ _("Annuler après clôture") }}{% endblock %}
+{% block content %}
+<p><a class="card-link card-link-back" href="/sales/{{ s.id }}">{{ _("Retour à la vente") }}</a></p>
+{% if error %}<p class="error-box" id="form-error" role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
+<section class="card" aria-labelledby="cancel-title">
+  <h2 class="card-title" id="cancel-title">{{ _("Annuler cette vente de la journée clôturée du %(date)s ?", date=s.day | date_fr) }}</h2>
+  {{ ticket_table(s.tickets, _("Billets de la vente (défilement horizontal)")) }}
+  <p>{{ s.clt or s.ag_label }} · {{ s.pb | money_fr }} {{ agency.currency }}</p>
+  <p>{{ _("En une seule fois, et seulement si tout réussit :") }}</p>
+  <ol>
+    <li>{{ _("la journée est rouverte, avec votre motif ;") }}</li>
+    <li>{{ _("la vente est annulée : elle sort des totaux du jour, son historique est conservé ;") }}</li>
+    <li>{{ _("la comparaison avec le rapport Amadeus est refaite ;") }}</li>
+    <li>{{ _("les billets de cette vente présents dans le rapport sont écartés « Pas une vente », avec le même motif, sans deuxième validation ;") }}</li>
+    <li>{{ _("la journée est clôturée à nouveau et un nouveau TJQ APRES est enregistré.") }}</li>
+  </ol>
+  <p class="muted">{{ _("Si autre chose empêche la clôture, rien n'est changé et la raison vous est indiquée.") }}{% if counter_paid %} {{ _("Le remboursement du client se fait ensuite depuis son compte client.") }}{% endif %}</p>
+  <form class="form" method="post" action="/sales/{{ s.id }}/cancel-after-close">
+    {% include "_csrf.html" %}
+    <input type="hidden" name="version_no" value="{{ s.version_no }}">
+    <div class="field">
+      <label for="reason">{{ _("Motif de l'annulation (5 caractères au moins)") }}</label>
+      <input id="reason" name="reason" type="text" required minlength="5" maxlength="500" autocomplete="off" value="{{ reason }}"{{ described(errors, "reason") }}>
+      {{ field_error(errors, "reason") }}
+    </div>
+    <div class="actions">
+      <button class="btn btn-danger" type="submit">{{ _("Oui, annuler la vente et clôturer à nouveau") }}</button>
+      <a class="btn" href="/sales/{{ s.id }}">{{ _("Non, garder la vente") }}</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

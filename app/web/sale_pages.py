@@ -21,7 +21,17 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 from starlette.responses import RedirectResponse, Response
 
-from app import audit, days, partners, permissions, reasons, sales
+from app import (
+    audit,
+    cancel_after_close,
+    client_links,
+    days,
+    direct_label,
+    partners,
+    permissions,
+    reasons,
+    sales,
+)
 from app.ai import budget as ai_budget
 from app.auth import ratelimit
 from app.clock import Clock
@@ -259,9 +269,9 @@ def _duplicate_rows(form: SaleForm, duplicate: DuplicateTicket) -> list[int]:
 @dataclass(frozen=True)
 class AgencyAsk:
     """What the agent is asked about the agency of a pasted booking. ``kind``: ``direct`` (read as
-    BRUGE), ``partner`` (read as a partner), ``suggest`` (a close name: a suggestion only) or
-    ``none`` (nothing recognised). ``exact`` is false for anything but an exact match: the block
-    then has the warning style and says why (``reason``)."""
+    the agency's direct-sale label), ``partner`` (read as a partner), ``suggest`` (a close name: a
+    suggestion only) or ``none`` (nothing recognised). ``exact`` is false for anything but an
+    exact match: the block then has the warning style and says why (``reason``)."""
 
     text: str
     kind: str
@@ -305,11 +315,11 @@ def agency_ask(db: Session, agency_id: int, today: date, form: SaleForm) -> Agen
     )
 
 
-def _answer_text(form: SaleForm, result: ValidatedSale) -> str:
+def _answer_text(form: SaleForm, result: ValidatedSale, label: str) -> str:
     if form.ag_answer == sale_forms.ANSWER_YES:
         return "Oui, c'est bien cette agence."
     if form.ag_answer == sale_forms.ANSWER_DIRECT:
-        return "Vente directe BRUGE."
+        return f"Vente directe {label}."
     return f"Autre partenaire choisi : {result.ag_label}."
 
 
@@ -444,7 +454,9 @@ def readback_page(
         v=result,
         notes=notes,
         ask=ask,
-        answer=_answer_text(form, result) if ask is not None else "",
+        answer=_answer_text(form, result, direct_label.direct_label(db, user.agency_id))
+        if ask is not None
+        else "",
         profit=_profit_for(user, result),
         sign=sign,
         day=day,
@@ -462,13 +474,15 @@ class ProposalTicket:
     cost: Decimal | None
 
 
-DIRECT_LABEL = "BRUGE (vente directe)"
+def direct_choice(label: str) -> str:
+    """The direct sale as a choice: « BRUGE (vente directe) », with the agency's own label."""
+    return f"{label} (vente directe)"
 
 
-def _proposal_agency(form: SaleForm, names: dict[int, str]) -> str:
+def _proposal_agency(form: SaleForm, names: dict[int, str], label: str) -> str:
     """The agency a proposal suggests, in words (the agent confirms it on the form)."""
     if form.ag_proposed == sale_forms.DIRECT:
-        return DIRECT_LABEL
+        return direct_choice(label)
     partner_id = parse_db_id(form.ag_proposed)
     if partner_id is None or partner_id not in names:
         return "à choisir"
@@ -505,6 +519,7 @@ def choose_page(
     just confirmed from this list."""
     user = auth.user
     names = {p.id: p.name for p in partners.list_active(db, user.agency_id)}
+    label = direct_label.direct_label(db, user.agency_id)
     numbers = [_row_numbers(form) for form in forms]
     stored = sales.active_ticket_lookup(db, user.agency_id, [n for row in numbers for n in row])
     visible: dict[int, bool] = {}
@@ -526,7 +541,7 @@ def choose_page(
                     if not row.is_blank
                 ],
                 "day": form.issue_day,
-                "agency": _proposal_agency(form, names),
+                "agency": _proposal_agency(form, names, label),
                 "agency_text": form.ag_text,
                 "pb": form.pb_read_amount,
                 "warnings": [n for n in form.notices if n not in warned],
@@ -572,9 +587,13 @@ def detail_page(
     *,
     error: str = "",
     status_code: int = 200,
+    cancelled_after_close: bool = False,
 ) -> Response:
     """A sale with its warnings and its history, newest version first (who, when, what changed,
-    why). The edit and void buttons show only when the sale can still be changed."""
+    why). The edit and void buttons show only when the sale can still be changed; « Annuler après
+    clôture » only to the manager, on an active sale of a closed day. ``cancelled_after_close``:
+    the page right after that action (a voided sale only), with the way to the client's account
+    for the refund of a direct sale paid at the counter, to whoever may record it."""
     user = auth.user
     history = sales.sale_history_for(db, user, view.id)
     previous: dict[int, SaleVersion | None] = {}
@@ -586,6 +605,14 @@ def detail_page(
     report_day = days.get_day(db, user.agency_id, view.day)
     closed = report_day is not None and report_day.status == DAY_CLOSED
     editable = view.status != SALE_VOIDED and not closed
+    after_close = cancelled_after_close and view.status == SALE_VOIDED
+    refund_client: int | None = None
+    if (
+        after_close
+        and cancel_after_close.counter_paid(view)
+        and permissions.can_record_client_payment(user)
+    ):
+        refund_client = client_links.client_of_sale(db, user.agency_id, view.id)
     return page(
         "sales/detail.html",
         status_code=status_code,
@@ -607,7 +634,35 @@ def detail_page(
         ],
         editable=editable,
         day_closed=closed,
+        can_cancel_after_close=cancel_after_close.offered(user, view, report_day),
+        after_close=after_close,
+        counter_paid=after_close and cancel_after_close.counter_paid(view),
+        refund_client=refund_client,
         error=error,
+    )
+
+
+def cancel_after_close_page(
+    db: Session,
+    auth: AuthContext,
+    view: SaleView,
+    *,
+    reason: str = "",
+    error: str = "",
+    errors: dict[str, str] | None = None,
+    status_code: int = 200,
+) -> Response:
+    """The confirmation of « Annuler après clôture »: the sale, what will happen, one reason."""
+    return page(
+        "sales/cancel_after_close.html",
+        status_code=status_code,
+        headers=NO_STORE,
+        **shell_context(db, auth, ACTIVE_SALES),
+        s=view,
+        reason=reason,
+        error=error,
+        errors=errors or {},
+        counter_paid=cancel_after_close.counter_paid(view),
     )
 
 

@@ -57,6 +57,7 @@ from app.approvals.common import (
     rerun,
 )
 from app.clock import utc_now
+from app.comparison import normalise_doc
 from app.models import (
     CHOICE_ACKNOWLEDGED,
     CHOICE_AMADEUS_RIGHT,
@@ -71,6 +72,7 @@ from app.models import (
     FLAG_NOT_SENT,
     FLAG_OPEN,
     FLAG_RESOLVED,
+    SALE_VOIDED,
     STAGE_AGENT,
     STAGE_VALIDATOR,
     AmadeusLine,
@@ -322,6 +324,72 @@ def _approve_set_aside(
         raise ApprovalError(GONE)
     audit_flag(db, audit.FLAG_VALIDATED, validator, flag, CHOICE_VALIDATED, FLAG_RESOLVED, now, ip)
     return ValidateResult(flag.id, row.id, FLAG_RESOLVED, False)
+
+
+GUIDED_VALIDATION: Final = "Annulation après clôture par le gérant (vente {sale_id})"
+GUIDED_FORBIDDEN: Final = "Seul le gérant peut annuler une vente après la clôture."
+GUIDED_NOT_VOIDED: Final = "Cette vente n'a pas été annulée par vous à l'instant."
+
+
+def set_aside_for_cancelled_sale(
+    db: Session,
+    manager: User,
+    report_day: ReportDay,
+    sale: sales.SaleView,
+    reason: str,
+    *,
+    now: datetime,
+    ip: str | None = None,
+) -> tuple[int, ...]:
+    """The ONE exception to « nobody validates their own answer » (owner decision, 20 Dec 2026),
+    used only by « Annuler après clôture » (``app.cancel_after_close``), in its transaction.
+
+    The manager who has just cancelled ``sale`` (its newest version is that manager's void, on
+    ``report_day``, with this very reason) sets aside as « Pas une vente » the report tickets of
+    THAT sale which the comparison now flags as not sent, and validates them in the same breath:
+    the answer carries
+    the manager's reason, the validation the fixed text ``GUIDED_VALIDATION`` naming the sale. The
+    usual decisions and audit events are written (``_set_aside``, ``_approve_set_aside``), so the
+    history shows the same person answered and validated, when, and why. No other flag is touched;
+    ``validate_flag`` keeps refusing a validator's own answer. Returns the flags set aside."""
+    if not (permissions.can_reopen_day(manager) and permissions.can_validate_money(manager)):
+        refuse(db, manager, "set_aside_for_cancelled_sale", GUIDED_FORBIDDEN, now=now)
+    if not manager.is_active:
+        refuse(db, manager, "set_aside_for_cancelled_sale", INACTIVE_ACTOR, now=now)
+    if report_day.agency_id != manager.agency_id or sale.agency_id != manager.agency_id:
+        raise ApprovalNotFound
+    just_voided = (
+        sale.status == SALE_VOIDED
+        and sale.report_day_id == report_day.id
+        and sale.actor_user_id == manager.id
+        and sale.reason == reason
+    )
+    if not just_voided:
+        raise ApprovalError(GUIDED_NOT_VOIDED)
+    docs = sorted({normalise_doc(t.doc_number, t.airline) for t in sale.tickets})
+    if not docs:
+        return ()
+    wanted = db.scalars(
+        select(ComparisonFlag.id)
+        .where(
+            ComparisonFlag.agency_id == manager.agency_id,
+            ComparisonFlag.report_day_id == report_day.id,
+            ComparisonFlag.kind == FLAG_NOT_SENT,
+            ComparisonFlag.status == FLAG_OPEN,
+            ComparisonFlag.doc_number.in_(docs),
+        )
+        .order_by(ComparisonFlag.id)
+    ).all()
+    validation = GUIDED_VALIDATION.format(sale_id=sale.id)
+    done: list[int] = []
+    for flag_id in wanted:
+        flag, _ = locked_flag(db, manager, flag_id)
+        if flag.status != FLAG_OPEN or flag.doc_number not in docs:
+            raise ApprovalError(GONE)
+        _set_aside(db, manager, flag, reason, now, ip)
+        _approve_set_aside(db, manager, flag, validation, now, ip)
+        done.append(flag.id)
+    return tuple(done)
 
 
 def _send_back(

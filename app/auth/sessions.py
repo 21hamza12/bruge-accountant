@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app import direct_label
 from app.models import Agency, User, UserSession
 from app.settings import Settings
 from app.tenancy import bind_tenant, lookup_scope, unbind_tenant
@@ -129,9 +130,10 @@ def lookup_session(
     if row is None or not _alive(row, now):
         return None
     bind_tenant(db, row.agency_id)  # same transaction as the lookup; the user is known now
-    # The user and their agency's suspension (phase I) in one statement, as before.
+    # The user, their agency's suspension (phase I) and its direct-sale label (0027) in one
+    # statement, as before: the pages then find the label in the session (app.direct_label).
     found = db.execute(
-        select(User, Agency.suspended_at)
+        select(User, Agency.suspended_at, Agency.direct_label)
         .join(Agency, Agency.id == User.agency_id)
         .where(User.agency_id == row.agency_id, User.id == row.user_id)
     ).one_or_none()
@@ -140,6 +142,7 @@ def lookup_session(
     if user is None or not user.is_active or suspended:
         unbind_tenant(db)  # nobody is logged in: leave the request session unscoped
         return None
+    direct_label.remember(db, row.agency_id, found[2] if found is not None else None)
     if touch_session(db, row, now, policy):
         db.commit()
     return AuthenticatedSession(user, row)

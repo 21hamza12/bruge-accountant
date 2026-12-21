@@ -25,7 +25,7 @@ from sqlalchemy import ScalarSelect, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import audit, partners
+from app import audit, direct_label, partners
 from app.accounts import is_unique_violation
 from app.clock import utc_now
 from app.errors import UserError
@@ -167,13 +167,15 @@ def propose(
     ip: str | None = None,
 ) -> PartnerAlias | None:
     """Record ``text`` as a pending alias of the partner (the caller commits); audits
-    ``alias_proposed``. Returns None when there is nothing to propose: an empty text, BRUGE, a
+    ``alias_proposed``. Returns None when there is nothing to propose: an empty text, the
+    agency's direct-sale label (``app.direct_label``) or BRUGE, a
     text that already is a partner's name, or one already known (pending, approved or rejected).
     AliasError for a partner that is not an active partner of the actor's agency."""
     agency_id = actor.agency_id
     _partner(db, agency_id, partner_id)
     alias, key = _clean(text)
-    if not key or key.replace(" ", "") == "bruge":
+    own = direct_label.direct_key(direct_label.direct_label(db, agency_id))
+    if not key or key.replace(" ", "") in ("bruge", own):
         return None
     if db.scalars(
         select(PartnerAlias.id)

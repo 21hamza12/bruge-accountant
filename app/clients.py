@@ -52,6 +52,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app import audit, client_links, partner_book, permissions
 from app.auth.phone import InvalidPhoneError, normalize_phone
+from app.client_accounts import ever_on_credit
 from app.client_links import Decision, Identity, LinkFrozen, identity, in_group, root_id
 from app.errors import UserError
 from app.models import (
@@ -181,6 +182,8 @@ class Group:
     suggestion: ClientRow | None
     total: int
     lines: Sequence[SaleLine]  # the first ``MAX_BULK``, newest first
+    # on « Crédit » in some version (``client_accounts``' credit sale); else paid at the counter
+    on_credit: bool = True
 
     @property
     def groupable(self) -> bool:
@@ -438,12 +441,31 @@ def unattached_sales(db: Session, actor: User, page: int = 1) -> Page[SaleLine]:
 
 def unattached_count(db: Session, actor: User) -> int:
     """The same count as the page « Ventes sans client »."""
+    return unattached_split(db, actor).total
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """The sales of « Ventes sans client »: on credit (they change what a client owes) and paid
+    at the counter (never on « Crédit »: ``client_accounts``' counter sales), listed apart."""
+
+    on_credit: int
+    at_counter: int
+
+    @property
+    def total(self) -> int:
+        return self.on_credit + self.at_counter
+
+
+def unattached_split(db: Session, actor: User) -> Waiting:
+    """``unattached_count`` split between credit and counter sales, in one statement."""
     _require(db, actor, "unattached_sales")
     query = _sale_lines(actor.agency_id).where(SaleClient.status.in_(WITHOUT_CLIENT))
-    return int(
-        db.scalar(select(func.count()).select_from(query.with_only_columns(Sale.id).subquery()))
-        or 0
-    )
+    marked = query.with_only_columns(Sale.id, ever_on_credit().label("on_credit")).subquery()
+    credit, total = db.execute(
+        select(func.count().filter(marked.c.on_credit), func.count()).select_from(marked)
+    ).one()
+    return Waiting(int(credit or 0), int(total or 0) - int(credit or 0))
 
 
 _GROUP_KEY = (
@@ -453,27 +475,45 @@ _GROUP_KEY = (
 
 @dataclass(frozen=True)
 class GroupPage:
-    groups: Sequence[Group]
+    groups: Sequence[Group]  # the credit sales' groups first, then the counter sales'
     number: int
     more: bool  # another page follows
+    waiting: Waiting = Waiting(0, 0)
+
+    @property
+    def credit_groups(self) -> list[Group]:
+        return [g for g in self.groups if g.on_credit]
+
+    @property
+    def counter_groups(self) -> list[Group]:
+        return [g for g in self.groups if not g.on_credit]
 
 
 def unattached_groups(db: Session, actor: User, page: int = 1) -> tuple[GroupPage, int]:
-    """« Ventes sans client » in groups, the likeliest first, then the biggest; and the number of
-    sales waiting. Three statements whatever the size."""
+    """« Ventes sans client » in groups: the credit sales' first, then those paid at the counter
+    (decision of 20 December 2026: they change no client's debt), each the likeliest first, then
+    the biggest; and the number of sales waiting. Three statements whatever the size."""
     _require(db, actor, "unattached_sales")
     agency_id = actor.agency_id
     waiting = _sale_lines(agency_id).where(SaleClient.status.in_(WITHOUT_CLIENT))
-    keys = waiting.with_only_columns(*_GROUP_KEY, Sale.id).subquery()
+    credit = ever_on_credit()
+    keys = waiting.with_only_columns(*_GROUP_KEY, credit.label("on_credit"), Sale.id).subquery()
     rank = case(
         *((keys.c.status == status, n) for status, n in _PRIORITY.items()), else_=len(_PRIORITY)
     )
-    columns = (keys.c.status, keys.c.suggested_client_id, keys.c.name_key, keys.c.phone)
+    columns = (
+        keys.c.status, keys.c.suggested_client_id, keys.c.name_key, keys.c.phone,
+        keys.c.on_credit,
+    )  # fmt: skip
     by_group = select(*columns, func.count()).group_by(*columns)
     found = db.execute(
         by_group.order_by(
-            rank, keys.c.suggested_client_id.is_(None), func.count().desc(), keys.c.name_key
-        )
+            keys.c.on_credit.desc(),
+            rank,
+            keys.c.suggested_client_id.is_(None),
+            func.count().desc(),
+            keys.c.name_key,
+        )  # fmt: skip
         .offset((max(1, page) - 1) * GROUP_PAGE)
         .limit(GROUP_PAGE + 1)
     ).all()
@@ -483,25 +523,39 @@ def unattached_groups(db: Session, actor: User, page: int = 1) -> tuple[GroupPag
     if found:
         wanted = or_(
             *(
-                and_(*(c.is_not_distinct_from(v) for c, v in zip(_GROUP_KEY, row[:4], strict=True)))
+                and_(
+                    *(c.is_not_distinct_from(v) for c, v in zip(_GROUP_KEY, row[:4], strict=True)),
+                    credit if row[4] else ~credit,
+                )
                 for row in found
             )
         )
-        numbered = (
+        marked = (
             waiting.where(wanted)
             .with_only_columns(
-                Sale.id,
-                func.row_number()
-                .over(partition_by=_GROUP_KEY, order_by=(ReportDay.day.desc(), Sale.id.desc()))
-                .label("n"),
+                Sale.id, *_GROUP_KEY, credit.label("on_credit"), ReportDay.day.label("day")
             )
             .subquery()
         )
+        numbered = select(
+            marked.c.id,
+            func.row_number()
+            .over(
+                partition_by=(
+                    marked.c.status, marked.c.suggested_client_id, marked.c.name_key,
+                    marked.c.phone, marked.c.on_credit,
+                ),
+                order_by=(marked.c.day.desc(), marked.c.id.desc()),
+            )
+            .label("n"),
+        ).subquery()  # fmt: skip
         shown = select(numbered.c.id).where(numbered.c.n <= MAX_BULK)
         lines = [
-            _line(r)
+            (_line(r[:5]), bool(r[5]))
             for r in db.execute(
-                waiting.where(Sale.id.in_(shown)).order_by(ReportDay.day.desc(), Sale.id.desc())
+                waiting.add_columns(credit)
+                .where(Sale.id.in_(shown))
+                .order_by(ReportDay.day.desc(), Sale.id.desc())
             )
         ]
         suggested = {
@@ -514,15 +568,16 @@ def unattached_groups(db: Session, actor: User, page: int = 1) -> tuple[GroupPag
                 ))),
             )
         }  # fmt: skip
-        for status, suggested_id, key, phone, count in found:
+        for status, suggested_id, key, phone, on_credit, count in found:
             mine = [
-                ln for ln in lines
-                if (ln.status, ln.suggested_id, ln.link_key, ln.link_phone)
-                == (status, suggested_id, key, phone)
+                ln for ln, ln_credit in lines
+                if (ln.status, ln.suggested_id, ln.link_key, ln.link_phone, ln_credit)
+                == (status, suggested_id, key, phone, bool(on_credit))
             ]  # fmt: skip
             row = None if suggested_id is None else suggested.get(suggested_id)
-            groups.append(Group(status, row, int(count), mine))
-    return GroupPage(groups, max(1, page), more), unattached_count(db, actor)
+            groups.append(Group(status, row, int(count), mine, bool(on_credit)))
+    split = unattached_split(db, actor)
+    return GroupPage(groups, max(1, page), more, split), split.total
 
 
 def sale_line(db: Session, actor: User, sale_id: int) -> SaleLine:

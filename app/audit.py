@@ -77,6 +77,9 @@ FLAG_REJECTED = "flag_rejected"
 OVERRIDE_VALIDATED = "override_validated"
 PARTNER_LIST_ACKNOWLEDGED = "partner_list_acknowledged"
 AI_BUDGET_SET = "ai_budget_set"  # the operator changed an agency's AI budget (the CLI)
+# The operator emptied an agency of its activity (clear-agency-data): the operator and the
+# number of rows per table only. Kept by any later clear.
+AGENCY_DATA_CLEARED = "agency_data_cleared"
 AGENCY_DETAILS_SAVED = "agency_details_saved"  # the names of the fields changed, never values
 PARTNER_STATEMENT_DOWNLOADED = "partner_statement_downloaded"  # ids and dates only
 SALES_REPORT_DOWNLOADED = "sales_report_downloaded"  # the two dates only

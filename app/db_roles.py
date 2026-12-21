@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import (
@@ -431,3 +432,177 @@ def set_table_privileges(
     target = f"{where}.{_quote(table_name)}"
     connection.execute(DDL(f"REVOKE ALL ON {target} FROM {who}"))  # type: ignore[no-untyped-call]
     connection.execute(DDL(f"GRANT {', '.join(words)} ON {target} TO {who}"))  # type: ignore[no-untyped-call]
+
+
+# --- clear-agency-data: the delete guards, lifted for one transaction -----------------------
+#
+# The append-only tables refuse every DELETE: on Postgres they have no DELETE policy (FORCE row
+# level security applies the policies to the table owner too) and some have a trigger that
+# raises; on SQLite (development and tests) a BEFORE DELETE trigger aborts. ``python -m app
+# clear-agency-data`` must still empty one agency, so, INSIDE ITS OWN TRANSACTION and as the
+# owner of the tables, it lifts exactly those guards on the cleared tables, deletes, and puts
+# them back before the commit:
+#
+# * Postgres: a temporary PERMISSIVE ``FOR DELETE`` policy for the connected role only, true for
+#   the bound tenant's rows only (``agency_id = app_current_agency_id()``); and ``DISABLE
+#   TRIGGER`` for the user triggers that fire on DELETE. DDL is transactional on Postgres and
+#   ALTER TABLE / CREATE POLICY lock the table, so no other session ever sees the guards lifted:
+#   it waits, then sees them back (or, on a rollback, never changed). Only the table owner may
+#   run these statements, so the application role (not the owner) cannot.
+# * SQLite: the BEFORE DELETE triggers are dropped and created again from their own SQL text.
+#
+# Row-level security stays ENABLEd and FORCEd throughout, no constraint is disabled, and no
+# privilege of any role changes.
+
+CLEAR_POLICY = "bruge_clear_agency_data"
+_TRIGGER_TYPE_DELETE = 8  # bit of pg_trigger.tgtype (src/include/catalog/pg_trigger.h)
+_TABLE_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_SQLITE_DELETE_TRIGGER = re.compile(
+    r"\s*CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+(?:BEFORE\s+|AFTER\s+|INSTEAD\s+OF\s+)?"
+    r"DELETE\s+ON\s",
+    re.IGNORECASE,
+)
+
+_PG_TRIGGER = table(
+    "pg_trigger",
+    column("tgrelid"),
+    column("tgname", String),
+    column("tgtype"),
+    column("tgenabled", String),
+    column("tgisinternal", Boolean),
+    schema="pg_catalog",
+)
+_PG_CLASS = table(
+    "pg_class", column("oid"), column("relname", String), column("relnamespace"),
+    schema="pg_catalog",
+)  # fmt: skip
+_PG_NAMESPACE = table("pg_namespace", column("oid"), column("nspname", String), schema="pg_catalog")
+_SQLITE_MASTER = table(
+    "sqlite_master",
+    column("type", String),
+    column("name", String),
+    column("tbl_name", String),
+    column("sql", String),
+)
+
+
+@dataclass(frozen=True)
+class LiftedGuards:
+    """What ``lift_delete_guards`` changed, for ``restore_delete_guards``. ``triggers``: (table,
+    trigger, how to restore it: Postgres ``O`` or ``A`` (its ``tgenabled``), SQLite its SQL)."""
+
+    dialect: str
+    policy_tables: tuple[str, ...]
+    triggers: tuple[tuple[str, str, str], ...]
+
+
+def _check_tables(tables: Iterable[str]) -> list[str]:
+    names = sorted(set(tables))
+    bad = [name for name in names if _TABLE_RE.fullmatch(name) is None]
+    if bad:
+        raise ValueError("unexpected table names")
+    return names
+
+
+def _execute_ddl(connection: Connection, statement: str) -> None:
+    # DDL applies %-formatting to its text: a literal % must be doubled.
+    connection.execute(DDL(statement.replace("%", "%%")))  # type: ignore[no-untyped-call]
+
+
+def _pg_delete_triggers(
+    connection: Connection, schema: str, tables: Sequence[str]
+) -> list[tuple[str, str, str]]:
+    rows = connection.execute(
+        select(_PG_CLASS.c.relname, _PG_TRIGGER.c.tgname, _PG_TRIGGER.c.tgenabled)
+        .select_from(
+            _PG_TRIGGER.join(_PG_CLASS, _PG_CLASS.c.oid == _PG_TRIGGER.c.tgrelid).join(
+                _PG_NAMESPACE, _PG_NAMESPACE.c.oid == _PG_CLASS.c.relnamespace
+            )
+        )
+        .where(
+            _PG_NAMESPACE.c.nspname == schema,
+            _PG_CLASS.c.relname.in_(tables),
+            _PG_TRIGGER.c.tgisinternal.is_(False),
+            _PG_TRIGGER.c.tgtype.op("&")(_TRIGGER_TYPE_DELETE) != 0,
+            _PG_TRIGGER.c.tgenabled.in_(("O", "A")),
+        )
+        .order_by(_PG_CLASS.c.relname, _PG_TRIGGER.c.tgname)
+    ).all()
+    return [(str(r[0]), str(r[1]), str(r[2])) for r in rows]
+
+
+def _sqlite_in_transaction(connection: Connection) -> bool:
+    raw = getattr(connection.connection, "dbapi_connection", None)
+    return bool(getattr(raw, "in_transaction", False))
+
+
+def lift_delete_guards(connection: Connection, tables: Iterable[str]) -> LiftedGuards:
+    """Let the current transaction delete the bound tenant's rows of ``tables`` (see above). The
+    caller must restore them with ``restore_delete_guards`` in the same transaction."""
+    names = _check_tables(tables)
+    if connection.dialect.name == "postgresql":
+        schema = _current_schema(connection)
+        where = _quote(schema)
+        triggers = _pg_delete_triggers(connection, schema, names)
+        for name in names:
+            _execute_ddl(
+                connection,
+                f"CREATE POLICY {_quote(CLEAR_POLICY)} ON {where}.{_quote(name)} AS PERMISSIVE "
+                "FOR DELETE TO CURRENT_USER USING (agency_id = app_current_agency_id())",
+            )
+        for name, trigger, _flag in triggers:
+            _execute_ddl(
+                connection, f"ALTER TABLE {where}.{_quote(name)} DISABLE TRIGGER {_quote(trigger)}"
+            )
+        return LiftedGuards("postgresql", tuple(names), tuple(triggers))
+    if connection.dialect.name != "sqlite":
+        raise RuntimeError(f"unsupported database: {connection.dialect.name}")
+    if not _sqlite_in_transaction(connection):
+        # pysqlite opens a transaction before a DML statement only: a DROP TRIGGER outside one
+        # would be committed at once, and a later failure could not put it back.
+        raise RuntimeError("the delete guards are lifted only inside an open transaction")
+    rows = connection.execute(
+        select(_SQLITE_MASTER.c.tbl_name, _SQLITE_MASTER.c.name, _SQLITE_MASTER.c.sql)
+        .where(_SQLITE_MASTER.c.type == "trigger", _SQLITE_MASTER.c.tbl_name.in_(names))
+        .order_by(_SQLITE_MASTER.c.tbl_name, _SQLITE_MASTER.c.name)
+    ).all()
+    lifted = [
+        (str(t), str(n), str(sql)) for t, n, sql in rows if _SQLITE_DELETE_TRIGGER.match(sql or "")
+    ]
+    for _table_name, trigger, _sql in lifted:
+        _execute_ddl(connection, f"DROP TRIGGER {_quote(trigger)}")
+    return LiftedGuards("sqlite", (), tuple(lifted))
+
+
+def restore_delete_guards(connection: Connection, lifted: LiftedGuards) -> None:
+    """Put back what ``lift_delete_guards`` changed, then check it is all back; raises (and the
+    caller rolls back) otherwise."""
+    if lifted.dialect == "sqlite":
+        for _table_name, _trigger, sql in lifted.triggers:
+            _execute_ddl(connection, sql)
+        present = set(
+            connection.scalars(
+                select(_SQLITE_MASTER.c.name).where(_SQLITE_MASTER.c.type == "trigger")
+            )
+        )
+        if not {trigger for _t, trigger, _s in lifted.triggers} <= present:
+            raise RuntimeError("a delete guard was not restored")
+        return
+    schema = _current_schema(connection)
+    where = _quote(schema)
+    for name, trigger, flag in lifted.triggers:
+        how = "ENABLE ALWAYS" if flag == "A" else "ENABLE"
+        _execute_ddl(
+            connection, f"ALTER TABLE {where}.{_quote(name)} {how} TRIGGER {_quote(trigger)}"
+        )
+    for name in lifted.policy_tables:
+        _execute_ddl(connection, f"DROP POLICY {_quote(CLEAR_POLICY)} ON {where}.{_quote(name)}")
+    left = connection.scalar(
+        select(func.count()).where(
+            _PG_POLICIES.c.schemaname == schema, _PG_POLICIES.c.policyname == CLEAR_POLICY
+        )
+    )
+    names = sorted({name for name, _t, _f in lifted.triggers})
+    back = _pg_delete_triggers(connection, schema, names) if names else []
+    if left or sorted(back) != sorted(lifted.triggers):
+        raise RuntimeError("a delete guard was not restored")

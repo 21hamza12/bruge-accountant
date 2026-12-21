@@ -545,6 +545,59 @@ leaves the database alone and sends an alert « init-db skipped the upgrade ».
       source is not empty (an empty restore is the RLS symptom), and that a login and an import
       work against it. Record the date and the counts in Results.
 
+### Starting an agency again from zero (`clear-agency-data`)
+
+When an agency has run its trials on the live database and wants a clean start, one command
+deletes its **activity** and keeps the **agency and its accounts**. It cannot be undone.
+
+Deleted: sales and their history, Amadeus reports and their lines, days and their events,
+exports (TJQ AVANT/APRÈS), comparisons, flags and decisions, clients and everything in their
+accounts (opening balances, payments, refunds, invoices, credit notes), partner movements,
+payments and closed periods, the chat, the AI usage and the weekly advice, the agency's audit
+events and its users' web sessions (everyone signs in again). The invoice (`FA`), credit note
+(`AV`), receipt (`RG`) and client (`CU`) numbers start again at 0001.
+
+Kept: the agency (name, slug, currency, direct label, AI settings, suspension), « Coordonnées de
+l'agence », its users with their roles and passwords, the staff signs, the partners with their
+fees and aliases, your payments for the agency, the sign-in limits, and the audit events of any
+earlier clear. Nothing is stored on disk: uploads and exports are database rows.
+
+1. [ ] **Take a backup first** (a Render Postgres snapshot, see Backups above) and note the time.
+2. [ ] Pick a quiet moment: the delete briefly locks the agency tables of **every** agency (a
+       second or two); a page waiting more than 10 seconds makes the command stop and change
+       nothing.
+3. In the Render Shell of the web service, with the owner connection, a **dry run** first. It
+   prints, per table, the rows that would be deleted (`delete`) and kept (`keep`), and deletes
+   nothing:
+
+   ```bash
+   DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app clear-agency-data --agency <slug>
+   ```
+
+4. Check the slug and the counts, then run it again with `--delete`. It prints the same counts
+   and asks you to type the agency's slug; anything else (or Enter, or Ctrl-C) deletes nothing
+   and exits with code 2:
+
+   ```bash
+   DATABASE_URL="$MIGRATION_DATABASE_URL" python -m app clear-agency-data --agency <slug> --delete
+   ```
+
+   Everything is deleted in **one transaction** (all or nothing). It prints the rows deleted per
+   table, `remaining` (all 0) and what was kept, and records one `agency_data_cleared` audit event
+   on the agency: the OS user who ran it and the counts, no name, phone or amount. Running it
+   again is harmless (it deletes 0 rows).
+5. [ ] Sign in as the agency's manager (same password as before) and check the home page, then
+       record the date, the slug and the counts in Results.
+
+- Only the named agency is touched; the other agencies' rows are never selected.
+- It needs the owner connection: with the normal `DATABASE_URL` (the app role) it fails with
+  "must be owner" and deletes nothing. The append-only tables refuse every delete, even the
+  owner's; the command lifts that refusal **inside its own transaction only** (a delete policy
+  limited to the bound agency, and the triggers that refuse deletes) and puts it back before the
+  commit, so no other session ever sees it lifted. Row-level security stays forced and no
+  privilege of the app role changes.
+- An unknown slug exits with code 2 and changes nothing. A failure exits 1 and changes nothing.
+
 ## 9. Error alerts (Sentry)
 
 Release checklist item 8. The code is built and tested (`app/alerting.py`,

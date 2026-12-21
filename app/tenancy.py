@@ -34,6 +34,7 @@ Rules of the binding:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy import Connection, Engine, event, func, select
@@ -235,3 +236,19 @@ def set_local_lock_timeout(session: Session, value: str) -> None:
     batches, phase G1). It lives here because only this module may build ``set_config``; the key is
     fixed, so it can never switch the tenant."""
     session.execute(set_config_statement(LOCK_TIMEOUT_KEY, value))
+
+
+STATEMENT_TIMEOUT_KEY = "statement_timeout"
+IDLE_TIMEOUT_KEY = "idle_in_transaction_session_timeout"
+_DURATION = re.compile(r"[1-9][0-9]{0,6}(ms|s|min)")
+
+
+def set_local_timeouts(session: Session, *, statement: str, idle_in_transaction: str) -> None:
+    """Postgres: ``statement_timeout`` and ``idle_in_transaction_session_timeout`` for the rest of
+    the current transaction only (``clear-agency-data``). Fixed keys, and values that must look
+    like a duration (``60s``), so it can never switch the tenant."""
+    for value in (statement, idle_in_transaction):
+        if not isinstance(value, str) or _DURATION.fullmatch(value) is None:
+            raise ValueError("a timeout must look like 500ms, 60s or 5min")
+    session.execute(set_config_statement(STATEMENT_TIMEOUT_KEY, statement))
+    session.execute(set_config_statement(IDLE_TIMEOUT_KEY, idle_in_transaction))

@@ -6,15 +6,16 @@ below, and a test fails on a table in none, so a table added later cannot be for
 
 * ``KEPT_TABLES``: the agency and its configuration. The agency row (name, slug, currency, the
   direct label, its suspension), its users (logins, roles, passwords, lock counters), the
-  Amadeus signs of its staff, its partners with their fees and aliases, its AI settings, its
-  printed details (« Coordonnées »), outstanding temporary passwords (they expire within 30
-  minutes; a password is never touched), and the owner's payments for the agency.
+  Amadeus signs of its staff, its partners with their fees and aliases, its AI settings and the
+  AI usage (the month's budget is not reset), its printed details (« Coordonnées »),
+  outstanding temporary passwords (they expire within 30 minutes; a password is never
+  touched), and the owner's payments for the agency.
 * ``CLEARED_TABLES``: everything the agency did. Sales and their history, reports and their
   lines, days, exports, comparisons and flags, clients and every movement of their accounts,
-  partner movements and closings, the chat and the AI usage, the audit events (except those of
-  an earlier clear, kept as the history of clears) and the web sessions of its users (everyone
-  signs in again). The invoice, receipt, credit note and client numbers are the highest number
-  stored plus one, so they start again at 1 once the rows are gone.
+  partner movements and closings, the chat and the weekly advice, the audit events of that
+  activity (``CLEARED_AUDIT_EVENTS``; those of ``KEPT_AUDIT_EVENTS`` stay) and the web sessions
+  of its users (everyone signs in again). The invoice, receipt, credit note and client numbers
+  are the highest number stored plus one, so they start again at 1 once the rows are gone.
 * ``NO_AGENCY_TABLES``: rows of no agency (the platform owner, the sign-in rate limits).
 
 Everything happens in the caller's single transaction, scoped to the bound tenant: on Postgres the
@@ -34,7 +35,7 @@ from sqlalchemy.orm import Session
 
 from app import audit, db_roles
 from app.db import Base
-from app.tenancy import set_local_lock_timeout
+from app.tenancy import set_local_lock_timeout, set_local_timeouts
 
 KEPT_TABLES: frozenset[str] = frozenset(
     {
@@ -48,6 +49,8 @@ KEPT_TABLES: frozenset[str] = frozenset(
         "agency_ai_settings",
         "agency_details",
         "owner_payments",
+        # Kept so that the month's AI budget is not reset by a clear (owner's decision).
+        "ai_usage",
     }
 )
 CLEARED_TABLES: frozenset[str] = frozenset(
@@ -94,7 +97,6 @@ CLEARED_TABLES: frozenset[str] = frozenset(
         "client_opening_balance_cancellations",
         # the chat, the AI, the audit trail, the sessions
         "chat_messages",
-        "ai_usage",
         "weekly_advice",
         "audit_events",
         "user_sessions",
@@ -105,8 +107,105 @@ NO_AGENCY_TABLES: frozenset[str] = frozenset(
 )
 # Kept, and not counted: under the tenant binding the owner's records are not readable.
 OWNER_SIDE_TABLES: frozenset[str] = frozenset({"owner_payments"})
-# Audit events a clear never deletes: the history of the clears themselves.
-KEPT_AUDIT_EVENTS = (audit.AGENCY_DATA_CLEARED,)
+# Audit events a clear keeps (an allow-list: any other type is deleted with the activity): what
+# happened to the things kept (users, signs, partners, the agency's settings, the owner's side)
+# and the security trail (sign-ins, refusals, passwords), and the history of clears. A test fails
+# on an event type of app/audit.py in neither list.
+KEPT_AUDIT_EVENTS: frozenset[str] = frozenset(
+    {
+        audit.LOGIN_SUCCESS,
+        audit.LOGIN_FAILURE,
+        audit.LOGOUT,
+        audit.RATE_LIMITED,
+        audit.CSRF_FAILED,
+        audit.PERMISSION_DENIED,
+        audit.PASSWORD_CHANGED,
+        audit.TEMP_PASSWORD_ISSUED,
+        audit.USER_CREATED,
+        audit.USER_DEACTIVATED,
+        audit.USER_ROLE_CHANGED,
+        audit.SIGN_LINKED,
+        audit.SIGN_UNLINKED,
+        audit.PARTNER_CREATED,
+        audit.PARTNER_UPDATED,
+        audit.PARTNER_FEE_SET,
+        audit.PARTNER_DEACTIVATED,
+        audit.PARTNER_REACTIVATED,
+        audit.ALIAS_PROPOSED,
+        audit.ALIAS_APPROVED,
+        audit.ALIAS_REJECTED,
+        audit.ALIAS_REACTIVATED,
+        audit.AI_BUDGET_SET,
+        audit.AGENCY_DETAILS_SAVED,
+        audit.AGENCY_BOOTSTRAPPED,
+        audit.AGENCY_DATA_CLEARED,
+        audit.OWNER_CREATED,
+        audit.OWNER_LOGIN_SUCCESS,
+        audit.OWNER_LOGIN_FAILURE,
+        audit.OWNER_LOGOUT,
+        audit.OWNER_PASSWORD_CHANGED,
+        audit.OWNER_PASSWORD_RESET,
+        audit.OWNER_UNLOCKED,
+        audit.OWNER_AGENCY_CREATED,
+        audit.OWNER_AGENCY_SUSPENDED,
+        audit.OWNER_AGENCY_REACTIVATED,
+        audit.OWNER_MANAGER_PASSWORD_ISSUED,
+        audit.OWNER_PAYMENT_RECORDED,
+        audit.OWNER_PAYMENT_CANCELLED,
+    }
+)
+# Audit events about the activity a clear deletes (the classification test reads this list).
+CLEARED_AUDIT_EVENTS: frozenset[str] = frozenset(
+    {
+        audit.UPLOAD_SUCCEEDED,
+        audit.UPLOAD_FAILED,
+        audit.SALE_CREATED,
+        audit.SALE_EDITED,
+        audit.SALE_VOIDED,
+        audit.SALE_MOVED,
+        audit.SALE_CANCELLED_AFTER_CLOSE,
+        audit.DAY_OPENED,
+        audit.DAY_CLOSED,
+        audit.DAY_REOPENED,
+        audit.DAY_EXPORT_STORED,
+        audit.EXPORT_DOWNLOADED,
+        audit.APRES_COMPARED,
+        audit.COMPARISON_RUN,
+        audit.COMPARISON_SUPERSEDED,
+        audit.DAY_APPROVED,
+        audit.FLAG_ANSWERED,
+        audit.FLAG_VALIDATED,
+        audit.FLAG_REJECTED,
+        audit.OVERRIDE_VALIDATED,
+        audit.PARTNER_LIST_ACKNOWLEDGED,
+        audit.PARTNER_STATEMENT_DOWNLOADED,
+        audit.SALES_REPORT_DOWNLOADED,
+        audit.MONEY_REPORT_DOWNLOADED,
+        audit.PARTNER_OPENING_ENTERED,
+        audit.PARTNER_REFUND_PROPOSED,
+        audit.CLIENT_CREATED,
+        audit.CLIENT_EDITED,
+        audit.CLIENT_MERGED,
+        audit.CLIENT_SALE_ATTACHED,
+        audit.CLIENT_SALE_DETACHED,
+        audit.CLIENT_NAME_FORGOTTEN,
+        audit.CLIENT_PAYMENT_RECORDED,
+        audit.CLIENT_CHOICE_WITHDRAWN,
+        audit.CLIENT_REFUND_ENTERED,
+        audit.CLIENT_CANCELLATION_ENTERED,
+        audit.CLIENT_ACCOUNT_DECIDED,
+        audit.CLIENT_INVOICE_ISSUED,
+        audit.CLIENT_CREDIT_NOTE_REQUESTED,
+        audit.CLIENT_CREDIT_NOTE_DECIDED,
+        audit.CLIENT_CREDIT_NOTE_ISSUED,
+        audit.CLIENT_REPORT_DOWNLOADED,
+        audit.CLIENT_OPENING_ENTERED,
+        audit.CLIENT_OPENING_DECIDED,
+        audit.CLIENT_OPENING_CANCELLED,
+    }
+)
+STATEMENT_TIMEOUT = "60s"  # the whole clear is a few seconds; a stuck statement must not hold on
+IDLE_TIMEOUT = "60s"  # a client gone quiet mid-transaction releases the locks
 LOCK_TIMEOUT = "10s"  # a busy table makes the clear fail (and roll back), never hang
 FIRST = "user_sessions"  # a plain DML first: on SQLite it opens the transaction the guards need
 MAX_CLIENT_PASSES = 10  # merged clients point one level up: two passes are enough
@@ -138,7 +237,7 @@ def deletion_order() -> list[Table]:
 def _scope(table: Table, agency_id: int) -> list[ColumnElement[bool]]:
     conditions: list[ColumnElement[bool]] = [table.c.agency_id == agency_id]
     if table.name == "audit_events":
-        conditions.append(table.c.event_type.not_in(KEPT_AUDIT_EVENTS))
+        conditions.append(table.c.event_type.not_in(sorted(KEPT_AUDIT_EVENTS)))
     return conditions
 
 
@@ -190,12 +289,20 @@ def clear(db: Session, agency_id: int) -> dict[str, int]:
     the caller records the audit event and commits (or rolls back on any error). Returns the
     rows deleted per table."""
     order = deletion_order()
+    names = [t.name for t in order]
     if db.get_bind().dialect.name == "postgresql":
         set_local_lock_timeout(db, LOCK_TIMEOUT)
-    deleted = {order[0].name: _delete(db, order[0], agency_id)}
-    lifted = db_roles.lift_delete_guards(db.connection(), [t.name for t in order])
-    for table in order[1:]:
-        deleted[table.name] = _delete(db, table, agency_id)
+        set_local_timeouts(db, statement=STATEMENT_TIMEOUT, idle_in_transaction=IDLE_TIMEOUT)
+        # Every table is locked (by the DDL) before the first row goes, the sessions included.
+        lifted = db_roles.lift_delete_guards(db.connection(), names)
+        deleted = {}
+    else:
+        # pysqlite opens the transaction at the first DML only: the DDL must come after one.
+        deleted = {order[0].name: _delete(db, order[0], agency_id)}
+        lifted = db_roles.lift_delete_guards(db.connection(), names)
+    for table in order:
+        if table.name not in deleted:
+            deleted[table.name] = _delete(db, table, agency_id)
     db_roles.restore_delete_guards(db.connection(), lifted)
     left = {name: n for name, n in plan(db, agency_id).delete.items() if n}
     if left:

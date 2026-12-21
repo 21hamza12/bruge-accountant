@@ -31,6 +31,7 @@ from alembic.util.exc import CommandError
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app import agency_data, alerting, audit, client_links, db_roles, models
 from app.ai import budget as ai_budget
@@ -334,10 +335,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "connection)",
         description=(
             "Delete the activity of one agency: sales, reports, days, exports, comparisons, "
-            "clients and their accounts, invoices, partner movements and closings, the chat and "
-            "the AI usage, its audit events and its users' sessions. The agency, its settings, "
-            "its users and their passwords, the staff signs and the partners with their fees "
-            "and aliases stay. Without --delete it is a dry run: it prints the rows per table "
+            "clients and their accounts, invoices, partner movements and closings, the chat, "
+            "the audit events of that activity and its users' sessions. The agency, its "
+            "settings, its users and their passwords, the staff signs, the partners with their "
+            "fees and aliases, the AI usage and the security audit trail stay. It must run in a "
+            "terminal. Without --delete it is a dry run: it prints the rows per table "
             "and deletes nothing. With --delete it prints the same counts, asks you to type the "
             "agency's slug, and deletes everything in one transaction (all or nothing). It "
             "cannot be undone: take a backup first. Run it with the owner connection: "
@@ -952,6 +954,12 @@ def _link_clients(url: str, slug: str) -> int:
     return EXIT_OK
 
 
+def _stdin_is_terminal() -> bool:
+    """Whether a person can type the confirmation (the tests replace this seam)."""
+    isatty = getattr(sys.stdin, "isatty", None)
+    return bool(callable(isatty) and isatty())
+
+
 def _read_confirmation(slug: str) -> str:
     """The line the operator types (visible), without its line ending; empty at end of input."""
     print(
@@ -967,8 +975,37 @@ def _read_confirmation(slug: str) -> str:
     return line.removesuffix("\n").removesuffix("\r")
 
 
+NOTHING_DELETED = "nothing was deleted (the transaction was rolled back)"
+
+
+def _clear_in_one_transaction(
+    session: Session, agency_id: int
+) -> tuple[dict[str, int], agency_data.Plan]:
+    """The delete, the audit event, the final check and the commit: all or nothing."""
+    now = utc_now()
+    deleted = agency_data.clear(session, agency_id)
+    audit.record(
+        session,
+        audit.AGENCY_DATA_CLEARED,
+        agency_id=agency_id,
+        details={"operator": _operator(), "deleted": deleted},
+        now=now,
+    )
+    remaining = agency_data.plan(session, agency_id)
+    if remaining.total:
+        raise agency_data.ClearError("rows are left after the clear")
+    session.commit()
+    return deleted, remaining
+
+
 def _clear_agency_data(url: str, slug: str, really: bool) -> int:
     """A dry run, or (``really``) the counts, the typed slug, then one all-or-nothing delete."""
+    if really and not _stdin_is_terminal():
+        return _fail(
+            "--delete asks you to type the agency's slug, so it must run in a terminal (standard "
+            "input is not one); nothing was deleted",
+            EXIT_USAGE,
+        )
     engine = make_engine(url)
     try:
         with make_session_factory(engine)() as session:
@@ -1000,19 +1037,18 @@ def _clear_agency_data(url: str, slug: str, really: bool) -> int:
             if typed != slug:
                 print(file=sys.stderr)
                 return _fail("the slug typed does not match; nothing was deleted", EXIT_USAGE)
-            now = utc_now()
-            deleted = agency_data.clear(session, agency_id)
-            audit.record(
-                session,
-                audit.AGENCY_DATA_CLEARED,
-                agency_id=agency_id,
-                details={"operator": _operator(), "deleted": deleted},
-                now=now,
-            )
-            remaining = agency_data.plan(session, agency_id)
-            session.commit()
-    except agency_data.ClearError as exc:
-        return _fail(f"{exc}; nothing was deleted", EXIT_FAILURE)
+            try:
+                deleted, remaining = _clear_in_one_transaction(session, agency_id)
+            except KeyboardInterrupt:
+                session.rollback()
+                return _fail(f"interrupted; {NOTHING_DELETED}", EXIT_INTERRUPTED)
+            except SQLAlchemyError:
+                session.rollback()
+                print(f"error: the clear failed; {NOTHING_DELETED}", file=sys.stderr)
+                raise  # main() prints the database error and exits 1
+            except Exception as exc:  # db_roles' RuntimeError, ClearError, anything else
+                session.rollback()
+                return _fail(f"{type(exc).__name__}: {exc}; {NOTHING_DELETED}", EXIT_FAILURE)
     finally:
         engine.dispose()
     print("The agency's data was deleted. Its users sign in again.", file=sys.stderr)

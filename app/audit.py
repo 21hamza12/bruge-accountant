@@ -80,6 +80,7 @@ AI_BUDGET_SET = "ai_budget_set"  # the operator changed an agency's AI budget (t
 # The operator emptied an agency of its activity (clear-agency-data): the operator and the
 # number of rows per table only. Kept by any later clear.
 AGENCY_DATA_CLEARED = "agency_data_cleared"
+AGENCY_BOOTSTRAPPED = "agency_bootstrapped"  # bootstrap-agency (the CLI): agency and manager
 AGENCY_DETAILS_SAVED = "agency_details_saved"  # the names of the fields changed, never values
 PARTNER_STATEMENT_DOWNLOADED = "partner_statement_downloaded"  # ids and dates only
 SALES_REPORT_DOWNLOADED = "sales_report_downloaded"  # the two dates only
